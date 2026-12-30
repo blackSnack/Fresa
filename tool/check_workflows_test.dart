@@ -706,6 +706,31 @@ concurrency:
         contains('must verify verdict sha matches github.sha'),
       );
     });
+
+    test('build-windows split without fail-closed aggregation is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '  build-windows:\n    needs: [verify-backend]\n    runs-on: windows-latest\n    timeout-minutes: 25\n    steps:\n      - uses: actions/checkout@v4\n      - name: Bootstrap workspace\n        run: flutter pub get\n',
+          '  windows-build-test:\n    runs-on: windows-latest\n    timeout-minutes: 25\n    steps:\n      - uses: actions/checkout@v4\n  build-windows:\n    needs: [verify]\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@v4\n',
+        ),
+      );
+      final joined = v.join('\n');
+      expect(joined, contains('build-windows aggregation job must declare "if: always()"'));
+      expect(joined, contains('build-windows aggregation job must need "windows-build-test"'));
+      expect(joined, contains('build-windows aggregation job must read needs via toJson(needs)'));
+      expect(joined, contains('build-windows aggregation job must invoke aggregate-windows with --expected-sha'));
+    });
+
+    test('release.yml with verify-ios-e2e must gate publish-release on it', () {
+      final yml = _validReleaseYml().replaceFirst(
+        '  publish-release:\n    needs: [package-windows, package-ios]\n',
+        '  verify-ios-e2e:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n  publish-release:\n    needs: [verify, verify-backend, package-windows, package-ios]\n',
+      );
+      _writeWorkflow(root, 'ci.yml', _validCiYml);
+      _writeWorkflow(root, 'release.yml', yml);
+      final v = _check(root);
+      expect(v.join('\n'), contains('publish-release must need "verify-ios-e2e"'));
+    });
   });
 
   group('fixture sanity', () {

@@ -217,7 +217,9 @@ void _checkFailClosedWorkflow(
 ) {
   if (wfName == 'release.yml') {
     _checkReleaseTagConcurrency(wfName, doc, violations);
+    _checkReleaseFullGate(wfName, doc, violations);
   }
+  _checkBuildWindowsAggregation(wfName, doc, violations);
   _checkBuildIosAggregation(wfName, doc, violations);
   _checkIosE2eNoDuplicateSimBuildAndBounded(wfName, doc, violations);
 
@@ -243,6 +245,93 @@ void _checkFailClosedWorkflow(
       if (step is YamlMap && step['run'] != null) {
         _checkStepShellHardening(wfName, jobName, step, violations);
       }
+    }
+  }
+}
+
+void _checkBuildWindowsAggregation(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  if (wfName != 'ci.yml') return;
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return;
+  final winWorkerJobs = jobs.keys
+      .map((k) => k.toString())
+      .where((k) => k.startsWith('windows-'))
+      .toSet();
+  if (winWorkerJobs.isEmpty) return;
+  final agg = jobs['build-windows'];
+  if (agg is! YamlMap) return;
+  final ifCond = agg['if']?.toString().trim();
+  if (ifCond != 'always()') {
+    violations.add(
+      '$wfName: build-windows aggregation job must declare "if: always()" (found ${ifCond ?? "none"})',
+    );
+  }
+  final needs = agg['needs'];
+  final needsList = needs is YamlList
+      ? needs.map((e) => e.toString()).toSet()
+      : needs is String
+          ? <String>{needs}
+          : <String>{};
+  for (final w in winWorkerJobs) {
+    if (!needsList.contains(w)) {
+      violations.add('$wfName: build-windows aggregation job must need "$w"');
+    }
+  }
+  final steps = agg['steps'];
+  if (steps is! YamlList) return;
+  final hasNeedsJson = steps.whereType<YamlMap>().any((step) {
+    final env = step['env'];
+    if (env is! YamlMap) return false;
+    return (env['NEEDS_JSON']?.toString() ?? '').contains('toJson(needs)');
+  });
+  if (!hasNeedsJson) {
+    violations.add(
+      '$wfName: build-windows aggregation job must read needs via toJson(needs) (fail-closed)',
+    );
+  }
+  final aggRun = steps
+      .whereType<YamlMap>()
+      .map((s) => s['run']?.toString() ?? '')
+      .join('\n');
+  if (!aggRun.contains('aggregate-windows') || !aggRun.contains('--expected-sha')) {
+    violations.add(
+      '$wfName: build-windows aggregation job must invoke aggregate-windows with --expected-sha (fail-closed)',
+    );
+  }
+}
+
+void _checkReleaseFullGate(
+  String wfName,
+  YamlMap doc,
+  List<String> violations,
+) {
+  if (wfName != 'release.yml') return;
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return;
+  if (jobs['verify-ios-e2e'] is! YamlMap) return;
+  final pub = jobs['publish-release'];
+  if (pub is! YamlMap) return;
+  final needs = pub['needs'];
+  final needsList = needs is YamlList
+      ? needs.map((e) => e.toString()).toSet()
+      : needs is String
+          ? <String>{needs}
+          : <String>{};
+  for (final req in <String>[
+    'verify',
+    'verify-backend',
+    'package-windows',
+    'package-ios',
+    'verify-ios-e2e',
+  ]) {
+    if (!needsList.contains(req)) {
+      violations.add(
+        '$wfName: publish-release must need "$req" when full release verification is configured',
+      );
     }
   }
 }
@@ -387,6 +476,7 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
   if (wfName != 'ci.yml') return;
   final jobs = doc['jobs'];
   if (jobs is! YamlMap) return;
+  final e2eJobsBuildingSim = <String>[];
   for (final entry in jobs.entries) {
     final jobName = entry.key.toString();
     if (!jobName.startsWith('ios-e2e')) continue;
@@ -406,6 +496,9 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
     final hasIosSimDriveHelper = combined.contains('ios_sim_drive.py');
     final hasSimPrebuild =
         RegExp(r'flutter\s+build\s+ios\s+--simulator\b').hasMatch(combined);
+    if (hasSimPrebuild) {
+      e2eJobsBuildingSim.add(jobName);
+    }
     if (hasFlutterTest && hasSimPrebuild) {
       violations.add(
         '$wfName: job "$jobName" must not run redundant '
@@ -524,6 +617,12 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         }
       }
     }
+  }
+  if (e2eJobsBuildingSim.length > 1) {
+    violations.add(
+      '$wfName: multiple ios-e2e jobs redundantly invoke "flutter build ios --simulator" '
+      '(${e2eJobsBuildingSim.join(", ")}); build ONCE in ios-sim-build and share bundle',
+    );
   }
 }
 

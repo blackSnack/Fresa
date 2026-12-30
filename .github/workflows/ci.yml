@@ -9,10 +9,19 @@ on:
       - master
   workflow_dispatch:
     inputs:
-      full_ios:
-        description: 'Run full iOS Release IPA + 5-suite Simulator E2E regression (true/false)'
+      mode:
+        description: 'Scope mode: auto (diff-based) | full (all modules + Windows + iOS A/B) | fast'
         required: false
-        default: 'true'
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - full
+          - fast
+      ios_suites:
+        description: 'Optional comma-separated iOS E2E suites to force (e.g. clip_save or all)'
+        required: false
+        default: ''
 
 # PR runs are isolated per PR number (cancelling stale runs only within the
 # same PR). Non-PR runs (e.g. push to master) use a run-specific group key
@@ -32,76 +41,112 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      full_ios: ${{ steps.detect.outputs.full_ios }}
+      mode: ${{ steps.detect.outputs.mode }}
       reason: ${{ steps.detect.outputs.reason }}
+      run_arch_guard: ${{ steps.detect.outputs.run_arch_guard }}
+      run_dart_analyze: ${{ steps.detect.outputs.run_dart_analyze }}
+      run_unit_tests: ${{ steps.detect.outputs.run_unit_tests }}
+      full_unit: ${{ steps.detect.outputs.full_unit }}
+      affected_packages: ${{ steps.detect.outputs.affected_packages }}
+      run_smb_strict: ${{ steps.detect.outputs.run_smb_strict }}
+      run_ci_py_tests: ${{ steps.detect.outputs.run_ci_py_tests }}
+      run_f3_eval_tests: ${{ steps.detect.outputs.run_f3_eval_tests }}
+      run_backend: ${{ steps.detect.outputs.run_backend }}
+      run_windows: ${{ steps.detect.outputs.run_windows }}
+      run_ios_release: ${{ steps.detect.outputs.run_ios_release }}
+      run_ios_sim_build: ${{ steps.detect.outputs.run_ios_sim_build }}
+      group_a_suites: ${{ steps.detect.outputs.group_a_suites }}
+      group_b_suites: ${{ steps.detect.outputs.group_b_suites }}
+      full_ios: ${{ steps.detect.outputs.full_ios }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Determine CI regression tier
+      - name: Resolve authoritative affected-module CI scope (fail-closed)
         id: detect
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          DISPATCH_FULL_IOS: ${{ github.event.inputs.full_ios }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          DISPATCH_IOS_SUITES: ${{ github.event.inputs.ios_suites }}
         run: |
           set -euo pipefail
-          FULL_IOS="false"
-          REASON="daily_pr_fast_path"
-          if [ "$EVENT_NAME" = "push" ]; then
-            FULL_IOS="true"
-            REASON="master_push_full_regression"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_FULL_IOS:-true}" = "false" ]; then
-              FULL_IOS="false"
-              REASON="manual_dispatch_fast"
-            else
-              FULL_IOS="true"
-              REASON="manual_dispatch_full_regression"
-            fi
-          elif [ "$EVENT_NAME" = "pull_request" ]; then
-            if echo ",${PR_LABELS}," | grep -Eqi ',(full-regression|integration|full-ios|release),'; then
-              FULL_IOS="true"
-              REASON="pr_label_full_regression"
-            elif echo "$PR_TITLE" | grep -Eqi '(integration|batch|full-regression|release)'; then
-              FULL_IOS="true"
-              REASON="pr_title_full_regression"
-            elif [ -n "$PR_BASE_SHA" ]; then
-              CHANGED=$(git diff --name-only "$PR_BASE_SHA"...HEAD || true)
-              if echo "$CHANGED" | grep -Eq '^(apps/echo_app/ios/|apps/echo_app/integration_test/|pubspec\.lock$|third_party/smb_connect/|\.github/workflows/ci\.yml$|tool/ci/)'; then
-                FULL_IOS="true"
-                REASON="pr_touches_ios_or_ci_or_native_deps"
-              fi
-            fi
+          BASE_SHA=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA:-}"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            BASE_SHA="${PUSH_BEFORE_SHA:-}"
           fi
-          echo "full_ios=$FULL_IOS" >> "$GITHUB_OUTPUT"
-          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
-          echo "CI tier: full_ios=$FULL_IOS reason=$REASON"
+          mkdir -p dist/scope
+          python3 tool/ci/scope_resolver.py \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --event "$EVENT_NAME" \
+            --base-sha "$BASE_SHA" \
+            --head-sha HEAD \
+            --labels "${PR_LABELS:-}" \
+            --dispatch-mode "${DISPATCH_MODE:-auto}" \
+            --dispatch-ios-suites "${DISPATCH_IOS_SUITES:-}" \
+            --out-json dist/scope/scope_plan.json \
+            --github-output "$GITHUB_OUTPUT"
+          python3 - dist/scope/scope_plan.json <<'PY'
+          import json, os, sys
+          plan = json.load(open(sys.argv[1], encoding="utf-8"))
+          sp = os.environ.get("GITHUB_STEP_SUMMARY")
+          if sp:
+              with open(sp, "a", encoding="utf-8") as sf:
+                  sf.write(f"## Selective CI Scope (`mode={plan['mode']}`)\n\n")
+                  sf.write(f"- **Reason**: `{plan['reason']}`\n")
+                  sf.write(f"- **Changed files**: `{len(plan['changed_files'])}`\n")
+                  sf.write(f"- **Affected Dart/Flutter packages**: `{', '.join(plan['affected_packages']) or '(none)'}`\n")
+                  sf.write(f"- **Backend / Windows / iOS Release**: `backend={plan['run_backend']}`, `windows={plan['run_windows']}`, `ios_release={plan['run_ios_release']}`\n")
+                  sf.write(f"- **iOS E2E Suites**: `group_a={','.join(plan['group_a_suites']) or '(none)'}`, `group_b={','.join(plan['group_b_suites']) or '(none)'}`\n")
+                  if plan.get("domain_event_triggers"):
+                      sf.write(f"- **Dynamic DomainEventBus triggers**: `{', '.join(plan['domain_event_triggers'])}`\n")
+                  if plan.get("unmapped_paths"):
+                      sf.write(f"- **Unmapped paths (fail-closed escalated)**: `{', '.join(plan['unmapped_paths'])}`\n")
+                  sf.write("\n")
+          PY
+      - name: Upload scope plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ci-scope-plan-${{ github.run_id }}
+          path: dist/scope/scope_plan.json
+          retention-days: 3
 
   verify:
+    needs: [scope]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Download scope plan
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ci-scope-plan-${{ github.run_id }}
+          path: dist/scope
       - uses: subosito/flutter-action@v2
+        if: ${{ needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' || needs.scope.outputs.run_smb_strict == 'true' }}
         with:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
       - name: Bootstrap workspace
+        if: ${{ needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' || needs.scope.outputs.run_smb_strict == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           flutter precache --universal
           flutter pub get
       - name: Generate l10n
+        if: ${{ needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' }}
         working-directory: apps/echo_app
         run: flutter gen-l10n
       - name: Architecture dependency guard
         id: arch_guard
+        if: ${{ needs.scope.outputs.run_arch_guard == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -115,68 +160,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
         id: static_analysis
+        if: ${{ needs.scope.outputs.run_dart_analyze == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           dart analyze --fatal-infos apps packages tool
-      - name: Unit & widget tests
+      - name: Scoped unit, widget, smb_connect, and CI Python tests
         id: unit_tests
-        run: dart run melos run test:unit
-      - name: Third-party smb_connect strict signature tests
-        id: smb_signature_tests
+        if: ${{ needs.scope.outputs.run_unit_tests == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
-          PKG_DIR="third_party/smb_connect"
-          REQ_TEST="test/smb2_signature_padding_test.dart"
-          OUT_DIR="$PWD/dist/windows-verify-evidence"
-          mkdir -p "$OUT_DIR"
-          test -f "$PKG_DIR/pubspec.yaml"
-          test -f "$PKG_DIR/$REQ_TEST"
-          (
-            cd "$PKG_DIR"
-            dart pub get
-            mapfile -t TEST_FILES < <(find test -type f -name '*_test.dart' | sort)
-            printf 'Running %s strict signature tests (%d file(s)): %s\n' "$PKG_DIR" "${#TEST_FILES[@]}" "${TEST_FILES[*]}"
-            dart test -r expanded --file-reporter="json:$OUT_DIR/smb_connect_strict_signature_tests.ndjson" "${TEST_FILES[@]}" 2>&1 | tee "$OUT_DIR/smb_connect_strict_signature_tests.log"
-          )
-          python3 - "$OUT_DIR/smb_connect_strict_signature_tests.ndjson" "$OUT_DIR/smb_connect_strict_signature_tests.json" <<'PY'
-          import json, sys
-          ndjson_path, summary_path = sys.argv[1], sys.argv[2]
-          passed = failed = skipped = 0
-          done_ok = False
-          with open(ndjson_path, encoding="utf-8") as fh:
-              for raw in fh:
-                  raw = raw.strip()
-                  if not raw:
-                      continue
-                  ev = json.loads(raw)
-                  t = ev.get("type")
-                  if t == "testDone" and not ev.get("hidden"):
-                      if ev.get("skipped"):
-                          skipped += 1
-                      elif ev.get("result") == "success":
-                          passed += 1
-                      else:
-                          failed += 1
-                  elif t == "done":
-                      done_ok = bool(ev.get("success"))
-          total = passed + failed + skipped
-          strict_pass = done_ok and total > 0 and passed > 0 and failed == 0 and skipped == 0
-          payload = {
-              "schema_version": 1,
-              "status": "PASS" if strict_pass else "FAIL",
-              "total_count": total,
-              "passed_count": passed,
-              "failed_count": failed,
-              "skipped_count": skipped,
-          }
-          with open(summary_path, "w", encoding="utf-8") as out:
-              json.dump(payload, out, indent=2)
-          print(f"SMB_SIGNATURE_TESTS_STATUS={payload['status']} total={total} passed={passed} failed={failed} skipped={skipped}")
-          if not strict_pass:
-              sys.exit(1)
-          PY
+          python3 tool/ci/run_scoped_tests.py run \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --plan-json dist/scope/scope_plan.json \
+            --out-dir dist/windows-verify-evidence
       - name: Write verify evidence
         if: always()
         shell: bash
@@ -188,10 +186,14 @@ jobs:
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+          SCOPE_MODE: ${{ needs.scope.outputs.mode }}
+          SCOPE_REASON: ${{ needs.scope.outputs.reason }}
+          REQ_ARCH_GUARD: ${{ needs.scope.outputs.run_arch_guard }}
+          REQ_ANALYZE: ${{ needs.scope.outputs.run_dart_analyze }}
+          REQ_UNIT: ${{ needs.scope.outputs.run_unit_tests }}
           OUTCOME_ARCH_GUARD: ${{ steps.arch_guard.outcome }}
           OUTCOME_ANALYZE: ${{ steps.static_analysis.outcome }}
           OUTCOME_UNIT_TESTS: ${{ steps.unit_tests.outcome }}
-          OUTCOME_SMB_SIGNATURE_TESTS: ${{ steps.smb_signature_tests.outcome }}
         run: |
           set -euo pipefail
           CHECKOUT_SHA=$(git rev-parse HEAD 2>/dev/null || echo "$FALLBACK_SHA")
@@ -202,16 +204,22 @@ jobs:
           python3 - "$CHECKOUT_SHA" "$SHORT_SHA" "$TREE_SHA" <<'PY'
           import datetime, json, os, sys
           sha, short_sha, tree_sha = sys.argv[1], sys.argv[2], sys.argv[3]
-          steps = {
-              "architecture_guard": os.environ["OUTCOME_ARCH_GUARD"],
-              "static_analysis": os.environ["OUTCOME_ANALYZE"],
-              "unit_and_widget_tests": os.environ["OUTCOME_UNIT_TESTS"],
-              "smb_connect_strict_signature_tests": os.environ["OUTCOME_SMB_SIGNATURE_TESTS"],
-          }
+          checks = [
+              ("architecture_guard", os.environ["REQ_ARCH_GUARD"] == "true", os.environ["OUTCOME_ARCH_GUARD"]),
+              ("static_analysis", os.environ["REQ_ANALYZE"] == "true", os.environ["OUTCOME_ANALYZE"]),
+              ("scoped_unit_tests", os.environ["REQ_UNIT"] == "true", os.environ["OUTCOME_UNIT_TESTS"]),
+          ]
+          steps = {k: out for k, _, out in checks}
           job_status = os.environ["JOB_STATUS"]
-          if "failure" in steps.values() or job_status == "failure":
+          errors = []
+          for name, required, outcome in checks:
+              if outcome in ("failure", "cancelled"):
+                  errors.append(f"{name}={outcome}")
+              elif required and outcome != "success":
+                  errors.append(f"required {name} did not succeed (outcome={outcome})")
+          if job_status == "failure" or errors:
               verdict = "FAIL"
-          elif all(v == "success" for v in steps.values()) and job_status == "success":
+          elif job_status == "success":
               verdict = "PASS"
           else:
               verdict = "NOT_RUN"
@@ -219,6 +227,8 @@ jobs:
               "schema_version": 1,
               "job": "verify",
               "runner_os": "ubuntu-latest",
+              "mode": os.environ.get("SCOPE_MODE", ""),
+              "reason": os.environ.get("SCOPE_REASON", ""),
               "sha": sha,
               "short_sha": short_sha,
               "tree_sha": tree_sha,
@@ -231,9 +241,13 @@ jobs:
               "job_status": job_status,
               "status": verdict,
               "steps": steps,
+              "errors": errors,
           }
           with open("dist/windows-verify-evidence/windows_verify_evidence.json", "w", encoding="utf-8") as fh:
               json.dump(payload, fh, indent=2)
+          if errors and job_status == "success":
+              print("FAIL-CLOSED verify mismatch:", errors, file=sys.stderr)
+              sys.exit(1)
           PY
       - name: Upload Windows verify evidence
         if: always()
@@ -245,26 +259,41 @@ jobs:
           retention-days: 14
 
   verify-backend:
+    needs: [scope]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+        if: ${{ needs.scope.outputs.run_backend == 'true' }}
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: apps/echo_backend/package-lock.json
       - name: Install backend dependencies
+        if: ${{ needs.scope.outputs.run_backend == 'true' }}
         working-directory: apps/echo_backend
         run: npm ci
       - name: Typecheck gateway
+        if: ${{ needs.scope.outputs.run_backend == 'true' }}
         working-directory: apps/echo_backend
         run: npm run typecheck
       - name: Run gateway tests
+        if: ${{ needs.scope.outputs.run_backend == 'true' }}
         working-directory: apps/echo_backend
         run: npm test
+      - name: Backend contract check (unaffected module skip)
+        if: ${{ needs.scope.outputs.run_backend != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f apps/echo_backend/package.json
+          test -f apps/echo_backend/test/gateway.test.ts
+          echo "Backend unaffected by diff (reason=${{ needs.scope.outputs.reason }}); contract verified."
 
-  build-windows:
+  windows-build-test:
+    needs: [scope]
+    if: ${{ needs.scope.outputs.run_windows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -388,7 +417,7 @@ jobs:
           }
           $payload = [ordered]@{
             schema_version = 1
-            job            = 'build-windows'
+            job            = 'windows-build-test'
             runner_os      = 'windows-latest'
             sha            = $checkoutSha
             short_sha      = $shortSha
@@ -420,9 +449,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Required check `build-windows` (Ruleset 30492511) — fail-closed fan-in gate.
+  build-windows:
+    name: build-windows
+    needs: [scope, verify, windows-build-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve short SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Download Windows build evidence
+        if: ${{ needs.scope.outputs.run_windows == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-windows-build-evidence-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/windows-build-evidence
+      - name: Aggregate Windows gate (fail-closed)
+        shell: bash
+        env:
+          RUN_WINDOWS: ${{ needs.scope.outputs.run_windows }}
+          SCOPE_REASON: ${{ needs.scope.outputs.reason }}
+          NEEDS_JSON: ${{ toJson(needs) }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 tool/ci/ios_sim_bundle.py aggregate-windows \
+            --needs-json "$NEEDS_JSON" \
+            --run-windows "${RUN_WINDOWS:-false}" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "$EVIDENCE_RUN_ID" \
+            --evidence-path dist/windows-build-evidence/windows_build_evidence.json \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --scope-reason "${SCOPE_REASON:-}" \
+            --summary-out dist/windows-gate/windows_gate_summary.json
+
   ios-build-release:
     needs: [scope]
-    if: ${{ needs.scope.outputs.full_ios == 'true' }}
+    if: ${{ needs.scope.outputs.run_ios_release == 'true' }}
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
@@ -565,13 +638,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Group A: Build ONCE (ci_suite_runner_test.dart), boot ONCE, install ONCE,
-  # then run A.1 (smb_align) + A.2 (issue296) + A.3 (subtitle_layout) via --skip-install.
-  ios-e2e-group-a:
+  # Single build-once Simulator Runner.app + AOT driver_exe shared by Group A & Group B
+  # (eliminates duplicate Xcode Simulator builds and Flutter SDK installs on E2E runners).
+  ios-sim-build:
     needs: [scope]
-    if: ${{ needs.scope.outputs.full_ios == 'true' }}
+    if: ${{ needs.scope.outputs.run_ios_sim_build == 'true' }}
     runs-on: macos-15-intel
-    timeout-minutes: 42
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -579,6 +652,74 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
+      - name: Bootstrap workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
+      - name: Resolve SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Build unified iOS Simulator Runner.app & AOT driver_exe ONCE
+        timeout-minutes: 16
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/sim_build_logs"
+          STATE_DIR="$RUNNER_TEMP/echo_sim_build_state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "build-only"
+          ci_e2e_stage "flutter_build_ios_sim_once"
+          T0=$(date +%s)
+          ci_e2e_run_bounded 780 15 "ios_sim_unified_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target="$E2E_UNIFIED_TARGET" \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/active_test.mkv" \
+              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
+              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${E2E_HTTP_PORT}" \
+              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          ci_e2e_stage "dart_compile_exe_driver"
+          dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
+          chmod +x build/ios_e2e_driver
+          SIM_BUILD_SEC=$(( $(date +%s) - T0 ))
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" pack \
+            --app-dir build/ios/iphonesimulator/Runner.app \
+            --driver-exe build/ios_e2e_driver \
+            --build-timeout-summary "$OUT_DIR/build_timeout_summary.json" \
+            --out-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --sha "$CHECKOUT_SHA" \
+            --tree-sha "$TREE_SHA" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --build-sec "$SIM_BUILD_SEC"
+      - name: Upload verified Simulator Runner.app + AOT driver bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          path: dist/sim_bundle/
+          retention-days: 2
+
+  # Group A: Reuses verified Runner.app + AOT driver_exe (ZERO Flutter SDK setup, ZERO xcodebuild).
+  # Runs ONLY the suites selected in needs.scope.outputs.group_a_suites.
+  ios-e2e-group-a:
+    needs: [scope, ios-sim-build]
+    if: ${{ needs.scope.outputs.group_a_suites != '' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
         id: restore_ffmpeg_cache
         uses: actions/cache/restore@v4
@@ -587,13 +728,7 @@ jobs:
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
-      - name: Bootstrap workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          flutter precache --universal
-          flutter pub get
-      - name: Resolve short SHA & select iOS Simulator
+      - name: Resolve SHA & select iOS Simulator
         shell: bash
         run: |
           set -euo pipefail
@@ -626,10 +761,33 @@ jobs:
           with open(p, "wb") as f:
               plistlib.dump(d, f)
           '
+      - name: Download shared Simulator Runner.app + driver bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          path: dist/sim_bundle
+      - name: Verify & unpack shared Simulator bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apps/echo_app/build
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" unpack-verify \
+            --bundle-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --unpack-dir "$RUNNER_TEMP/echo_sim_unpacked" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "${GITHUB_RUN_ID}" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_align" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout" \
+            --github-env "$GITHUB_ENV" \
+            --env-prefix "GROUP_A_"
       - name: Prepare Group A ffmpeg & MKV fixtures
         id: prep_group_a
         timeout-minutes: 8
         shell: bash
+        env:
+          GROUP_A_SUITES: ${{ needs.scope.outputs.group_a_suites }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
@@ -653,33 +811,35 @@ jobs:
             fi
           fi
           test -x "$FFMPEG"
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
-          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
-            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
-            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
-            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
-            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
-            -c:v mpeg4 -q:v 10 -t 40 \
-            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
-            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
-            "$FIX_DIR/echo_ios_dd51.mkv"
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
-            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
-            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
-            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
-            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
-            -c:v mpeg4 -q:v 10 -t 50 \
-            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
-            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
-            "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
-          ln -sf echo_ios_dd51.mkv "$FIX_DIR/active_test.mkv"
+          if echo ",${GROUP_A_SUITES}," | grep -Eq ',(smb_align|issue296),'; then
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+            say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+            "$FFMPEG" -y -v error \
+              -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+              -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+              -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+              -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+              -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+              -c:v mpeg4 -q:v 10 -t 40 \
+              -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+              -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+              "$FIX_DIR/echo_ios_dd51.mkv"
+            "$FFMPEG" -y -v error \
+              -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+              -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+              -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+              -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+              -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+              -c:v mpeg4 -q:v 10 -t 50 \
+              -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+              -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+              "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+            ln -sf echo_ios_dd51.mkv "$FIX_DIR/active_test.mkv"
+          fi
           T1=$(date +%s)
           echo "GROUP_A_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "GROUP_A_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
@@ -692,35 +852,6 @@ jobs:
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
-      - name: 'Group A Stage 1: Build unified iOS Simulator Runner.app ONCE'
-        id: build_group_a
-        timeout-minutes: 15
-        working-directory: apps/echo_app
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
-          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
-          mkdir -p "$OUT_DIR"
-          STATE_DIR="$RUNNER_TEMP/echo_group_a_build_state"
-          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
-          ci_e2e_stage "flutter_build_group_a_unified" "udid=$SIM_UDID"
-          T0=$(date +%s)
-          ci_e2e_run_bounded 780 15 "ios_group_a_unified_build" \
-            --pid-file "$STATE_DIR/build.pid" \
-            --summary-json "$OUT_DIR/build_timeout_summary.json" \
-            -- flutter build ios --simulator --debug --no-pub \
-              --target="$E2E_UNIFIED_TARGET" \
-              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/active_test.mkv" \
-              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
-              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${E2E_HTTP_PORT}" \
-              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
-            2>&1 | tee "$OUT_DIR/build.log"
-          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
-          mkdir -p "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
-          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group1_issue296/build_timeout_summary.json"
-          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout/build_timeout_summary.json"
-          echo "GROUP_A_BUILD_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: 'Group A Stage 2: Boot iOS Simulator ONCE & Install Runner.app ONCE'
         id: boot_install_group_a
         timeout-minutes: 12
@@ -743,10 +874,11 @@ jobs:
           ci_e2e_stage "simctl_install_group_a" "udid=$SIM_UDID"
           T1=$(date +%s)
           ci_e2e_run_bounded 300 10 "simctl_install_group_a" -- \
-            xcrun simctl install "$SIM_UDID" build/ios/iphonesimulator/Runner.app >"$OUT_DIR/install.log" 2>&1
+            xcrun simctl install "$SIM_UDID" "$GROUP_A_APP_PATH" >"$OUT_DIR/install.log" 2>&1
           echo "Installed Runner.app in $(( $(date +%s) - T1 ))s"
       - name: 'Run Group A.1: SMB auto-align & proxy E2E (#128/#263)'
         id: e2e_smb_align
+        if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_a_suites), ',smb_align,') }}
         timeout-minutes: 8
         working-directory: apps/echo_app
         shell: bash
@@ -812,7 +944,8 @@ jobs:
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
               --udid "$SIM_UDID" \
-              --app-path build/ios/iphonesimulator/Runner.app \
+              --app-path "$GROUP_A_APP_PATH" \
+              --driver-exe "$GROUP_A_DRIVER_EXE" \
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
@@ -839,7 +972,7 @@ jobs:
           exit "$VERIFY_RC"
       - name: 'Run Group A.2: Modal keyboard & multi-track SMB E2E (#296/#263)'
         id: e2e_issue296
-        if: ${{ !cancelled() && steps.e2e_smb_align.outcome == 'success' && env.SIM_UDID != '' }}
+        if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_a_suites), ',issue296,') }}
         timeout-minutes: 12
         working-directory: apps/echo_app
         shell: bash
@@ -908,8 +1041,19 @@ jobs:
               def log_message(self, fmt, *args):
                   pass
           handler = functools.partial(Handler, directory=root_dir)
-          http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
+          class ReuseHTTPServer(http.server.ThreadingHTTPServer):
+              allow_reuse_address = True
+          ReuseHTTPServer(("127.0.0.1", port), handler).serve_forever()
           ' "$E2E_HTTP_PORT" "$GROUP_A_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID"
+          HTTP_READY=0
+          for _ in $(seq 1 30); do
+            if curl -sf --max-time 2 "http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_multitrack_bgm.mkv" -o /dev/null; then
+              HTTP_READY=1
+              break
+            fi
+            sleep 0.2
+          done
+          test "$HTTP_READY" = "1"
           ci_e2e_stage "flutter_drive_issue296" "udid=$SIM_UDID"
           APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
           mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
@@ -927,7 +1071,8 @@ jobs:
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
               --udid "$SIM_UDID" \
-              --app-path build/ios/iphonesimulator/Runner.app \
+              --app-path "$GROUP_A_APP_PATH" \
+              --driver-exe "$GROUP_A_DRIVER_EXE" \
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
@@ -964,7 +1109,7 @@ jobs:
           exit "$VERIFY_RC"
       - name: 'Run Group A.3: Subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
         id: e2e_subtitle_layout
-        if: ${{ !cancelled() && steps.e2e_issue296.outcome == 'success' && env.SIM_UDID != '' }}
+        if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_a_suites), ',subtitle_layout,') }}
         timeout-minutes: 8
         working-directory: apps/echo_app
         shell: bash
@@ -1028,7 +1173,8 @@ jobs:
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
               --udid "$SIM_UDID" \
-              --app-path build/ios/iphonesimulator/Runner.app \
+              --app-path "$GROUP_A_APP_PATH" \
+              --driver-exe "$GROUP_A_DRIVER_EXE" \
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
@@ -1095,20 +1241,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Group B: Build ONCE (ci_suite_runner_test.dart), boot ONCE, install ONCE,
-  # then run B.1 (playback_progress) + B.2 (clip_save) via --skip-install.
+  # Group B: Reuses verified Runner.app + AOT driver_exe (ZERO Flutter SDK setup, ZERO xcodebuild).
+  # Runs ONLY the suites selected in needs.scope.outputs.group_b_suites.
   ios-e2e-group-b:
-    needs: [scope]
-    if: ${{ needs.scope.outputs.full_ios == 'true' }}
+    needs: [scope, ios-sim-build]
+    if: ${{ needs.scope.outputs.group_b_suites != '' }}
     runs-on: macos-15-intel
-    timeout-minutes: 42
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
       - name: Restore imageio-ffmpeg cache
         id: restore_ffmpeg_cache
         uses: actions/cache/restore@v4
@@ -1123,13 +1264,7 @@ jobs:
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
-      - name: Bootstrap workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          flutter precache --universal
-          flutter pub get
-      - name: Resolve short SHA & select iOS Simulator
+      - name: Resolve SHA & select iOS Simulator
         shell: bash
         run: |
           set -euo pipefail
@@ -1143,10 +1278,32 @@ jobs:
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+      - name: Download shared Simulator Runner.app + driver bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          path: dist/sim_bundle
+      - name: Verify & unpack shared Simulator bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apps/echo_app/build
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" unpack-verify \
+            --bundle-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --unpack-dir "$RUNNER_TEMP/echo_sim_unpacked" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "${GITHUB_RUN_ID}" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/playback_progress" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save" \
+            --github-env "$GITHUB_ENV" \
+            --env-prefix "GROUP_B_"
       - name: Prepare Group B ffmpeg & MKV fixtures
         id: prep_group_b
         timeout-minutes: 8
         shell: bash
+        env:
+          GROUP_B_SUITES: ${{ needs.scope.outputs.group_b_suites }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
@@ -1170,29 +1327,33 @@ jobs:
             fi
           fi
           test -x "$FFMPEG"
-          "$FFMPEG" -y -v error \
-            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
-            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
-            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
-            "$FIX_DIR/echo_ios_progress_40s.mkv"
-          test -s "$FIX_DIR/echo_ios_progress_40s.mkv"
-          CACHED_MKV="$HOME/.cache/echo-fixtures/echo_ios_131_32min.mkv"
-          if [ -s "$CACHED_MKV" ]; then
-            echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
-          else
-            echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
+          if echo ",${GROUP_B_SUITES}," | grep -Eq ',playback_progress,'; then
             "$FFMPEG" -y -v error \
-              -f lavfi -i "color=c=black:s=160x90:r=1:d=20" \
-              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
-              -c:v mpeg4 -q:v 12 -c:a aac -b:a 32k -t 20 \
-              "$FIX_DIR/unit20.mkv"
-            "$FFMPEG" -y -v error \
-              -stream_loop 94 -i "$FIX_DIR/unit20.mkv" \
-              -c copy -t 1900 "$CACHED_MKV"
-            rm -f "$FIX_DIR/unit20.mkv"
+              -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
+              -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
+              "$FIX_DIR/echo_ios_progress_40s.mkv"
+            test -s "$FIX_DIR/echo_ios_progress_40s.mkv"
           fi
-          test -s "$CACHED_MKV"
-          ln -sf "$CACHED_MKV" "$FIX_DIR/active_test.mkv"
+          if echo ",${GROUP_B_SUITES}," | grep -Eq ',clip_save,'; then
+            CACHED_MKV="$HOME/.cache/echo-fixtures/echo_ios_131_32min.mkv"
+            if [ -s "$CACHED_MKV" ]; then
+              echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
+            else
+              echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
+              "$FFMPEG" -y -v error \
+                -f lavfi -i "color=c=black:s=160x90:r=1:d=20" \
+                -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
+                -c:v mpeg4 -q:v 12 -c:a aac -b:a 32k -t 20 \
+                "$FIX_DIR/unit20.mkv"
+              "$FFMPEG" -y -v error \
+                -stream_loop 94 -i "$FIX_DIR/unit20.mkv" \
+                -c copy -t 1900 "$CACHED_MKV"
+              rm -f "$FIX_DIR/unit20.mkv"
+            fi
+            test -s "$CACHED_MKV"
+            ln -sf "$CACHED_MKV" "$FIX_DIR/active_test.mkv"
+          fi
           T1=$(date +%s)
           echo "GROUP_B_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "GROUP_B_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
@@ -1203,34 +1364,6 @@ jobs:
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
-      - name: 'Group B Stage 1: Build unified iOS Simulator Runner.app ONCE'
-        id: build_group_b
-        timeout-minutes: 15
-        working-directory: apps/echo_app
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
-          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
-          mkdir -p "$OUT_DIR"
-          STATE_DIR="$RUNNER_TEMP/echo_group_b_build_state"
-          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
-          ci_e2e_stage "flutter_build_group_b_unified" "udid=$SIM_UDID"
-          T0=$(date +%s)
-          ci_e2e_run_bounded 780 15 "ios_group_b_unified_build" \
-            --pid-file "$STATE_DIR/build.pid" \
-            --summary-json "$OUT_DIR/build_timeout_summary.json" \
-            -- flutter build ios --simulator --debug --no-pub \
-              --target="$E2E_UNIFIED_TARGET" \
-              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/active_test.mkv" \
-              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
-              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${E2E_HTTP_PORT}" \
-              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
-            2>&1 | tee "$OUT_DIR/build.log"
-          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
-          mkdir -p "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
-          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save/build_timeout_summary.json"
-          echo "GROUP_B_BUILD_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: 'Group B Stage 2: Boot iOS Simulator ONCE & Install Runner.app ONCE'
         id: boot_install_group_b
         timeout-minutes: 12
@@ -1253,10 +1386,11 @@ jobs:
           ci_e2e_stage "simctl_install_group_b" "udid=$SIM_UDID"
           T1=$(date +%s)
           ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
-            xcrun simctl install "$SIM_UDID" build/ios/iphonesimulator/Runner.app >"$OUT_DIR/install.log" 2>&1
+            xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
           echo "Installed Runner.app in $(( $(date +%s) - T1 ))s"
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
+        if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_b_suites), ',playback_progress,') }}
         timeout-minutes: 8
         working-directory: apps/echo_app
         shell: bash
@@ -1321,7 +1455,8 @@ jobs:
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
               --udid "$SIM_UDID" \
-              --app-path build/ios/iphonesimulator/Runner.app \
+              --app-path "$GROUP_B_APP_PATH" \
+              --driver-exe "$GROUP_B_DRIVER_EXE" \
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
@@ -1348,7 +1483,7 @@ jobs:
           exit "$VERIFY_RC"
       - name: 'Run Group B.2: #131 clip save E2E (#301)'
         id: e2e_clip_save
-        if: ${{ !cancelled() && steps.e2e_playback.outcome == 'success' && env.SIM_UDID != '' }}
+        if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_b_suites), ',clip_save,') }}
         timeout-minutes: 8
         working-directory: apps/echo_app
         shell: bash
@@ -1412,7 +1547,8 @@ jobs:
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
               --udid "$SIM_UDID" \
-              --app-path build/ios/iphonesimulator/Runner.app \
+              --app-path "$GROUP_B_APP_PATH" \
+              --driver-exe "$GROUP_B_DRIVER_EXE" \
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
@@ -1442,7 +1578,9 @@ jobs:
             && grep -q '\[E131\] Step 1:' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
             && grep -q '\[E131\] Step 6:' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
             && grep -q 'E131_E2E_EVIDENCE platform=ios' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
-            && grep -q '\[E131_REAL_AUDIO_GATE\] status=ENV_BLOCKED' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null; then
+            && ( grep -q '\[E131_REAL_AUDIO_GATE\] status=ENV_BLOCKED' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
+              || ( grep -q '\[E131_REAL_AUDIO_GATE\] probe platform=ios' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
+                && grep -q 'Could not open/initialize audio device' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null ) ); then
             SIM_AUDIO_ENV_BLOCKED="true"
             echo "::notice::#131 Steps 1-6 PASS on iOS Simulator; Test #2 real-audio gate honestly recorded ENV_BLOCKED (upstream media_kit_libs_ios_video 1.1.4 disables ao on iossimulator; physical ios-arm64 & Windows audio acceptance required)."
           elif [ "$DRIVE_RC" != "0" ]; then
@@ -1478,11 +1616,6 @@ jobs:
           retention-days: 7
 
   # Required check `build-ios` (Ruleset 30492511) — fail-closed fan-in gate.
-  # - When scope.full_ios == 'true' (master push, integration/release PR, or
-  #   native iOS/CI/deps change): aggregates ios-build-release + Group A + Group B
-  #   (all 5 E2E suites) on identical sha / tree_sha / run_id.
-  # - When scope.full_ios == 'false' (daily Dart/UI PR fast path): verifies
-  #   verify + verify-backend passed and iOS project/Swift contract integrity.
   build-ios:
     name: build-ios
     needs:
@@ -1490,6 +1623,7 @@ jobs:
       - verify
       - verify-backend
       - ios-build-release
+      - ios-sim-build
       - ios-e2e-group-a
       - ios-e2e-group-b
     if: always()
@@ -1507,29 +1641,32 @@ jobs:
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Download iOS build-release gate evidence
-        if: ${{ needs.scope.outputs.full_ios == 'true' }}
+        if: ${{ needs.scope.outputs.run_ios_release == 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}
           path: dist/e2e/build_release
       - name: Download iOS Group A E2E evidence
-        if: ${{ needs.scope.outputs.full_ios == 'true' }}
+        if: ${{ needs.scope.outputs.group_a_suites != '' }}
         uses: actions/download-artifact@v4
         with:
           name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}
           path: dist/e2e
           merge-multiple: true
       - name: Download iOS Group B E2E evidence
-        if: ${{ needs.scope.outputs.full_ios == 'true' }}
+        if: ${{ needs.scope.outputs.group_b_suites != '' }}
         uses: actions/download-artifact@v4
         with:
           name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}
           path: dist/e2e
           merge-multiple: true
-      - name: Aggregate all iOS gates (fail-closed)
+      - name: Aggregate required iOS gates (fail-closed)
         shell: bash
         env:
           FULL_IOS: ${{ needs.scope.outputs.full_ios }}
+          RUN_IOS_RELEASE: ${{ needs.scope.outputs.run_ios_release }}
+          GROUP_A_SUITES: ${{ needs.scope.outputs.group_a_suites }}
+          GROUP_B_SUITES: ${{ needs.scope.outputs.group_b_suites }}
           SCOPE_REASON: ${{ needs.scope.outputs.reason }}
           NEEDS_JSON: ${{ toJson(needs) }}
           EVIDENCE_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -1537,7 +1674,24 @@ jobs:
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          errs = []
+          for req in ("scope", "verify", "verify-backend"):
+              res = (needs.get(req) or {}).get("result")
+              if res != "success":
+                  errs.append(f"needs.{req}.result={res!r} (expected 'success')")
+          if errs:
+              print("Upstream core checks failed:", errs, file=sys.stderr)
+              sys.exit(1)
+          PY
           if [ "$FULL_IOS" = "true" ]; then
+            REQ_SUITES=$(python3 -c '
+          import os
+          xs = [s.strip() for k in ("GROUP_A_SUITES", "GROUP_B_SUITES") for s in os.environ.get(k, "").split(",") if s.strip()]
+          print(",".join(xs) if xs else "none")
+          ')
             python3 tool/ci/e2e_evidence.py aggregate-ios \
               --needs-json "$NEEDS_JSON" \
               --expected-sha "$CHECKOUT_SHA" \
@@ -1547,17 +1701,15 @@ jobs:
               --pr-head-sha "$EVIDENCE_PR_HEAD_SHA" \
               --base-dir dist/e2e \
               --group2-file "apps/echo_app/${GROUP2_SUBTITLE_LAYOUT_TEST}" \
+              --required-ios-release "${RUN_IOS_RELEASE:-false}" \
+              --required-suites "$REQ_SUITES" \
+              --require-sim-build-job \
               --allow-clip-save-sim-audio-env-blocked \
               --summary-out dist/e2e/ios_gate_summary.json
           else
             python3 - <<'PY'
           import json, os, sys
-          needs = json.loads(os.environ["NEEDS_JSON"])
           errors = []
-          for req in ("scope", "verify", "verify-backend"):
-              res = needs.get(req, {}).get("result")
-              if res != "success":
-                  errors.append(f"needs.{req}.result={res!r} (expected 'success')")
           for rel in (
               "apps/echo_app/ios/Runner.xcodeproj/project.pbxproj",
               "apps/echo_app/ios/Runner/Info.plist",
@@ -1571,7 +1723,7 @@ jobs:
                   errors.append(f"missing required iOS project file: {rel}")
           os.makedirs("dist/e2e", exist_ok=True)
           summary = {
-              "mode": "daily_pr_fast_contract",
+              "mode": "selective_ios_contract",
               "reason": os.environ.get("SCOPE_REASON", ""),
               "sha": os.environ.get("CHECKOUT_SHA", ""),
               "status": "PASS" if not errors else "FAIL",

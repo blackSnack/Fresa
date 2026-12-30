@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Fail-closed bundle pack/unpack verifier for shared iOS Simulator E2E builds
+and Windows gate aggregation (stdlib-only, pure LF).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def pack_sim_bundle(
+    *,
+    app_dir: Path,
+    driver_exe: Path,
+    build_timeout_summary: Path,
+    out_dir: Path,
+    sha: str,
+    tree_sha: str,
+    run_id: str,
+    build_sec: int,
+) -> Dict[str, Any]:
+    if not (app_dir / "Info.plist").is_file():
+        raise FileNotFoundError(f"Runner.app missing Info.plist: {app_dir}")
+    if not driver_exe.is_file() or driver_exe.stat().st_size < 1024:
+        raise FileNotFoundError(f"driver_exe missing or too small: {driver_exe}")
+    if not build_timeout_summary.is_file():
+        raise FileNotFoundError(f"build_timeout_summary.json missing: {build_timeout_summary}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tar_path = out_dir / "runner_app.tar"
+    with tarfile.open(tar_path, "w") as tf:
+        tf.add(app_dir, arcname="Runner.app")
+
+    dst_driver = out_dir / "driver_exe"
+    shutil.copy2(driver_exe, dst_driver)
+    dst_driver.chmod(dst_driver.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    dst_summary = out_dir / "build_timeout_summary.json"
+    shutil.copy2(build_timeout_summary, dst_summary)
+
+    manifest: Dict[str, Any] = {
+        "schema_version": 1,
+        "recorded_at": _utc_now(),
+        "sha": sha,
+        "short_sha": sha[:7],
+        "tree_sha": tree_sha,
+        "run_id": str(run_id),
+        "build_sec": int(build_sec),
+        "runner_app_tar_bytes": tar_path.stat().st_size,
+        "runner_app_tar_sha256": _sha256_file(tar_path),
+        "driver_exe_bytes": dst_driver.stat().st_size,
+        "driver_exe_sha256": _sha256_file(dst_driver),
+    }
+    (out_dir / "sim_bundle_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    return manifest
+
+
+def unpack_and_verify_sim_bundle(
+    *,
+    bundle_dir: Path,
+    unpack_dir: Path,
+    expected_sha: str,
+    expected_tree: str,
+    expected_run_id: str,
+    copy_summary_to: Sequence[Path] = (),
+) -> Dict[str, Any]:
+    errors: List[str] = []
+    manifest_path = bundle_dir / "sim_bundle_manifest.json"
+    tar_path = bundle_dir / "runner_app.tar"
+    driver_path = bundle_dir / "driver_exe"
+    summary_path = bundle_dir / "build_timeout_summary.json"
+
+    manifest: Optional[Dict[str, Any]] = None
+    if not manifest_path.is_file():
+        errors.append(f"missing manifest: {manifest_path}")
+    else:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"unreadable manifest: {exc}")
+
+    if not tar_path.is_file():
+        errors.append(f"missing runner_app.tar: {tar_path}")
+    if not driver_path.is_file():
+        errors.append(f"missing driver_exe: {driver_path}")
+    if not summary_path.is_file():
+        errors.append(f"missing build_timeout_summary.json: {summary_path}")
+
+    if isinstance(manifest, dict) and not errors:
+        if manifest.get("sha") != expected_sha:
+            errors.append(f"sha mismatch: {manifest.get('sha')!r} != {expected_sha!r}")
+        if not expected_tree or manifest.get("tree_sha") != expected_tree:
+            errors.append(f"tree_sha mismatch: {manifest.get('tree_sha')!r} != {expected_tree!r}")
+        if str(manifest.get("run_id")) != str(expected_run_id):
+            errors.append(f"run_id mismatch: {manifest.get('run_id')!r} != {expected_run_id!r}")
+        actual_tar_sha = _sha256_file(tar_path)
+        if actual_tar_sha != manifest.get("runner_app_tar_sha256"):
+            errors.append("runner_app.tar sha256 mismatch")
+        actual_drv_sha = _sha256_file(driver_path)
+        if actual_drv_sha != manifest.get("driver_exe_sha256"):
+            errors.append("driver_exe sha256 mismatch")
+
+    if errors:
+        return {"verified": False, "errors": errors, "manifest": manifest}
+
+    unpack_dir.mkdir(parents=True, exist_ok=True)
+    app_dst = unpack_dir / "Runner.app"
+    if app_dst.exists():
+        shutil.rmtree(app_dst)
+    # Use system tar on POSIX to preserve exact Mach-O permissions/symlinks, fallback to tarfile.
+    if os.name == "posix" and shutil.which("tar"):
+        proc = subprocess.run(
+            ["tar", "-xf", str(tar_path), "-C", str(unpack_dir)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        if proc.returncode != 0:
+            return {"verified": False, "errors": [f"tar extract failed: {proc.stdout}"], "manifest": manifest}
+    else:
+        with tarfile.open(tar_path, "r") as tf:
+            tf.extractall(path=unpack_dir)
+
+    if not (app_dst / "Info.plist").is_file():
+        return {"verified": False, "errors": ["extracted Runner.app missing Info.plist"], "manifest": manifest}
+
+    drv_dst = unpack_dir / "driver_exe"
+    shutil.copy2(driver_path, drv_dst)
+    drv_dst.chmod(drv_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    for dest_dir in copy_summary_to:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(summary_path, dest_dir / "build_timeout_summary.json")
+
+    return {
+        "verified": True,
+        "errors": [],
+        "app_path": str(app_dst),
+        "driver_exe": str(drv_dst),
+        "build_sec": int(manifest.get("build_sec", 0)) if manifest else 0,
+        "manifest": manifest,
+    }
+
+
+def aggregate_windows_gate(
+    *,
+    needs_json: str,
+    run_windows: bool,
+    expected_sha: str,
+    expected_tree: str,
+    expected_run_id: str,
+    evidence_path: Path,
+    repo_root: Path,
+    scope_reason: str = "",
+) -> Dict[str, Any]:
+    """Fail-closed aggregator for required status check `build-windows`."""
+    needs = json.loads(needs_json) if needs_json.strip() else {}
+    errors: List[str] = []
+
+    for req in ("scope", "verify"):
+        res = (needs.get(req) or {}).get("result")
+        if res != "success":
+            errors.append(f"needs.{req}.result={res!r} (expected 'success')")
+
+    if run_windows:
+        win_res = (needs.get("windows-build-test") or {}).get("result")
+        if win_res != "success":
+            errors.append(f"needs.windows-build-test.result={win_res!r} (expected 'success')")
+        if not evidence_path.is_file():
+            errors.append(f"missing Windows build evidence: {evidence_path}")
+        else:
+            try:
+                ev = json.loads(evidence_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                errors.append(f"unreadable Windows build evidence: {exc}")
+                ev = None
+            if isinstance(ev, dict):
+                if ev.get("status") != "PASS":
+                    errors.append(f"windows evidence status={ev.get('status')!r} (expected 'PASS')")
+                if ev.get("sha") != expected_sha:
+                    errors.append(f"windows evidence sha mismatch: {ev.get('sha')!r} != {expected_sha!r}")
+                if not expected_tree or ev.get("tree_sha") != expected_tree:
+                    errors.append(f"windows evidence tree_sha mismatch")
+                if str(ev.get("run_id")) != str(expected_run_id):
+                    errors.append(f"windows evidence run_id mismatch")
+    else:
+        for rel in (
+            "apps/echo_app/windows/CMakeLists.txt",
+            "apps/echo_app/windows/runner/main.cpp",
+            "apps/echo_app/windows/runner/media_extractor_plugin.cpp",
+        ):
+            if not (repo_root / rel).is_file():
+                errors.append(f"missing required Windows project file: {rel}")
+
+    return {
+        "schema_version": 1,
+        "job": "build-windows",
+        "mode": "full_windows_build" if run_windows else "selective_windows_contract",
+        "reason": scope_reason,
+        "sha": expected_sha,
+        "tree_sha": expected_tree,
+        "run_id": str(expected_run_id),
+        "recorded_at": _utc_now(),
+        "status": "PASS" if not errors else "FAIL",
+        "errors": errors,
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Shared iOS Simulator bundle & Windows gate helper")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_pack = sub.add_parser("pack")
+    p_pack.add_argument("--app-dir", required=True)
+    p_pack.add_argument("--driver-exe", required=True)
+    p_pack.add_argument("--build-timeout-summary", required=True)
+    p_pack.add_argument("--out-dir", required=True)
+    p_pack.add_argument("--sha", required=True)
+    p_pack.add_argument("--tree-sha", required=True)
+    p_pack.add_argument("--run-id", required=True)
+    p_pack.add_argument("--build-sec", type=int, default=0)
+
+    p_unp = sub.add_parser("unpack-verify")
+    p_unp.add_argument("--bundle-dir", required=True)
+    p_unp.add_argument("--unpack-dir", required=True)
+    p_unp.add_argument("--expected-sha", required=True)
+    p_unp.add_argument("--expected-tree", required=True)
+    p_unp.add_argument("--expected-run-id", required=True)
+    p_unp.add_argument("--copy-summary-to", action="append", default=[])
+    p_unp.add_argument("--github-env", default="")
+    p_unp.add_argument("--env-prefix", default="SIM_BUNDLE_")
+
+    p_win = sub.add_parser("aggregate-windows")
+    p_win.add_argument("--needs-json", required=True)
+    p_win.add_argument("--run-windows", required=True)
+    p_win.add_argument("--expected-sha", required=True)
+    p_win.add_argument("--expected-tree", required=True)
+    p_win.add_argument("--expected-run-id", required=True)
+    p_win.add_argument("--evidence-path", default="dist/windows-build-evidence/windows_build_evidence.json")
+    p_win.add_argument("--repo-root", default=".")
+    p_win.add_argument("--scope-reason", default="")
+    p_win.add_argument("--summary-out", default="dist/windows-gate/windows_gate_summary.json")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "pack":
+        manifest = pack_sim_bundle(
+            app_dir=Path(args.app_dir),
+            driver_exe=Path(args.driver_exe),
+            build_timeout_summary=Path(args.build_timeout_summary),
+            out_dir=Path(args.out_dir),
+            sha=args.sha,
+            tree_sha=args.tree_sha,
+            run_id=args.run_id,
+            build_sec=args.build_sec,
+        )
+        print(json.dumps(manifest, indent=2))
+        return 0
+
+    if args.cmd == "unpack-verify":
+        res = unpack_and_verify_sim_bundle(
+            bundle_dir=Path(args.bundle_dir),
+            unpack_dir=Path(args.unpack_dir),
+            expected_sha=args.expected_sha,
+            expected_tree=args.expected_tree,
+            expected_run_id=args.expected_run_id,
+            copy_summary_to=[Path(p) for p in args.copy_summary_to],
+        )
+        print(json.dumps(res, indent=2))
+        if not res["verified"]:
+            for err in res["errors"]:
+                print(f"::error::sim bundle verify failed: {err}", file=sys.stderr)
+            return 1
+        if args.github_env:
+            with open(args.github_env, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(f"{args.env_prefix}APP_PATH={res['app_path']}\n")
+                fh.write(f"{args.env_prefix}DRIVER_EXE={res['driver_exe']}\n")
+                fh.write(f"{args.env_prefix}BUILD_SEC={res['build_sec']}\n")
+        return 0
+
+    if args.cmd == "aggregate-windows":
+        run_win = args.run_windows.strip().lower() in ("true", "1", "yes")
+        summary = aggregate_windows_gate(
+            needs_json=args.needs_json,
+            run_windows=run_win,
+            expected_sha=args.expected_sha,
+            expected_tree=args.expected_tree,
+            expected_run_id=args.expected_run_id,
+            evidence_path=Path(args.evidence_path),
+            repo_root=Path(args.repo_root),
+            scope_reason=args.scope_reason,
+        )
+        out_p = Path(args.summary_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(json.dumps(summary, indent=2))
+        if summary["status"] != "PASS":
+            for err in summary["errors"]:
+                print(f"::error::build-windows gate failed: {err}", file=sys.stderr)
+            return 1
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

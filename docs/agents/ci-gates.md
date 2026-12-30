@@ -2,39 +2,54 @@
 
 Operational manual for Echo Speak CI checks, isolated macOS runner wait measurement, artifact retention, A/B simulator boot experiments, and proposed two-tier gate changes.
 
-> **Anti-Doc-Drift Rule**: Sections below strictly distinguish **`[CURRENT / 现状]`** (verified against `.github/workflows/ci.yml` blob `bd7729cb766537cc4a74768941b801a4c8d008d4` and `.github/workflows/release.yml` on `origin/master` `1b7cca23e0c5f49c746a0a87f9d37e107cae18ae`) from **`[PROPOSED / 拟议未实施]`**. Never treat any `PROPOSED` item as active until the corresponding `.github/workflows/*` change is merged onto `origin/master`.
+> **Anti-Doc-Drift Rule**: Section 1 below reflects the active selective-module CI (`.github/workflows/ci.yml`) and full-release verification gate (`.github/workflows/release.yml`) on this branch/master. Historical baseline snapshots (§2) are preserved verbatim with their measurement dates for before/after comparison.
 
 ---
 
-## 1. Current Active CI Structure `[CURRENT / 现状]`
+## 1. Current Active CI & Release Gate Structure `[CURRENT / 现状]`
 
-### `.github/workflows/ci.yml` (Active on Every PR and `master` Push)
+### `.github/workflows/ci.yml` (Selective Module CI on PRs and Normal `master` Pushes)
 
 ```text
-verify (windows-latest)         ──┐
-                                  ├── build-windows (windows-latest)
-verify-backend (ubuntu-latest)  ──┘── build-ios (macos-15-intel)
+scope (ubuntu-latest, tool/ci/scope_resolver.py)
+  ├─ verify (ubuntu-latest: arch/workflow guard + dart analyze + run_scoped_tests.py)
+  ├─ verify-backend (ubuntu-latest: runs npm ci/typecheck/test ONLY if backend touched)
+  ├─ windows-build-test (windows-latest, conditional) ──▶ build-windows (ubuntu fail-closed aggregator)
+  ├─ ios-build-release (macos-15-intel, conditional)  ──┐
+  └─ ios-sim-build (macos-15-intel, build ONCE)         ├──▶ build-ios (ubuntu fail-closed aggregator)
+       ├─ ios-e2e-group-a (ZERO Flutter SDK; selected A suites via AOT driver_exe) ─┤
+       └─ ios-e2e-group-b (ZERO Flutter SDK; selected B suites via AOT driver_exe) ─┘
 ```
 
-| Job | Runner | `needs` | Triggers (Current) | Key Steps |
-| :--- | :--- | :--- | :--- | :--- |
-| `verify` | `windows-latest` | — | `push: [master, 'feat/**']`, `pull_request: [master]` | `flutter pub get`, `flutter gen-l10n`, `dart run tool/check_architecture.dart`, `dart test tool/arch_guard_test.dart`, `dart run melos run analyze`, `dart run melos run test:unit` |
-| `verify-backend` | `ubuntu-latest` | — | Same as above | `npm ci`, `npm run typecheck`, `npm test` (`apps/echo_backend`) |
-| `build-windows` | `windows-latest` | `[verify, verify-backend]` | Same as above | `flutter build windows --release`, zip & upload dev artifact |
-| `build-ios` | `macos-15-intel` | `[verify, verify-backend]` | Same as above | Pre-boot iOS Simulator (`xcrun simctl boot`), `flutter build ios --release --no-codesign`, `integration_test/smb_align_and_proxy_e2e_test.dart` (`timeout-minutes: 30`), package & upload unsigned IPA |
+| Job | Runner | Ruleset Required? | Execution Policy |
+| :--- | :--- | :---: | :--- |
+| `scope` | `ubuntu-latest` | — | Runs `tool/ci/scope_resolver.py`: dynamically discovers all `pubspec.yaml` / `package.json` / `tool/*/tests` modules (directory-agnostic), transitive dependents, `DomainEventBus` publish→subscribe edges, and static Dart import slices (`echo_app` & large packages). Fail-closed to `full` on git/base_sha errors, `ci.yml` self-change, or root lockfile edits; escalates unmapped code paths to `full_unit`. |
+| `verify` | `ubuntu-latest` | **Yes** | Docs-only / backend-only PRs skip Flutter SDK setup (~15s). Dart/Flutter PRs run `arch_guard` + `check_workflows` + `dart analyze --fatal-infos apps packages tool` + `tool/ci/run_scoped_tests.py` (ONLY affected packages/files; `smb_connect` strict gate and Python `unittest` suites run when impacted). |
+| `verify-backend` | `ubuntu-latest` | **Yes** | Runs `npm ci` + `tsc --noEmit` + `vitest run` ONLY when `apps/echo_backend/**` (or `ci.yml` / `ci:backend`) is impacted; otherwise verifies backend contract files (~5s). |
+| `windows-build-test` → `build-windows` | `windows-latest` → `ubuntu-latest` | **Yes** (`build-windows`) | Runs Windows Release build + 3 real native tests (`smb_connect_transport`, real `libmpv-2.dll` filter, `dictation_sfx_player`) ONLY when Windows native code, `adapter_media`, `adapter_sources`, `smb_connect`, `platform_*`/`dictation_sfx_player`/`media_kit_*`, root lockfiles, `ci.yml`, or `ci:windows` label are impacted. Otherwise `build-windows` fail-closed aggregator verifies `scope` + `verify` + Windows project files (~8s). |
+| `ios-build-release` / `ios-sim-build` → `ios-e2e-group-a` & `ios-e2e-group-b` → `build-ios` | `macos-15-intel` → `ubuntu-latest` | **Yes** (`build-ios`) | **Single Build-Once Reuse**: `ios-sim-build` compiles `ci_suite_runner_test.dart` (`Runner.app`) + AOT `driver_exe` (`dart compile exe`) ONCE and shares a SHA-256 verified bundle with Group A & Group B (ZERO Flutter SDK setup or duplicate Xcode builds on E2E runners). Runs ONLY affected suites (e.g., `smb_connect`/`adapter_sources` → `smb_align,issue296`; `adapter_media` → `playback_progress,clip_save`; opt-in labels `e2e:<suite>`, `e2e:group-a`, `e2e:group-b`, `full-ios`). Pure Dart/UI PRs & normal `master` merges skip macOS runners and complete via `build-ios` contract gate (~10s). |
 
-**Verified Current Caveats**:
-- **All 4 jobs currently run on every PR**: `verify`, `verify-backend`, `build-windows`, and `build-ios` are all part of the current PR workflow.
-- **No `concurrency` block exists**: Pushing a new commit to a PR does not automatically cancel an older in-flight run on the same PR head.
-- **Serial `needs` coupling**: `build-ios` does not even begin queuing for `macos-15-intel` until `verify` completes.
-- **Dormant dual-trigger hazard**: `on.push.branches` currently includes `'feat/**'`. Naming a PR branch `feat/<anything>` triggers duplicate `push` and `pull_request` runs on the same SHA.
-- **No dev build provenance**: `ci.yml` currently omits `PROVENANCE.txt` and `<sha7>` artifact naming (it preserves `pubspec.yaml` version semantics without passing `--build-name`/`--build-number`; only `release.yml` sets `--build-name`/`--build-number` from `vX.Y.Z` tags and emits `SHA256SUMS.txt`).
+**Agent Local Pre-Push Command (Single Source of Truth)**:
+```bash
+python3 tool/ci/scope_resolver.py --event local --emit-local-commands
+```
 
-### `.github/workflows/release.yml` (Active on `v*` Tags and Manual Dispatch)
+**Opt-In PR Expansion Labels (Additive Only — Never Shrinks Scope)**:
+- `ci:full` / `full-regression` / `release`: force full cross-platform regression.
+- `ci:full-unit`, `ci:windows`, `ci:backend`, `full-ios`.
+- `e2e:group-a`, `e2e:group-b`, `e2e:smb_align`, `e2e:issue296`, `e2e:subtitle_layout`, `e2e:playback_progress`, `e2e:clip_save`.
 
-- Triggers: `push: tags: ['v*']` and `workflow_dispatch` (`tag_name`).
-- Jobs: `verify` + `verify-backend` → `package-windows` & `package-ios` → `publish-release` (computes `SHA256SUMS.txt` and creates/updates the GitHub Release).
-- Note: `release.yml` validates `BUILD_NAME` against `^\d+\.\d+\.\d+$` and falls back to `0.1.0` for 4-segment tags (use 3-segment `vX.Y.Z`; see `docs/agents/branch-lifecycle.md`).
+### `.github/workflows/release.yml` (Formal Release Full Verification & Traceable Publish Gate)
+
+- **Triggers**: `push: tags: ['v*']` and `workflow_dispatch` (`tag_name`, optional `publish: true|false` for RC dry-run full verification before tagging).
+- **Full Parallel Verification (Zero Duplicate Builds)**:
+  1. `verify`: full `arch_guard` + `check_workflows` + `tool/ci/tests` + `dart analyze` + full workspace unit tests + `smb_connect` strict NDJSON gate.
+  2. `verify-backend`: full Node 22 gateway typecheck + tests.
+  3. `package-windows`: builds Windows Release ONCE with `--build-name`/`--build-number`, runs real `libmpv-2.dll`/SMB/SFX native tests against the packaged binary, embeds `PROVENANCE.txt`, packages ZIP.
+  4. `package-ios`: builds iOS Release IPA ONCE with `--build-name`/`--build-number`, embeds `PROVENANCE.txt`, emits `gate_evidence.json`.
+  5. `ios-sim-build` → `ios-e2e-group-a` (all 3 suites) + `ios-e2e-group-b` (all 2 suites) → `verify-ios-e2e`: fail-closed `e2e_evidence.py aggregate-ios` verifying all 6 iOS gates on identical `sha` / `tree_sha` / `run_id`.
+- **Traceable Publish (`publish-release`)**: Gated on ALL 5 (`verify`, `verify-backend`, `package-windows`, `package-ios`, `verify-ios-e2e`). Publishes `EchoSpeak-<tag>-windows-x64.zip`, `EchoSpeak-<tag>-ios-unsigned.ipa`, `SHA256SUMS.txt`, and `RELEASE_VERIFICATION_MANIFEST.json`.
+- **Failure Feedback Loop (`release-failure-triage`)**: On any release gate failure, emits module-attributed failure triage (`release_failure_triage.json` + Step Summary) pointing to owner module(s) and targeted fix PR label (e.g., `e2e:clip_save`) → open module issue → focused fix PR + targeted re-verify → merge → re-run full release verification on the new `origin/master` SHA.
 
 ---
 
