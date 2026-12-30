@@ -145,6 +145,26 @@ class _FakeSimOps(drv.SimOps):
     def find_crash_reports(self, app_name: str, since_epoch: float) -> List[str]:
         return list(self.crash_reports)
 
+    def capture_pre_kill_screenshot(
+        self,
+        udid: str,
+        out_path: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 3.0,
+    ) -> Optional[str]:
+        self.pre_kill_shots = getattr(self, "pre_kill_shots", [])
+        self.pre_kill_shots.append(out_path)
+        return out_path
+
+    def snapshot_sim_processes(
+        self,
+        udid: str,
+        app_name: str,
+        timeout_sec: float = 2.0,
+    ) -> List[str]:
+        self.pre_kill_ps_calls = getattr(self, "pre_kill_ps_calls", 0) + 1
+        return [f"1234 1 1234 S 01:30 xcrun simctl launch --console-pty {udid} app.echospeak.echoApp"]
+
     def run_flutter_drive(
         self,
         cmd: List[str],
@@ -813,6 +833,41 @@ class TestIosSimDrive(unittest.TestCase):
             self.assertEqual(summary_h["status"], "timeout")
             self.assertTrue(summary_h["drive_timed_out"])
             self.assertTrue(summary_h["complete"])
+
+    def test_discovery_timeout_collects_bounded_pre_kill_diag_and_step1_timings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = os.path.join(tmp, "launch_summary.json")
+            ops = _FakeSimOps(
+                pre_installed=False,
+                launch_scripts=[[]],  # Silent hang: not even PID emitted (mirrors A.1)
+            )
+            rc, summary = drv.execute_ios_sim_drive(
+                udid="UDID-A1",
+                app_path="Runner.app",
+                target="integration_test/smb_align_and_proxy_e2e_test.dart",
+                total_budget_sec=92.0,
+                launch_timeout_sec=1.0,
+                min_drive_budget_sec=90.0,
+                max_attempts=1,
+                summary_json_path=summary_path,
+                ops=ops,
+            )
+            self.assertEqual(rc, 124)
+            self.assertEqual(summary["status"], "timeout")
+            # Separate Step 1 substep timings are recorded (no guessing what took 10.8s).
+            self.assertIsNotNone(summary["pre_reap_sec"])
+            self.assertIsNotNone(summary["pre_check_installed_sec"])
+            self.assertIsNotNone(summary["pre_size_scan_sec"])
+            att = summary["attempts"][0]
+            self.assertEqual(att["stdout_tail"], [])
+            self.assertTrue(att["pre_kill_launch_alive"])
+            self.assertEqual(att["pre_kill_screenshot"], os.path.join(tmp, "attempt1_pre_kill.png"))
+            self.assertTrue(att["pre_kill_ps"])
+            self.assertIsNotNone(att["pre_kill_diag_sec"])
+            self.assertEqual(ops.pre_kill_ps_calls, 1)
+            # Screenshot & ps collected BEFORE close_fn() / terminate_app().
+            self.assertEqual(ops.closed, 1)
+            self.assertEqual(ops.terminated, 1)
 
 
 if __name__ == "__main__":

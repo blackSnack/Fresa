@@ -437,6 +437,10 @@ class AttemptResult:
     exit_code: Optional[int] = None
     stdout_tail: List[str] = field(default_factory=list)
     crash_reports: List[str] = field(default_factory=list)
+    pre_kill_screenshot: Optional[str] = None
+    pre_kill_ps: List[str] = field(default_factory=list)
+    pre_kill_diag_sec: Optional[float] = None
+    pre_kill_launch_alive: Optional[bool] = None
     error: Optional[str] = None
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -452,6 +456,12 @@ class AttemptResult:
             "exit_code": self.exit_code,
             "stdout_tail": [redact_text_vm_service_uris(ln) for ln in self.stdout_tail[-40:]],
             "crash_reports": self.crash_reports,
+            "pre_kill_screenshot": self.pre_kill_screenshot,
+            "pre_kill_ps": [redact_text_vm_service_uris(ln) for ln in self.pre_kill_ps[:30]],
+            "pre_kill_diag_sec": (
+                round(self.pre_kill_diag_sec, 3) if self.pre_kill_diag_sec is not None else None
+            ),
+            "pre_kill_launch_alive": self.pre_kill_launch_alive,
             "error": redact_text_vm_service_uris(self.error) if self.error else None,
         }
 
@@ -645,6 +655,70 @@ class SimOps:
     def find_crash_reports(self, app_name: str, since_epoch: float) -> List[str]:
         return _find_recent_crash_reports(app_name, since_epoch)
 
+    def capture_pre_kill_screenshot(
+        self,
+        udid: str,
+        out_path: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 3.0,
+    ) -> Optional[str]:
+        if not out_path:
+            return None
+        try:
+            parent = os.path.dirname(os.path.abspath(out_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            res = subprocess.run(
+                [xcrun_bin, "simctl", "io", udid, "screenshot", out_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=max(0.5, min(5.0, timeout_sec)),
+            )
+            if res.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                return out_path
+            return None
+        except Exception:
+            return None
+
+    def snapshot_sim_processes(
+        self,
+        udid: str,
+        app_name: str,
+        timeout_sec: float = 2.0,
+    ) -> List[str]:
+        if os.name != "posix":
+            return []
+        try:
+            res = subprocess.run(
+                ["ps", "-axo", "pid=,ppid=,pgid=,stat=,etime=,command="],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=max(0.5, min(3.0, timeout_sec)),
+            )
+            if res.returncode != 0:
+                return []
+            needles = (
+                udid.lower(),
+                app_name.lower(),
+                "simctl",
+                "springboard",
+                "launchd_sim",
+                "installd",
+                "diagnosticd",
+            )
+            hits: List[str] = []
+            for raw in (res.stdout or "").splitlines():
+                line = raw.strip()
+                low = line.lower()
+                if line and any(n in low for n in needles if n):
+                    hits.append(redact_text_vm_service_uris(line[:280]))
+                    if len(hits) >= 30:
+                        break
+            return hits
+        except Exception:
+            return []
+
     def run_flutter_drive(
         self,
         cmd: List[str],
@@ -737,6 +811,7 @@ def discover_vm_service_attempt(
     app_name: str,
     launch_timeout_sec: float,
     rejected_uris: Optional[Set[str]] = None,
+    diag_dir: Optional[str] = None,
     tcp_wait_sec: float = 5.0,
     log_show_interval_sec: float = 2.0,
     log_show_initial_delay_sec: float = 3.0,
@@ -768,6 +843,17 @@ def discover_vm_service_attempt(
             ),
             None,
         )
+
+    def _collect_pre_kill_diag(launch_alive: Optional[bool]) -> Tuple[Optional[str], List[str], float, Optional[bool]]:
+        d0 = time.monotonic()
+        ps_lines = ops.snapshot_sim_processes(udid, app_name, timeout_sec=2.0)
+        shot_saved: Optional[str] = None
+        if diag_dir:
+            shot_target = os.path.join(diag_dir, f"attempt{attempt}_pre_kill.png")
+            shot_saved = ops.capture_pre_kill_screenshot(
+                udid, shot_target, xcrun_bin=xcrun_bin, timeout_sec=3.0
+            )
+        return shot_saved, ps_lines, time.monotonic() - d0, launch_alive
 
     stdout_lines: List[str] = []
     deadline = t0 + max(1.0, launch_timeout_sec)
@@ -838,6 +924,7 @@ def discover_vm_service_attempt(
                     f"but TCP unreachable after polling"
                 )
                 crashes = ops.find_crash_reports(app_name, wall_start)
+                shot_saved, ps_lines, diag_sec, launch_alive = _collect_pre_kill_diag(proc.poll() is None)
                 close_fn()
                 ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
                 return (
@@ -850,6 +937,10 @@ def discover_vm_service_attempt(
                         tcp_reachable=False,
                         stdout_tail=stdout_lines[-40:],
                         crash_reports=crashes,
+                        pre_kill_screenshot=shot_saved,
+                        pre_kill_ps=ps_lines,
+                        pre_kill_diag_sec=diag_sec,
+                        pre_kill_launch_alive=launch_alive,
                         error="discovered VM Service TCP port was unreachable",
                     ),
                     None,
@@ -883,6 +974,7 @@ def discover_vm_service_attempt(
                         close_fn,
                     )
                 crashes = ops.find_crash_reports(app_name, wall_start)
+                shot_saved, ps_lines, diag_sec, launch_alive = _collect_pre_kill_diag(False)
                 close_fn()
                 return (
                     AttemptResult(
@@ -892,12 +984,17 @@ def discover_vm_service_attempt(
                         exit_code=exit_code,
                         stdout_tail=stdout_lines[-40:],
                         crash_reports=crashes,
+                        pre_kill_screenshot=shot_saved,
+                        pre_kill_ps=ps_lines,
+                        pre_kill_diag_sec=diag_sec,
+                        pre_kill_launch_alive=launch_alive,
                         error=f"simctl launch exited early with code {exit_code} before emitting VM Service URI",
                     ),
                     None,
                 )
 
         crashes = ops.find_crash_reports(app_name, wall_start)
+        shot_saved, ps_lines, diag_sec, launch_alive = _collect_pre_kill_diag(proc.poll() is None)
         close_fn()
         ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
         return (
@@ -907,6 +1004,10 @@ def discover_vm_service_attempt(
                 elapsed_sec=time.monotonic() - t0,
                 stdout_tail=stdout_lines[-40:],
                 crash_reports=crashes,
+                pre_kill_screenshot=shot_saved,
+                pre_kill_ps=ps_lines,
+                pre_kill_diag_sec=diag_sec,
+                pre_kill_launch_alive=launch_alive,
                 error=f"VM Service URI not discovered within {launch_timeout_sec:.1f}s (console_pty + log_show)",
             ),
             None,
@@ -973,6 +1074,9 @@ def execute_ios_sim_drive(
         "max_attempts": max_attempts,
         "remaining_sec_at_end": None,
         "stale_log_streams_reaped": 0,
+        "pre_reap_sec": None,
+        "pre_check_installed_sec": None,
+        "pre_size_scan_sec": None,
         "pre_installed": None,
         "install_app_size_mb": None,
         "install_timeout_effective_sec": None,
@@ -1017,14 +1121,18 @@ def execute_ios_sim_drive(
     # Step 1: Pre-clean stale app and per-UDID stale log streams (bounded by remaining budget).
     # On a freshly booted simulator where the app is not yet installed, skip `terminate_app`
     # and the pre-launch `log show` probe (saves ~8-9s on cold boot).
+    t_pre_reap = time.monotonic()
     reaped = active_ops.reap_stale_log_streams(udid)
+    summary["pre_reap_sec"] = round(time.monotonic() - t_pre_reap, 3)
     summary["stale_log_streams_reaped"] = reaped
+    t_pre_inst = time.monotonic()
     pre_installed = active_ops.is_app_installed(
         udid,
         bundle_id,
         xcrun_bin=xcrun_bin,
         timeout_sec=min(5.0, max(0.5, _remaining())),
     )
+    summary["pre_check_installed_sec"] = round(time.monotonic() - t_pre_inst, 3)
     summary["pre_installed"] = pre_installed
     if pre_installed:
         pre_term_budget = min(5.0, max(0.5, _remaining()))
@@ -1047,7 +1155,9 @@ def execute_ios_sim_drive(
         if pre_stale:
             rejected_uris.add(pre_stale)
 
+    t_size = time.monotonic()
     app_size_bytes = active_ops.get_app_size_bytes(app_path)
+    summary["pre_size_scan_sec"] = round(time.monotonic() - t_size, 3)
     if app_size_bytes is not None:
         summary["install_app_size_mb"] = round(app_size_bytes / (1024 * 1024), 2)
 
@@ -1140,6 +1250,7 @@ def execute_ios_sim_drive(
             app_name=app_name,
             launch_timeout_sec=effective_launch_timeout,
             rejected_uris=rejected_uris,
+            diag_dir=os.path.dirname(os.path.abspath(summary_json_path)) if summary_json_path else None,
             xcrun_bin=xcrun_bin,
         )
         attempts_list.append(res)
