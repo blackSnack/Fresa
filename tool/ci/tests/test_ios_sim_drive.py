@@ -273,6 +273,96 @@ class TestIosSimDrive(unittest.TestCase):
         self.assertTrue(summary["drive_timed_out"])
         self.assertEqual(ops.closed, 1)
 
+    def test_shared_budget_skips_retry_when_preserving_min_drive_budget(self) -> None:
+        ops = _FakeSimOps(
+            launch_scripts=[
+                ["The Dart VM service is listening on http://127.0.0.1:55506/stale=/"],
+                ["The Dart VM service is listening on http://127.0.0.1:55507/unused=/"],
+            ],
+            tcp_results=[False, True],
+        )
+        # total=100, min_drive=90 => only 10s available for install+launch; retry_min=15 => retry skipped
+        rc, summary = drv.execute_ios_sim_drive(
+            udid="UDID-7",
+            app_path="Runner.app",
+            target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
+            total_budget_sec=100.0,
+            min_drive_budget_sec=90.0,
+            retry_min_sec=15.0,
+            max_attempts=2,
+            ops=ops,
+        )
+        self.assertEqual(rc, 124)
+        self.assertEqual(summary["status"], "timeout")
+        self.assertEqual(len(summary["attempts"]), 1)
+        self.assertIsNotNone(summary["retry_skipped_reason"])
+        self.assertIn("insufficient_budget_preserving_drive", summary["retry_skipped_reason"])
+        self.assertEqual(len(ops.drive_cmds), 0)
+
+    def test_shared_budget_clamps_install_and_drive_timeouts(self) -> None:
+        seen_install: List[float] = []
+        seen_drive: List[float] = []
+
+        class _RecordingOps(_FakeSimOps):
+            def install_app(
+                self, udid: str, app_path: str, timeout_sec: float, xcrun_bin: str = "xcrun"
+            ) -> Tuple[int, float, str]:
+                seen_install.append(timeout_sec)
+                return 0, 1.0, ""
+
+            def run_flutter_drive(
+                self, cmd: List[str], timeout_sec: float, grace_sec: float
+            ) -> Tuple[int, bool, float]:
+                seen_drive.append(timeout_sec)
+                return 0, False, 2.0
+
+        ops = _RecordingOps(
+            launch_scripts=[["The Dart VM service is listening on http://127.0.0.1:55508/ok=/"]],
+        )
+        rc, summary = drv.execute_ios_sim_drive(
+            udid="UDID-8",
+            app_path="Runner.app",
+            target="integration_test/smb_align_and_proxy_e2e_test.dart",
+            total_budget_sec=150.0,
+            install_timeout_sec=120.0,
+            launch_timeout_sec=90.0,
+            min_drive_budget_sec=110.0,
+            drive_timeout_sec=290.0,
+            ops=ops,
+        )
+        self.assertEqual(rc, 0)
+        # install capped at total - min_drive = 40s (not 120s)
+        self.assertLessEqual(seen_install[0], 40.0)
+        self.assertGreater(seen_install[0], 38.0)
+        # drive capped at remaining <= 150s (not 290s)
+        self.assertLessEqual(seen_drive[0], 150.0)
+        self.assertGreater(seen_drive[0], 140.0)
+        self.assertIsNotNone(summary["remaining_sec_at_end"])
+        self.assertEqual(summary["total_budget_sec"], 150.0)
+        self.assertEqual(summary["min_drive_budget_sec"], 110.0)
+
+    def test_insufficient_total_budget_fails_closed_before_install(self) -> None:
+        ops = _FakeSimOps()
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = os.path.join(tmp, "launch_summary.json")
+            rc, summary = drv.execute_ios_sim_drive(
+                udid="UDID-9",
+                app_path="Runner.app",
+                target="integration_test/playback_progress_e2e_test.dart",
+                total_budget_sec=90.0,
+                min_drive_budget_sec=90.0,
+                summary_json_path=summary_path,
+                ops=ops,
+            )
+            self.assertEqual(rc, 124)
+            self.assertEqual(summary["status"], "timeout")
+            self.assertIn("insufficient total budget", summary["error"])
+            self.assertEqual(len(ops.launch_cmds), 0)
+            self.assertTrue(os.path.isfile(summary_path))
+            with open(summary_path, encoding="utf-8") as fh:
+                persisted = json.loads(fh.read())
+            self.assertEqual(persisted["status"], "timeout")
+
 
 if __name__ == "__main__":
     unittest.main()

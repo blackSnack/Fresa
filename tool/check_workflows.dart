@@ -403,6 +403,7 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         .join('\n');
     final hasFlutterTest = combined.contains('flutter test');
     final hasFlutterDrive = combined.contains('flutter drive');
+    final hasIosSimDriveHelper = combined.contains('ios_sim_drive.py');
     final hasSimPrebuild =
         RegExp(r'flutter\s+build\s+ios\s+--simulator\b').hasMatch(combined);
     if (hasFlutterTest && hasSimPrebuild) {
@@ -418,7 +419,10 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         '"--use-application-binary=" (would trigger a redundant xcodebuild)',
       );
     }
-    if ((hasFlutterTest || hasFlutterDrive || hasSimPrebuild) &&
+    if ((hasFlutterTest ||
+            hasFlutterDrive ||
+            hasIosSimDriveHelper ||
+            hasSimPrebuild) &&
         !combined.contains('ci_e2e_run_bounded')) {
       violations.add(
         '$wfName: job "$jobName" runs iOS E2E build/test without '
@@ -489,7 +493,20 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
           '(bootstatus must run after compile to overlap boot with build)',
         );
       }
-      if (stepLines.contains('flutter drive')) {
+      if (stepLines.contains('flutter drive') ||
+          stepLines.contains('ios_sim_drive.py')) {
+        if (stepLines.contains('ios_sim_drive.py')) {
+          if (!stepLines.contains('--app-path') ||
+              !stepLines.contains('--total-budget') ||
+              !stepLines.contains('--min-drive-budget') ||
+              !stepLines.contains('--summary-json')) {
+            violations.add(
+              '$wfName: job "$jobName" step "$stepName" runs "ios_sim_drive.py" '
+              'without --app-path / --total-budget / --min-drive-budget / --summary-json '
+              '(shared monotonic budget and structured launch evidence required)',
+            );
+          }
+        }
         if (!stepLines.contains('ECHO_DRIVER_DEVICE_LOG_PATH') ||
             !stepLines.contains('ECHO_DRIVER_LOG_STATS_PATH')) {
           violations.add(

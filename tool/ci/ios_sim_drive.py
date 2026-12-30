@@ -730,9 +730,12 @@ def execute_ios_sim_drive(
     driver: str = DEFAULT_DRIVER,
     bundle_id: str = DEFAULT_BUNDLE_ID,
     app_name: str = "Runner",
-    install_timeout_sec: float = 120.0,
-    launch_timeout_sec: float = 120.0,
-    drive_timeout_sec: float = 240.0,
+    install_timeout_sec: float = 60.0,
+    launch_timeout_sec: float = 90.0,
+    drive_timeout_sec: float = 290.0,
+    total_budget_sec: float = 290.0,
+    min_drive_budget_sec: float = 90.0,
+    retry_min_sec: float = 15.0,
     grace_sec: float = 15.0,
     max_attempts: int = 2,
     summary_json_path: Optional[str] = None,
@@ -741,9 +744,19 @@ def execute_ios_sim_drive(
     flutter_bin: str = "flutter",
     ops: Optional[SimOps] = None,
 ) -> Tuple[int, Dict[str, Any]]:
-    """Run full install -> launch/discover -> attach `flutter drive` -> cleanup flow."""
+    """Run full install -> launch/discover -> attach `flutter drive` -> cleanup flow.
+
+    All phases share ONE monotonic deadline (`t_total + total_budget_sec`). Each phase
+    receives `min(phase_cap, remaining)` and recovery never steals `min_drive_budget_sec`
+    reserved for the actual `flutter drive` business test.
+    """
     active_ops = ops or SimOps()
     t_total = time.monotonic()
+    total_deadline = t_total + max(1.0, total_budget_sec)
+
+    def _remaining() -> float:
+        return max(0.0, total_deadline - time.monotonic())
+
     summary: Dict[str, Any] = {
         "schema_version": 1,
         "udid": udid,
@@ -751,7 +764,11 @@ def execute_ios_sim_drive(
         "target": target,
         "driver": driver,
         "status": "failed",
+        "total_budget_sec": round(total_budget_sec, 3),
+        "min_drive_budget_sec": round(min_drive_budget_sec, 3),
+        "remaining_sec_at_end": None,
         "stale_log_streams_reaped": 0,
+        "install_timeout_effective_sec": None,
         "install_sec": None,
         "install_exit_code": None,
         "discovery_sec": None,
@@ -759,7 +776,9 @@ def execute_ios_sim_drive(
         "vm_service_uri_redacted": None,
         "vm_service_port": None,
         "tcp_reachable": False,
+        "retry_skipped_reason": None,
         "attempts": [],
+        "drive_timeout_effective_sec": None,
         "drive_sec": None,
         "drive_exit_code": None,
         "drive_timed_out": False,
@@ -768,6 +787,7 @@ def execute_ios_sim_drive(
 
     def _finalize(rc: int) -> Tuple[int, Dict[str, Any]]:
         summary["total_sec"] = round(time.monotonic() - t_total, 3)
+        summary["remaining_sec_at_end"] = round(_remaining(), 3)
         if summary_json_path:
             _atomic_write_json(summary_json_path, summary)
         return rc, summary
@@ -777,23 +797,60 @@ def execute_ios_sim_drive(
     summary["stale_log_streams_reaped"] = reaped
     active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
 
-    # Step 2: Bounded install of prebuilt Runner.app.
-    _log_stderr(f"[IOS_SIM_DRIVE] installing {app_path} on {udid}")
+    # Step 2: Bounded install of prebuilt Runner.app truncated to remaining non-drive budget.
+    effective_install_timeout = min(
+        install_timeout_sec,
+        max(0.0, _remaining() - min_drive_budget_sec),
+    )
+    if effective_install_timeout < 1.0:
+        summary["status"] = "timeout"
+        summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
+        summary["error"] = (
+            f"insufficient total budget ({_remaining():.1f}s left) to install while "
+            f"preserving min_drive_budget={min_drive_budget_sec:.1f}s"
+        )
+        _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+        return _finalize(124)
+
+    summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
+    _log_stderr(
+        f"[IOS_SIM_DRIVE] installing {app_path} on {udid} "
+        f"(budget={effective_install_timeout:.1f}s, total_left={_remaining():.1f}s)"
+    )
     inst_rc, inst_sec, inst_out = active_ops.install_app(
-        udid, app_path, timeout_sec=install_timeout_sec, xcrun_bin=xcrun_bin
+        udid, app_path, timeout_sec=effective_install_timeout, xcrun_bin=xcrun_bin
     )
     summary["install_sec"] = round(inst_sec, 3)
     summary["install_exit_code"] = inst_rc
     if inst_rc != 0:
+        summary["status"] = "timeout" if inst_rc == 124 else "failed"
         summary["error"] = f"simctl install failed (rc={inst_rc}): {inst_out[:500]}"
         _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
         return _finalize(inst_rc if inst_rc != 0 else 1)
 
-    # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`.
+    # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`,
+    # strictly never dipping into `min_drive_budget_sec`.
     active_close: Optional[Callable[[], None]] = None
     discovered: Optional[AttemptResult] = None
     attempts_list: List[AttemptResult] = []
     for attempt in range(1, max(1, max_attempts) + 1):
+        available_for_launch = max(0.0, _remaining() - min_drive_budget_sec)
+        effective_launch_timeout = min(launch_timeout_sec, available_for_launch)
+        if attempt == 1 and effective_launch_timeout < 1.0:
+            summary["retry_skipped_reason"] = "insufficient_budget_before_attempt_1"
+            summary["error"] = (
+                f"insufficient total budget ({_remaining():.1f}s left) for launch while "
+                f"preserving min_drive_budget={min_drive_budget_sec:.1f}s"
+            )
+            break
+        if attempt > 1 and effective_launch_timeout < retry_min_sec:
+            summary["retry_skipped_reason"] = (
+                f"insufficient_budget_preserving_drive "
+                f"(available={available_for_launch:.1f}s < retry_min={retry_min_sec:.1f}s, "
+                f"reserved_drive={min_drive_budget_sec:.1f}s)"
+            )
+            _log_stderr(f"[IOS_SIM_DRIVE] skipping retry: {summary['retry_skipped_reason']}")
+            break
         if attempt > 1:
             active_ops.reap_stale_log_streams(udid)
             active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
@@ -803,7 +860,7 @@ def execute_ios_sim_drive(
             udid=udid,
             bundle_id=bundle_id,
             app_name=app_name,
-            launch_timeout_sec=launch_timeout_sec,
+            launch_timeout_sec=effective_launch_timeout,
             xcrun_bin=xcrun_bin,
         )
         attempts_list.append(res)
@@ -814,7 +871,17 @@ def execute_ios_sim_drive(
 
     summary["attempts"] = [a.to_public_dict() for a in attempts_list]
     if discovered is None or not discovered.vm_service_uri:
-        last_err = attempts_list[-1].error if attempts_list else "no attempts executed"
+        last_status = attempts_list[-1].status if attempts_list else "timeout"
+        last_err = (
+            attempts_list[-1].error
+            if attempts_list
+            else (summary["error"] or "no attempts executed")
+        )
+        summary["status"] = (
+            "timeout"
+            if (last_status == "timeout" or summary["retry_skipped_reason"])
+            else "failed"
+        )
         summary["error"] = f"failed to discover reachable VM Service URI: {last_err}"
         _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
         return _finalize(124)
@@ -826,7 +893,22 @@ def execute_ios_sim_drive(
     summary["vm_service_port"] = parsed_uri.port
     summary["tcp_reachable"] = discovered.tcp_reachable
 
-    # Step 4: Attach via official `flutter drive --use-existing-app=<uri>` and run test.
+    # Step 4: Attach via official `flutter drive --use-existing-app=<uri>` using ONLY
+    # remaining shared monotonic budget.
+    effective_drive_timeout = min(drive_timeout_sec, _remaining())
+    summary["drive_timeout_effective_sec"] = round(effective_drive_timeout, 3)
+    if effective_drive_timeout < 1.0:
+        if active_close is not None:
+            active_close()
+        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        active_ops.reap_stale_log_streams(udid)
+        summary["status"] = "timeout"
+        summary["error"] = (
+            f"shared total budget exhausted before flutter drive "
+            f"(remaining={_remaining():.2f}s)"
+        )
+        return _finalize(124)
+
     drive_cmd = build_flutter_drive_attach_command(
         vm_service_uri=discovered.vm_service_uri,
         udid=udid,
@@ -837,12 +919,13 @@ def execute_ios_sim_drive(
     )
     _log_stderr(
         f"[IOS_SIM_DRIVE] attaching flutter drive --use-existing-app="
-        f"{redact_vm_service_uri(discovered.vm_service_uri)} target={target}"
+        f"{redact_vm_service_uri(discovered.vm_service_uri)} target={target} "
+        f"(budget={effective_drive_timeout:.1f}s)"
     )
     try:
         drive_rc, timed_out, drive_sec = active_ops.run_flutter_drive(
             drive_cmd,
-            timeout_sec=drive_timeout_sec,
+            timeout_sec=effective_drive_timeout,
             grace_sec=grace_sec,
         )
     finally:
@@ -856,7 +939,7 @@ def execute_ios_sim_drive(
     summary["drive_timed_out"] = timed_out
     if timed_out:
         summary["status"] = "timeout"
-        summary["error"] = f"flutter drive timed out after {drive_timeout_sec:.1f}s"
+        summary["error"] = f"flutter drive timed out after {effective_drive_timeout:.1f}s"
         return _finalize(124)
     if drive_rc != 0:
         summary["status"] = "failed"
@@ -875,9 +958,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--driver", default=DEFAULT_DRIVER)
     p.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     p.add_argument("--app-name", default="Runner")
-    p.add_argument("--install-timeout", type=float, default=120.0)
-    p.add_argument("--launch-timeout", type=float, default=120.0)
-    p.add_argument("--drive-timeout", type=float, default=240.0)
+    p.add_argument("--total-budget", type=float, default=290.0)
+    p.add_argument("--install-timeout", type=float, default=60.0)
+    p.add_argument("--launch-timeout", type=float, default=90.0)
+    p.add_argument("--min-drive-budget", type=float, default=90.0)
+    p.add_argument("--retry-min-sec", type=float, default=15.0)
+    p.add_argument("--drive-timeout", type=float, default=290.0)
     p.add_argument("--grace", type=float, default=15.0)
     p.add_argument("--max-attempts", type=int, default=2)
     p.add_argument("--summary-json", default="")
@@ -899,6 +985,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         install_timeout_sec=args.install_timeout,
         launch_timeout_sec=args.launch_timeout,
         drive_timeout_sec=args.drive_timeout,
+        total_budget_sec=args.total_budget,
+        min_drive_budget_sec=args.min_drive_budget,
+        retry_min_sec=args.retry_min_sec,
         grace_sec=args.grace,
         max_attempts=args.max_attempts,
         summary_json_path=args.summary_json or None,

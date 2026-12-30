@@ -647,6 +647,27 @@ concurrency:
       );
     });
 
+    test('ios_sim_drive.py with shared budget and evidence passes; missing budget fails', () {
+      final ok = ciViolations(
+        mutate(
+          'flutter drive --no-pub --use-application-binary=build/ios/iphonesimulator/Runner.app --driver=test_driver/integration_test.dart --target=integration_test/foo.dart',
+          'python3 "\$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "\$SIM_UDID" --app-path build/ios/iphonesimulator/Runner.app --driver test_driver/integration_test.dart --target integration_test/foo.dart --total-budget 290 --min-drive-budget 90 --summary-json "\$OUT/launch_summary.json"',
+        ),
+      );
+      expect(ok, isEmpty);
+
+      final bad = ciViolations(
+        mutate(
+          'flutter drive --no-pub --use-application-binary=build/ios/iphonesimulator/Runner.app --driver=test_driver/integration_test.dart --target=integration_test/foo.dart',
+          'python3 "\$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "\$SIM_UDID" --target integration_test/foo.dart',
+        ),
+      );
+      expect(
+        bad.join('\n'),
+        contains('without --app-path / --total-budget / --min-drive-budget / --summary-json'),
+      );
+    });
+
     test('blind descending simulator selector is rejected', () {
       final v = ciViolations(
         mutate(

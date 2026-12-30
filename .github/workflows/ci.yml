@@ -864,7 +864,8 @@ jobs:
             exit "$BOOT_RC"
           fi
           BOOT_OUTCOME="success"
-          # Phase 3: Run prebuilt Runner.app via flutter drive with VM Service stdout capture.
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget.
           ci_e2e_stage "flutter_drive_smb_align" "udid=$SIM_UDID"
           T0=$(date +%s)
           DRIVE_RC=0
@@ -874,12 +875,18 @@ jobs:
           ci_e2e_run_bounded 300 15 "ios_smb_align_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
-            -- flutter drive --no-pub \
-              --use-application-binary=build/ios/iphonesimulator/Runner.app \
-              --driver=test_driver/integration_test.dart \
-              --target=integration_test/smb_align_and_proxy_e2e_test.dart \
-              --keep-app-running \
-              -d "$SIM_UDID" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/smb_align_and_proxy_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 60 \
+              --launch-timeout 90 \
+              --min-drive-budget 90 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log"
           DRIVE_RC=${PIPESTATUS[0]}
           set -e
@@ -1024,7 +1031,9 @@ jobs:
             exit "$BOOT_RC"
           fi
           BOOT_OUTCOME="success"
-          # Phase 3: Run prebuilt Runner.app via flutter drive; start recorder on body-start marker.
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget;
+          # start recorder on body-start marker.
           ci_e2e_stage "flutter_drive_issue296" "udid=$SIM_UDID"
           T0=$(date +%s)
           DRIVE_RC=0
@@ -1034,12 +1043,18 @@ jobs:
           ci_e2e_run_bounded 300 15 "ios_issue296_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
-            -- flutter drive --no-pub \
-              --use-application-binary=build/ios/iphonesimulator/Runner.app \
-              --driver=test_driver/integration_test.dart \
-              --target=integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
-              --keep-app-running \
-              -d "$SIM_UDID" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 60 \
+              --launch-timeout 90 \
+              --min-drive-budget 130 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
               printf '%s\n' "$line"
               case "$line" in
@@ -1210,12 +1225,18 @@ jobs:
           ci_e2e_run_bounded 360 15 "ios_subtitle_layout_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
-            -- flutter drive --no-pub \
-              --use-application-binary=build/ios/iphonesimulator/Runner.app \
-              --driver=test_driver/integration_test.dart \
-              --target="$GROUP2_TEST" \
-              --keep-app-running \
-              -d "$SIM_UDID" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target "$GROUP2_TEST" \
+              --total-budget 350 \
+              --install-timeout 60 \
+              --launch-timeout 90 \
+              --min-drive-budget 120 \
+              --drive-timeout 350 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
               printf '%s\n' "$line"
               case "$line" in
@@ -1503,7 +1524,8 @@ jobs:
             exit "$BOOT_RC"
           fi
           BOOT_OUTCOME="success"
-          # Phase 3: Run prebuilt Runner.app via flutter drive with VM Service stdout capture.
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget.
           ci_e2e_stage "flutter_drive_playback" "udid=$SIM_UDID"
           T0=$(date +%s)
           DRIVE_RC=0
@@ -1513,12 +1535,18 @@ jobs:
           ci_e2e_run_bounded 300 15 "ios_playback_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
-            -- flutter drive --no-pub \
-              --use-application-binary=build/ios/iphonesimulator/Runner.app \
-              --driver=test_driver/integration_test.dart \
-              --target=integration_test/playback_progress_e2e_test.dart \
-              --keep-app-running \
-              -d "$SIM_UDID" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/playback_progress_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 60 \
+              --launch-timeout 90 \
+              --min-drive-budget 110 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log"
           DRIVE_RC=${PIPESTATUS[0]}
           set -e
@@ -1644,7 +1672,8 @@ jobs:
             exit "$BOOT_RC"
           fi
           BOOT_OUTCOME="success"
-          # Phase 3: Run prebuilt Runner.app via flutter drive with VM Service stdout capture.
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 350s budget.
           ci_e2e_stage "flutter_drive_clip_save" "udid=$SIM_UDID"
           T0=$(date +%s)
           DRIVE_RC=0
@@ -1654,12 +1683,18 @@ jobs:
           ci_e2e_run_bounded 360 15 "ios_clip_save_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
-            -- flutter drive --no-pub \
-              --use-application-binary=build/ios/iphonesimulator/Runner.app \
-              --driver=test_driver/integration_test.dart \
-              --target=integration_test/issue131_clip_save_e2e_test.dart \
-              --keep-app-running \
-              -d "$SIM_UDID" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/issue131_clip_save_e2e_test.dart \
+              --total-budget 350 \
+              --install-timeout 60 \
+              --launch-timeout 90 \
+              --min-drive-budget 120 \
+              --drive-timeout 350 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log"
           DRIVE_RC=${PIPESTATUS[0]}
           set -e
