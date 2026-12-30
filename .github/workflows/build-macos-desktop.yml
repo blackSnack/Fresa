@@ -169,60 +169,131 @@ jobs:
               sys.exit(1)
           PY
 
-      - name: Bounded macOS startup smoke check
+      - name: Bounded macOS startup smoke check (default HW + lldb + explicit SW)
         shell: bash
         run: |
           set -euo pipefail
           APP_BIN="apps/echo_app/build/macos/Build/Products/Release/echo_app.app/Contents/MacOS/echo_app"
-          STDOUT_LOG="dist/macos-evidence/smoke_stdout.log"
-          STDERR_LOG="dist/macos-evidence/smoke_stderr.log"
-          : > "$STDOUT_LOG"
-          : > "$STDERR_LOG"
-          "$APP_BIN" >"$STDOUT_LOG" 2>"$STDERR_LOG" &
-          APP_PID=$!
-          ALIVE=true
-          EXIT_CODE=""
-          for _ in $(seq 1 10); do
-            if ! kill -0 "$APP_PID" 2>/dev/null; then
-              ALIVE=false
-              set +e
-              wait "$APP_PID"
-              EXIT_CODE=$?
-              set -e
-              break
+          mkdir -p dist/macos-evidence/crash_reports
+
+          run_smoke_probe() {
+            local label="$1"
+            local force_sw="$2"
+            local out_log="dist/macos-evidence/smoke_${label}_stdout.log"
+            local err_log="dist/macos-evidence/smoke_${label}_stderr.log"
+            local lldb_log="dist/macos-evidence/lldb_${label}_bt.log"
+            : > "$out_log"
+            : > "$err_log"
+            if [ "$force_sw" = "1" ]; then
+              ECHO_DIAG_FORCE_VIDEO_SW_RENDER=1 "$APP_BIN" >"$out_log" 2>"$err_log" &
+            else
+              "$APP_BIN" >"$out_log" 2>"$err_log" &
             fi
-            sleep 1
-          done
-          if [ "$ALIVE" = "true" ]; then
-            kill -TERM "$APP_PID" 2>/dev/null || true
-            for _ in $(seq 1 5); do
-              if ! kill -0 "$APP_PID" 2>/dev/null; then
+            local pid=$!
+            local alive=true
+            local exit_code=""
+            for _ in $(seq 1 10); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                alive=false
+                set +e
+                wait "$pid"
+                exit_code=$?
+                set -e
                 break
               fi
               sleep 1
             done
-            kill -KILL "$APP_PID" 2>/dev/null || true
-            wait "$APP_PID" 2>/dev/null || true
-          fi
-          mkdir -p dist/macos-evidence/crash_reports
+            if [ "$alive" = "true" ]; then
+              kill -TERM "$pid" 2>/dev/null || true
+              for _ in $(seq 1 5); do
+                if ! kill -0 "$pid" 2>/dev/null; then
+                  break
+                fi
+                sleep 1
+              done
+              kill -KILL "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            else
+              # Give ReportCrash a brief moment and capture exact crashing frame via lldb.
+              sleep 2
+              python3 - "$APP_BIN" "$force_sw" "$lldb_log" <<'PYEOF'
+          import os, subprocess, sys
+          app_bin, force_sw, out_path = sys.argv[1:4]
+          env = dict(os.environ)
+          if force_sw == "1":
+              env["ECHO_DIAG_FORCE_VIDEO_SW_RENDER"] = "1"
+          cmd = [
+              "lldb", "--batch",
+              "-o", "process launch --stop-at-entry=false",
+              "-o", "thread backtrace all",
+              "-o", "register read",
+              "-o", "quit",
+              "--", app_bin,
+          ]
+          try:
+              res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
+              text = f"rc={res.returncode}\n=== STDOUT ===\n{res.stdout}\n=== STDERR ===\n{res.stderr}\n"
+          except subprocess.TimeoutExpired as exc:
+              out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+              err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+              text = f"timeout=30s\n=== STDOUT ===\n{out}\n=== STDERR ===\n{err}\n"
+          except Exception as exc:
+              text = f"lldb_error={exc!r}\n"
+          with open(out_path, "w", encoding="utf-8") as fh:
+              fh.write(text)
+          PYEOF
+            fi
+            echo "${alive}|${exit_code}"
+          }
+
+          HW_RES="$(run_smoke_probe hw 0)"
+          SW_RES="$(run_smoke_probe sw 1)"
           find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name 'echo_app*.ips' -o -name 'echo_app*.crash' \) -exec cp {} dist/macos-evidence/crash_reports/ \; 2>/dev/null || true
-          python3 - "$ALIVE" "$EXIT_CODE" <<'PY'
+
+          python3 - "$HW_RES" "$SW_RES" <<'PY'
           import json, os, sys
-          alive = sys.argv[1] == "true"
-          rc_s = sys.argv[2]
+          hw_alive_s, hw_rc_s = sys.argv[1].split("|", 1)
+          sw_alive_s, sw_rc_s = sys.argv[2].split("|", 1)
+          hw_alive = hw_alive_s == "true"
+          sw_alive = sw_alive_s == "true"
+          hw_err = open("dist/macos-evidence/smoke_hw_stderr.log", encoding="utf-8", errors="replace").read()
+          sw_err = open("dist/macos-evidence/smoke_sw_stderr.log", encoding="utf-8", errors="replace").read()
+          hw_mode_seen = "VideoOutput: enableHardwareAcceleration: true" in hw_err
+          sw_mode_seen = "VideoOutput: enableHardwareAcceleration: false" in sw_err
+          hw_lldb_exists = os.path.isfile("dist/macos-evidence/lldb_hw_bt.log")
+          sw_lldb_exists = os.path.isfile("dist/macos-evidence/lldb_sw_bt.log")
           crashes = sorted(os.listdir("dist/macos-evidence/crash_reports")) if os.path.isdir("dist/macos-evidence/crash_reports") else []
           summary = {
-              "headless_launch_smoke": "PASS" if (alive and not crashes) else "FAIL",
-              "alive_after_10s": alive,
-              "early_exit_code": int(rc_s) if rc_s != "" else None,
+              "headless_default_hw_smoke": "PASS" if (hw_alive and hw_mode_seen and not crashes) else "FAIL",
+              "hw_alive_after_10s": hw_alive,
+              "hw_early_exit_code": int(hw_rc_s) if hw_rc_s != "" else None,
+              "hw_mode_confirmed_in_stderr": hw_mode_seen,
+              "hw_lldb_bt_captured": hw_lldb_exists,
+              "headless_explicit_sw_smoke": "PASS" if (sw_alive and sw_mode_seen) else "FAIL",
+              "sw_alive_after_10s": sw_alive,
+              "sw_early_exit_code": int(sw_rc_s) if sw_rc_s != "" else None,
+              "sw_mode_confirmed_in_stderr": sw_mode_seen,
+              "sw_lldb_bt_captured": sw_lldb_exists,
               "crash_reports": crashes,
               "gui_interactive_smoke": "NOT_RUN",
-              "note": "Headless runner launch checks dyld/sandbox-init/startup crash only; interactive GUI, mic capture, SMB/WebDAV, and file picker require real macOS desktop verification."
+              "smb_webdav_smoke": "NOT_RUN",
+              "file_picker_smoke": "NOT_RUN",
+              "mic_recording_smoke": "NOT_RUN",
+              "note": "Explicit SW fallback (ECHO_DIAG_FORCE_VIDEO_SW_RENDER=1) is CI-diagnostic-only; real Macs default to hardware acceleration. SW smoke does NOT certify full macOS desktop acceptance."
           }
           with open("dist/macos-evidence/smoke_summary.json", "w", encoding="utf-8") as fh:
               json.dump(summary, fh, ensure_ascii=False, indent=2)
           print(json.dumps(summary, ensure_ascii=False, indent=2))
-          if summary["headless_launch_smoke"] != "PASS":
+          summary_md = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_md:
+              with open(summary_md, "a", encoding="utf-8") as mf:
+                  mf.write(
+                      "### macOS Startup Smoke (Isolated Diag)\n"
+                      f"- `headless_default_hw_smoke`: `{summary['headless_default_hw_smoke']}` (exit={summary['hw_early_exit_code']}, lldb={hw_lldb_exists})\n"
+                      f"- `headless_explicit_sw_smoke`: `{summary['headless_explicit_sw_smoke']}` (exit={summary['sw_early_exit_code']}, sw_confirmed={sw_mode_seen})\n"
+                      "- `gui_interactive_smoke` / SMB / file picker / mic: `NOT_RUN`\n"
+                  )
+          if summary["headless_explicit_sw_smoke"] != "PASS":
               sys.exit(1)
           PY
 
@@ -231,13 +302,15 @@ jobs:
         env:
           PROVENANCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
           PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PROVENANCE_LABEL: ${{ github.event.inputs.ref_label || 'isolated-diag' }}
+          PROVENANCE_LABEL: ${{ github.event.inputs.ref_label || 'isolated-diag-sw-probe' }}
           PROVENANCE_FLUTTER: '3.50.3'
         run: |
           set -euo pipefail
           BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           ENT_SHA=$(shasum -a 256 apps/echo_app/macos/Runner/Release.entitlements | awk '{print $1}')
           PLIST_SHA=$(shasum -a 256 apps/echo_app/macos/Runner/Info.plist | awk '{print $1}')
+          HW_SMOKE=$(python3 -c 'import json; print(json.load(open("dist/macos-evidence/smoke_summary.json"))["headless_default_hw_smoke"])')
+          SW_SMOKE=$(python3 -c 'import json; print(json.load(open("dist/macos-evidence/smoke_summary.json"))["headless_explicit_sw_smoke"])')
           mkdir -p dist
           printf '%s\n' \
             "sha=${CHECKOUT_SHA}" \
@@ -245,22 +318,25 @@ jobs:
             "tree=${TREE_SHA}" \
             "ref=${PROVENANCE_REF}" \
             "label=${PROVENANCE_LABEL}" \
-            "platform=macos-x64-adhoc" \
+            "platform=macos-x64-adhoc-diag" \
             "run=${PROVENANCE_RUN_URL}" \
             "built_at=${BUILT_AT}" \
             "flutter=${PROVENANCE_FLUTTER}" \
             "entitlements_modified=true" \
             "entitlements_sha256=${ENT_SHA}" \
             "info_plist_sha256=${PLIST_SHA}" \
+            "headless_default_hw_smoke=${HW_SMOKE}" \
+            "headless_explicit_sw_smoke=${SW_SMOKE}" \
+            "gui_interactive_smoke=NOT_RUN" \
             > dist/PROVENANCE.txt
 
-      - name: Package macOS desktop preview artifact
+      - name: Package macOS desktop diagnostic artifact
         shell: bash
         run: |
           set -euo pipefail
           APP_PATH="apps/echo_app/build/macos/Build/Products/Release/echo_app.app"
           STAGE_DIR="dist/macos-package"
-          ZIP_PATH="dist/EchoSpeak-dev-macos-x64-${SHORT_SHA}.zip"
+          ZIP_PATH="dist/EchoSpeak-diag-macos-x64-${SHORT_SHA}.zip"
           rm -rf "$STAGE_DIR" "$ZIP_PATH" "${ZIP_PATH}.sha256"
           mkdir -p "$STAGE_DIR"
           ditto "$APP_PATH" "$STAGE_DIR/echo_app.app"
@@ -279,13 +355,13 @@ jobs:
           rm -rf "$STAGE_DIR"
           ls -lh "$ZIP_PATH"
 
-      - name: Upload macOS desktop preview artifact
+      - name: Upload macOS desktop diagnostic artifact
         uses: actions/upload-artifact@v4
         with:
-          name: echo-speak-dev-macos-x64-${{ env.SHORT_SHA }}
+          name: echo-speak-diag-macos-x64-${{ env.SHORT_SHA }}
           path: |
-            dist/EchoSpeak-dev-macos-x64-${{ env.SHORT_SHA }}.zip
-            dist/EchoSpeak-dev-macos-x64-${{ env.SHORT_SHA }}.zip.sha256
+            dist/EchoSpeak-diag-macos-x64-${{ env.SHORT_SHA }}.zip
+            dist/EchoSpeak-diag-macos-x64-${{ env.SHORT_SHA }}.zip.sha256
             dist/PROVENANCE.txt
           retention-days: 14
 

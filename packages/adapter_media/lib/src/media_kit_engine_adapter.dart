@@ -18,6 +18,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     Player? player,
     VideoController? videoController,
     FrameThumbnailPort? thumbnailPort,
+    bool enableHardwareAcceleration = true,
     Duration throttleInterval = const Duration(milliseconds: 30),
     Duration loadWatchdogDelay = const Duration(seconds: 20),
     this.onRecoverableLog,
@@ -28,7 +29,13 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         _ownsThumbnailPort = thumbnailPort == null,
         _thumbnailPort = thumbnailPort ?? MediaKitFrameThumbnailAdapter() {
     _renderSurface = MediaKitVideoRenderSurface(
-      videoController: videoController ?? VideoController(_player),
+      videoController: videoController ??
+          VideoController(
+            _player,
+            configuration: VideoControllerConfiguration(
+              enableHardwareAcceleration: enableHardwareAcceleration,
+            ),
+          ),
     );
     _subs.addAll(<StreamSubscription<dynamic>>[
       _player.stream.playing.listen((playing) {
