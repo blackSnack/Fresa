@@ -466,6 +466,40 @@ class SimOps:
             time.sleep(0.3)
         return reaped
 
+    def is_app_installed(
+        self,
+        udid: str,
+        bundle_id: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 5.0,
+    ) -> bool:
+        try:
+            res = subprocess.run(
+                [xcrun_bin, "simctl", "get_app_container", udid, bundle_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=max(0.5, min(10.0, timeout_sec)),
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    def get_app_size_bytes(self, app_path: str) -> Optional[int]:
+        if not app_path or not os.path.exists(app_path):
+            return None
+        total = 0
+        try:
+            for root, _dirs, files in os.walk(app_path):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    try:
+                        total += os.lstat(fp).st_size
+                    except OSError:
+                        continue
+            return total
+        except OSError:
+            return None
+
     def terminate_app(
         self,
         udid: str,
@@ -871,7 +905,7 @@ def execute_ios_sim_drive(
     driver: str = DEFAULT_DRIVER,
     bundle_id: str = DEFAULT_BUNDLE_ID,
     app_name: str = "Runner",
-    install_timeout_sec: float = 60.0,
+    install_timeout_sec: float = 150.0,
     launch_timeout_sec: float = 90.0,
     drive_timeout_sec: float = 290.0,
     total_budget_sec: float = 290.0,
@@ -917,6 +951,8 @@ def execute_ios_sim_drive(
         "max_attempts": max_attempts,
         "remaining_sec_at_end": None,
         "stale_log_streams_reaped": 0,
+        "pre_installed": None,
+        "install_app_size_mb": None,
         "install_timeout_effective_sec": None,
         "install_sec": None,
         "install_exit_code": None,
@@ -957,19 +993,41 @@ def execute_ios_sim_drive(
         return rc, summary
 
     # Step 1: Pre-clean stale app and per-UDID stale log streams (bounded by remaining budget).
+    # On a freshly booted simulator where the app is not yet installed, skip `terminate_app`
+    # and the pre-launch `log show` probe (saves ~8-9s on cold boot).
     reaped = active_ops.reap_stale_log_streams(udid)
     summary["stale_log_streams_reaped"] = reaped
-    pre_term_budget = min(5.0, max(0.5, _remaining()))
-    active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=pre_term_budget)
-    pre_stale = active_ops.query_log_show(
+    pre_installed = active_ops.is_app_installed(
         udid,
-        app_name=app_name,
-        since_epoch=None,
-        timeout_sec=min(3.0, max(0.5, _remaining() - min_drive_budget_sec if _remaining() > min_drive_budget_sec else 0.5)),
+        bundle_id,
         xcrun_bin=xcrun_bin,
+        timeout_sec=min(5.0, max(0.5, _remaining())),
     )
-    if pre_stale:
-        rejected_uris.add(pre_stale)
+    summary["pre_installed"] = pre_installed
+    if pre_installed:
+        pre_term_budget = min(5.0, max(0.5, _remaining()))
+        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=pre_term_budget)
+        pre_stale = active_ops.query_log_show(
+            udid,
+            app_name=app_name,
+            since_epoch=None,
+            timeout_sec=min(
+                3.0,
+                max(
+                    0.5,
+                    _remaining() - min_drive_budget_sec
+                    if _remaining() > min_drive_budget_sec
+                    else 0.5,
+                ),
+            ),
+            xcrun_bin=xcrun_bin,
+        )
+        if pre_stale:
+            rejected_uris.add(pre_stale)
+
+    app_size_bytes = active_ops.get_app_size_bytes(app_path)
+    if app_size_bytes is not None:
+        summary["install_app_size_mb"] = round(app_size_bytes / (1024 * 1024), 2)
 
     # Step 2: Bounded install of prebuilt Runner.app truncated to remaining non-drive budget.
     effective_install_timeout = min(
@@ -987,9 +1045,15 @@ def execute_ios_sim_drive(
         return _finalize(124)
 
     summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
+    size_label = (
+        f"{summary['install_app_size_mb']:.1f}MB"
+        if summary["install_app_size_mb"] is not None
+        else "unknown"
+    )
     _log_stderr(
         f"[IOS_SIM_DRIVE] installing {app_path} on {udid} "
-        f"(budget={effective_install_timeout:.1f}s, total_left={_remaining():.1f}s)"
+        f"(size={size_label}, pre_installed={pre_installed}, "
+        f"budget={effective_install_timeout:.1f}s, total_left={_remaining():.1f}s)"
     )
     inst_rc, inst_sec, inst_out = active_ops.install_app(
         udid, app_path, timeout_sec=effective_install_timeout, xcrun_bin=xcrun_bin
@@ -1181,7 +1245,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     p.add_argument("--app-name", default="Runner")
     p.add_argument("--total-budget", type=float, default=290.0)
-    p.add_argument("--install-timeout", type=float, default=60.0)
+    p.add_argument("--install-timeout", type=float, default=150.0)
     p.add_argument("--launch-timeout", type=float, default=90.0)
     p.add_argument("--min-drive-budget", type=float, default=90.0)
     p.add_argument("--retry-min-sec", type=float, default=15.0)

@@ -881,7 +881,7 @@ jobs:
               --driver test_driver/integration_test.dart \
               --target integration_test/smb_align_and_proxy_e2e_test.dart \
               --total-budget 290 \
-              --install-timeout 60 \
+              --install-timeout 150 \
               --launch-timeout 90 \
               --min-drive-budget 90 \
               --drive-timeout 290 \
@@ -1049,7 +1049,7 @@ jobs:
               --driver test_driver/integration_test.dart \
               --target integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
               --total-budget 290 \
-              --install-timeout 60 \
+              --install-timeout 150 \
               --launch-timeout 90 \
               --min-drive-budget 130 \
               --drive-timeout 290 \
@@ -1231,7 +1231,7 @@ jobs:
               --driver test_driver/integration_test.dart \
               --target "$GROUP2_TEST" \
               --total-budget 350 \
-              --install-timeout 60 \
+              --install-timeout 150 \
               --launch-timeout 90 \
               --min-drive-budget 120 \
               --drive-timeout 350 \
@@ -1541,7 +1541,7 @@ jobs:
               --driver test_driver/integration_test.dart \
               --target integration_test/playback_progress_e2e_test.dart \
               --total-budget 290 \
-              --install-timeout 60 \
+              --install-timeout 150 \
               --launch-timeout 90 \
               --min-drive-budget 110 \
               --drive-timeout 290 \
@@ -1689,7 +1689,7 @@ jobs:
               --driver test_driver/integration_test.dart \
               --target integration_test/issue131_clip_save_e2e_test.dart \
               --total-budget 350 \
-              --install-timeout 60 \
+              --install-timeout 150 \
               --launch-timeout 90 \
               --min-drive-budget 120 \
               --drive-timeout 350 \

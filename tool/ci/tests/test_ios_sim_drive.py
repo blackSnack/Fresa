@@ -42,6 +42,8 @@ class _FakeSimOps(drv.SimOps):
         drive_result: Tuple[int, bool, float] = (0, False, 12.3),
         reaped_count: int = 0,
         crash_reports: Optional[List[str]] = None,
+        pre_installed: bool = True,
+        app_size_bytes: Optional[int] = 123 * 1024 * 1024,
     ) -> None:
         self.install_rc = install_rc
         self.launch_scripts = list(launch_scripts or [[]])
@@ -51,12 +53,27 @@ class _FakeSimOps(drv.SimOps):
         self.drive_result = drive_result
         self.reaped_count = reaped_count
         self.crash_reports = list(crash_reports or [])
+        self.pre_installed = pre_installed
+        self.app_size_bytes = app_size_bytes
 
         self.launch_cmds: List[List[str]] = []
         self.drive_cmds: List[List[str]] = []
         self.terminated = 0
         self.closed = 0
         self.reaped_calls = 0
+        self.log_show_calls = 0
+
+    def is_app_installed(
+        self,
+        udid: str,
+        bundle_id: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 5.0,
+    ) -> bool:
+        return self.pre_installed
+
+    def get_app_size_bytes(self, app_path: str) -> Optional[int]:
+        return self.app_size_bytes
 
     def reap_stale_log_streams(self, udid: str) -> int:
         self.reaped_calls += 1
@@ -108,6 +125,7 @@ class _FakeSimOps(drv.SimOps):
         timeout_sec: float = 10.0,
         xcrun_bin: str = "xcrun",
     ) -> Optional[str]:
+        self.log_show_calls += 1
         self.last_log_show_since = since_epoch
         self.last_log_show_rejected = set(rejected_uris or set())
         if not self.log_show_results:
@@ -655,6 +673,31 @@ class TestIosSimDrive(unittest.TestCase):
                 self.assertEqual(persisted["status"], "timeout")
         finally:
             drv.wait_for_tcp_reachable = orig_wait
+
+    def test_fresh_sim_skips_pre_terminate_and_pre_log_show_and_records_app_size(self) -> None:
+        ops = _FakeSimOps(
+            pre_installed=False,
+            app_size_bytes=256 * 1024 * 1024,
+            launch_scripts=[["The Dart VM service is listening on http://127.0.0.1:55550/tok=/"]],
+            log_show_results=["http://127.0.0.1:55559/shouldNotBeQueriedPreLaunch=/"],
+            drive_result=(0, False, 5.0),
+        )
+        rc, summary = drv.execute_ios_sim_drive(
+            udid="UDID-FRESH",
+            app_path="Runner.app",
+            target="integration_test/smb_align_and_proxy_e2e_test.dart",
+            install_timeout_sec=150.0,
+            total_budget_sec=290.0,
+            min_drive_budget_sec=90.0,
+            ops=ops,
+        )
+        self.assertEqual(rc, 0)
+        self.assertFalse(summary["pre_installed"])
+        self.assertEqual(summary["install_app_size_mb"], 256.0)
+        self.assertEqual(summary["install_timeout_effective_sec"], 150.0)
+        self.assertEqual(ops.log_show_calls, 0)
+        # Only post-drive terminate_app ran (no pre-launch terminate on fresh sim).
+        self.assertEqual(ops.terminated, 1)
 
 
 if __name__ == "__main__":
