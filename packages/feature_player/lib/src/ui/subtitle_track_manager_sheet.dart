@@ -69,7 +69,6 @@ class _SubtitleTrackManagerSheetState
   bool _loading = true;
   bool _translating = false;
   SubtitleSlot? _aligningSlot;
-  String? _alignProgressMessage;
   int _alignRunSeq = 0;
   VoidCallback? _dismissAlignToast;
   TaskProgress? _translateProgress;
@@ -112,7 +111,6 @@ class _SubtitleTrackManagerSheetState
       if (mounted) {
         setState(() {
           _aligningSlot = null;
-          _alignProgressMessage = null;
         });
         _showAlignToast(
           '应用进入后台，已中止自动对齐，返回后可点击重试',
@@ -208,7 +206,6 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken = null;
       _importCancelToken?.cancel('media or library changed');
       _aligningSlot = null;
-      _alignProgressMessage = null;
       _clearAlignToast();
       _dismissActiveSelectionDialog();
       unawaited(_reload());
@@ -342,7 +339,6 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken = null;
       setState(() {
         _aligningSlot = null;
-        _alignProgressMessage = null;
       });
       _showAlignToast('已取消自动对齐', tone: EchoToastTone.warning);
       return;
@@ -362,7 +358,6 @@ class _SubtitleTrackManagerSheetState
 
     setState(() {
       _aligningSlot = slot;
-      _alignProgressMessage = '正在准备音频对齐…';
     });
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
@@ -388,13 +383,6 @@ class _SubtitleTrackManagerSheetState
         delayMs: activeAudio.delayMs,
         gainDb: activeAudio.gainDb,
         cancelToken: token,
-        onProgress: (progress) {
-          if (isStale()) return;
-          final text = progress.message.trim();
-          if (text.isNotEmpty && text != _alignProgressMessage) {
-            setState(() => _alignProgressMessage = text);
-          }
-        },
       );
       if (isStale()) return;
       if (envRes.isErr) {
@@ -408,9 +396,6 @@ class _SubtitleTrackManagerSheetState
         return;
       }
 
-      if (!isStale()) {
-        setState(() => _alignProgressMessage = '正在计算精准时间轴偏移…');
-      }
       final alignRes = await widget.repository.autoAlignTrackWithAudio(
         mediaId: targetMediaId,
         slot: slot,
@@ -459,7 +444,6 @@ class _SubtitleTrackManagerSheetState
         _alignCancelToken = null;
         setState(() {
           _aligningSlot = null;
-          _alignProgressMessage = null;
         });
       }
     }
@@ -916,14 +900,6 @@ class _SubtitleTrackManagerSheetState
     final hasActive = _hasActiveTrack(slot);
     final offsetText = _formatDelay(_offsetFor(slot));
     final isSecondary = slot == SubtitleSlot.secondaryNative;
-    // Live auto-align progress is rendered INSIDE the existing "延迟时间" label
-    // slot instead of an extra row: issue #264 forbids added placeholder
-    // height and requires the panel layout never to jump while the spinner is
-    // running, so the sheet must not grow by a single pixel (#264/#265).
-    final alignProgressLabel = (_aligningSlot == slot &&
-            (_alignProgressMessage?.isNotEmpty ?? false))
-        ? '${_alignProgressMessage!}（再点一次可取消）'
-        : null;
     final offsetLabel = !hasActive
         ? '未开启'
         : (_segmentCountFor(slot) > 1
@@ -1002,16 +978,11 @@ class _SubtitleTrackManagerSheetState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  alignProgressLabel ?? offsetLabel,
-                  key: alignProgressLabel != null
-                      ? const ValueKey<String>('sub_auto_align_progress')
-                      : null,
+                  offsetLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: alignProgressLabel != null
-                        ? tokens.accentAcoustic
-                        : (hasActive ? tokens.textPrimary : tokens.textTertiary),
+                    color: hasActive ? tokens.textPrimary : tokens.textTertiary,
                     fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),

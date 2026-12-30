@@ -367,7 +367,7 @@ void main() {
   );
 
   testWidgets(
-    'SubtitleTrackManagerSheet uses audioController active track + httpHeaders, displays live stage progress, isolates per-slot aligning, and surfaces post-bind failures (#263)',
+    'SubtitleTrackManagerSheet uses audioController active track + httpHeaders, keeps delay row label free of inline stage text, and isolates per-slot aligning (#263)',
     (tester) async {
       final repo = _SequencedAlignRepo();
       String? capturedTrackId;
@@ -430,29 +430,59 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
+      final beforeAlignBtnRect = tester.getRect(alignBtn);
+      expect(find.text('延迟时间'), findsOneWidget);
+
       // Tap auto-align on Primary without touching Audio tab: MUST forward
-      // activeTrackId='2' and httpHeaders, and show live inline progress.
-      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      // activeTrackId='2' and httpHeaders, keep the delay row label static
+      // (zero inline stage text), and indicate busy state only inside the
+      // 32x28 auto-align button.
+      await tester.tap(alignBtn);
       await tester.pump();
       expect(capturedTrackId, '2');
       expect(capturedHeaders?['Authorization'], 'Basic dGVzdA==');
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(find.textContaining('正在准备'), findsNothing);
+      expect(find.textContaining('再点一次'), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getRect(alignBtn), beforeAlignBtnRect);
 
       capturedOnProgress?.call(
         const TaskProgress(completed: 1, total: 3, message: '正在解码全片音轨…'),
       );
       await tester.pump();
-      expect(find.textContaining('正在解码全片音轨…'), findsOneWidget);
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.textContaining('正在解码全片音轨'), findsNothing);
 
       // Switching to Secondary while Primary aligns must NOT show Secondary as aligning.
       slotController.value = SubtitleSlot.secondaryNative;
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
 
       // Switch back to Primary and finish cleanly.
       slotController.value = SubtitleSlot.primaryTarget;
       await tester.pump();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
 
       pending.complete(
         Ok(
@@ -467,7 +497,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey<String>('sub_auto_align_progress')), findsNothing);
+      expect(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      expect(find.text('延迟时间'), findsOneWidget);
+      expect(find.textContaining('正在计算'), findsNothing);
     },
   );
 }
