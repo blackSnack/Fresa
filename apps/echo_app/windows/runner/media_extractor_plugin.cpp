@@ -290,6 +290,16 @@ void MediaExtractorPlugin::HandleMethodCall(
             flutter::EncodableValue(res.actual_duration_ms);
         payload[flutter::EncodableValue("peakLimited")] =
             flutter::EncodableValue(res.peak_limited);
+        payload[flutter::EncodableValue("openMs")] =
+            flutter::EncodableValue(res.open_ms);
+        payload[flutter::EncodableValue("seekMs")] =
+            flutter::EncodableValue(res.seek_ms);
+        payload[flutter::EncodableValue("decodeMs")] =
+            flutter::EncodableValue(res.decode_ms);
+        payload[flutter::EncodableValue("encodeMs")] =
+            flutter::EncodableValue(res.encode_ms);
+        payload[flutter::EncodableValue("pcmBytes")] =
+            flutter::EncodableValue(res.pcm_bytes);
         shared_result->Success(flutter::EncodableValue(std::move(payload)));
       } else {
         shared_result->Error(res.error_code, res.error_message);

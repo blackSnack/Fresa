@@ -105,6 +105,11 @@ struct ClipExtractionResult {
   bool ok = false;
   int64_t actual_duration_ms = 0;
   bool peak_limited = false;
+  int64_t open_ms = 0;
+  int64_t seek_ms = 0;
+  int64_t decode_ms = 0;
+  int64_t encode_ms = 0;
+  int64_t pcm_bytes = 0;
   std::string error_code;
   std::string error_message;
 };

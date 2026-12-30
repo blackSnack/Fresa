@@ -295,13 +295,20 @@ struct MpvDecodeParams {
   std::wstring libmpv_path;
 };
 
+struct MpvDecodeTimings {
+  int64_t open_ms = 0;
+  int64_t seek_ms = 0;
+  int64_t decode_ms = 0;
+};
+
 bool DecodeRangeToRawPcmWithLibmpv(
     const MpvDecodeParams& params,
     const std::shared_ptr<std::atomic<bool>>& alive,
     int64_t* out_byte_length,
     std::string* error_code,
     std::string* error_message,
-    int64_t* out_actual_start_ms = nullptr) {
+    int64_t* out_actual_start_ms = nullptr,
+    MpvDecodeTimings* out_timings = nullptr) {
   LibmpvApi api;
   if (!LoadLibmpv(params.libmpv_path, &api, error_code, error_message)) {
     return false;
@@ -481,7 +488,8 @@ bool DecodeRangeToRawPcmWithLibmpv(
         file_loaded_tick = GetTickCount64();
         last_progress_tick = file_loaded_tick;
         // --start positions the demuxer via video Cues during open (vd=no),
-        // avoiding the post-load seek/vid=no race (#131/#263).
+        // avoiding the post-load seek/vid=no race that caused Matroska to
+        // fall back to full-file linear scans from byte 0 (#131/#263).
         const int video_status = SendMpvCommand(
             api, handle, {"set", "vid", "no"});
         const int pause_status = SendMpvCommand(
@@ -593,6 +601,17 @@ bool DecodeRangeToRawPcmWithLibmpv(
                         : "libmpv failed while opening media source (error=") +
         std::to_string(mpv_err) + ")";
     return false;
+  }
+
+  const ULONGLONG decode_end_tick = GetTickCount64();
+  if (out_timings != nullptr) {
+    out_timings->open_ms = file_loaded
+        ? static_cast<int64_t>(file_loaded_tick - decode_start_tick)
+        : static_cast<int64_t>(decode_end_tick - decode_start_tick);
+    out_timings->seek_ms = 0;
+    out_timings->decode_ms = file_loaded
+        ? static_cast<int64_t>(decode_end_tick - file_loaded_tick)
+        : 0;
   }
 
   WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -1098,11 +1117,17 @@ ClipExtractionResult ExtractClipViaLibmpvAndMf(
     decode_params.libmpv_path = req.libmpv_path;
 
     int64_t decoded_bytes = 0;
+    MpvDecodeTimings timings;
     if (!DecodeRangeToRawPcmWithLibmpv(decode_params, alive, &decoded_bytes,
                                        &result.error_code,
-                                       &result.error_message)) {
+                                       &result.error_message, nullptr,
+                                       &timings)) {
       return result;
     }
+    result.open_ms = timings.open_ms;
+    result.seek_ms = timings.seek_ms;
+    result.decode_ms = timings.decode_ms;
+    result.pcm_bytes = decoded_bytes;
   }
 
   const int64_t leading_silence_frames =
@@ -1110,11 +1135,13 @@ ClipExtractionResult ExtractClipViaLibmpvAndMf(
   const int64_t max_total_frames =
       (clip_duration_ms * static_cast<int64_t>(sample_rate)) / 1000LL;
 
+  const ULONGLONG encode_start_tick = GetTickCount64();
   result.ok = EncodePcmFileToM4aWithMf(
       w_temp_pcm, should_decode, leading_silence_frames, max_total_frames,
       w_dst, sample_rate, channels, bitrate_bps, clamped_gain_db,
       req.prevent_clipping, alive, &result.actual_duration_ms,
       &result.peak_limited, &result.error_code, &result.error_message);
+  result.encode_ms = static_cast<int64_t>(GetTickCount64() - encode_start_tick);
   return result;
 }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'mpv_audio_filter_builder.dart';
@@ -279,6 +280,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         );
       }
 
+      final extractSw = Stopwatch()..start();
       Map<String, Object?>? raw;
       try {
         raw = await invokeOnce(effectivePath);
@@ -333,6 +335,18 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       final durMs = (raw?['durationMs'] as num?)?.toInt() ??
           (request.endMs - request.startMs).clamp(1, 600000);
       final peakLimited = (raw?['peakLimited'] as bool?) ?? false;
+      final openMs = (raw?['openMs'] as num?)?.toInt();
+      final seekMs = (raw?['seekMs'] as num?)?.toInt();
+      final decodeMs = (raw?['decodeMs'] as num?)?.toInt();
+      final encodeMs = (raw?['encodeMs'] as num?)?.toInt();
+      final pcmBytes = (raw?['pcmBytes'] as num?)?.toInt();
+      debugPrint(
+        '[E131_EXTRACT_TIMING] scheme=${request.source.scheme.name} '
+        'clipMs=${request.endMs - request.startMs} startMs=${request.startMs} '
+        'totalMs=${extractSw.elapsedMilliseconds} openMs=$openMs '
+        'seekMs=$seekMs decodeMs=$decodeMs encodeMs=$encodeMs '
+        'pcmBytes=$pcmBytes m4aBytes=${bytes.length}',
+      );
 
       onProgress?.call(
         const TaskProgress(

@@ -209,6 +209,9 @@ private struct LibmpvDecodeOutcome {
   let errorMessage: String
   let libmpvUnavailable: Bool
   let actualStartMs: Int64
+  let openMs: Int64
+  let seekMs: Int64
+  let decodeMs: Int64
 
   init(
     ok: Bool,
@@ -216,7 +219,10 @@ private struct LibmpvDecodeOutcome {
     errorCode: String,
     errorMessage: String,
     libmpvUnavailable: Bool,
-    actualStartMs: Int64 = 0
+    actualStartMs: Int64 = 0,
+    openMs: Int64 = 0,
+    seekMs: Int64 = 0,
+    decodeMs: Int64 = 0
   ) {
     self.ok = ok
     self.byteLength = byteLength
@@ -224,6 +230,9 @@ private struct LibmpvDecodeOutcome {
     self.errorMessage = errorMessage
     self.libmpvUnavailable = libmpvUnavailable
     self.actualStartMs = actualStartMs
+    self.openMs = openMs
+    self.seekMs = seekMs
+    self.decodeMs = decodeMs
   }
 }
 
@@ -823,7 +832,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           fileLoadedTime = ProcessInfo.processInfo.systemUptime
           lastProgressTime = fileLoadedTime
           // --start positions the demuxer via video Cues during open (vd=no),
-          // avoiding the post-load seek/vid=no race (#131/#263).
+          // avoiding the post-load seek/vid=no race that caused Matroska to
+          // fall back to full-file linear scans from byte 0 (#131/#263).
           let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
           let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
           postLoadCommandFailed = videoStatus < 0 || pauseStatus < 0
@@ -864,6 +874,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         }
       }
     }
+
+    let decodeEndTime = ProcessInfo.processInfo.systemUptime
+    let openMs = fileLoaded ? max(0, Int64(((fileLoadedTime - decodeStartTime) * 1000.0).rounded())) : max(0, Int64(((decodeEndTime - decodeStartTime) * 1000.0).rounded()))
+    let seekMs: Int64 = 0
+    let decodeMs = fileLoaded ? max(0, Int64(((decodeEndTime - fileLoadedTime) * 1000.0).rounded())) : 0
 
     detachMpvHandle(extractionId)
     bridge.terminateDestroy(handle)
@@ -981,7 +996,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         errorCode: "",
         errorMessage: "",
         libmpvUnavailable: false,
-        actualStartMs: actualStartMs
+        actualStartMs: actualStartMs,
+        openMs: openMs,
+        seekMs: seekMs,
+        decodeMs: decodeMs
       )
     }
 
@@ -1279,6 +1297,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       var useDecodedPcmFile = false
+      var openMs: Int64 = 0
+      var seekMs: Int64 = 0
+      var decodeMs: Int64 = 0
+      var pcmBytes: Int64 = 0
       if shouldDecode {
         let mpvRes = self.decodeRangeToRawPcmWithLibmpv(
           extractionId: extractionId,
@@ -1291,6 +1313,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           headers: headers,
           audioTrackId: audioTrackId
         )
+        openMs = mpvRes.openMs
+        seekMs = mpvRes.seekMs
+        decodeMs = mpvRes.decodeMs
+        pcmBytes = mpvRes.byteLength
         if mpvRes.ok {
           useDecodedPcmFile = true
         } else if !mpvRes.libmpvUnavailable || Self.isHttpSource(sourcePath) {
@@ -1300,6 +1326,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           return
         }
       }
+
+      let encodeStartTime = CFAbsoluteTimeGetCurrent()
 
       if self.isExtractionCancelled(extractionId) {
         DispatchQueue.main.async {
@@ -1546,12 +1574,18 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       writerInput.markAsFinished()
       let actualDurationMs = max(1, Int64(Double(cursorFrames) * 1000.0 / sampleRate))
       writer.finishWriting {
+        let encodeMs = max(0, Int64(((CFAbsoluteTimeGetCurrent() - encodeStartTime) * 1000.0).rounded()))
         DispatchQueue.main.async {
           if writer.status == .completed {
             result([
               "outputPath": outputPath,
               "durationMs": actualDurationMs,
               "peakLimited": peakLimited,
+              "openMs": openMs,
+              "seekMs": seekMs,
+              "decodeMs": decodeMs,
+              "encodeMs": encodeMs,
+              "pcmBytes": pcmBytes,
             ])
           } else {
             try? FileManager.default.removeItem(at: outUrl)
