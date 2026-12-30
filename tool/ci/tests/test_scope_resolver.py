@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+"""Unit tests & fail-closed negative controls for scope_resolver, run_scoped_tests, and selective e2e_evidence."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import e2e_evidence as ev  # noqa: E402
+import ios_sim_bundle as sim_bundle  # noqa: E402
+import ios_sim_drive as sim_drive  # noqa: E402
+import run_scoped_tests as runner  # noqa: E402
+import scope_resolver as sr  # noqa: E402
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+class TestScopeResolverOnRealRepo(unittest.TestCase):
+    """Validates selective routing against the real Fresa monorepo tree (read-only)."""
+
+    def test_docs_only_skips_builds_and_unit_tests(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["docs/agents/ci-gates.md", "README.md"],
+        )
+        self.assertEqual(plan["mode"], "docs_only")
+        self.assertFalse(plan["run_unit_tests"])
+        self.assertFalse(plan["run_dart_analyze"])
+        self.assertFalse(plan["run_backend"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["run_ios_release"])
+        self.assertFalse(plan["run_ios_sim_build"])
+        self.assertEqual(plan["group_a_suites"], [])
+        self.assertEqual(plan["group_b_suites"], [])
+
+    def test_backend_only_runs_backend_and_skips_flutter_windows_ios(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["apps/echo_backend/src/index.ts"],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertTrue(plan["run_backend"])
+        self.assertFalse(plan["run_dart_analyze"])
+        self.assertFalse(plan["run_unit_tests"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+
+    def test_single_feature_flashcards_avoids_player_dictation_windows_ios(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_flashcards/lib/src/ui/flashcard_view.dart"],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertFalse(plan["full_unit"])
+        self.assertIn("feature_flashcards", plan["affected_packages"])
+        self.assertIn("echo_app", plan["affected_packages"])
+        self.assertNotIn("feature_player", plan["affected_packages"])
+        self.assertNotIn("feature_dictation", plan["affected_packages"])
+        self.assertNotIn("feature_import", plan["affected_packages"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["run_backend"])
+        self.assertFalse(plan["full_ios"])
+        # echo_app should be sliced to only files importing feature_flashcards + smoke tests
+        echo_targets = plan["package_test_targets"]["echo_app"]
+        self.assertIsInstance(echo_targets, list)
+        self.assertLess(len(echo_targets), 15)
+        self.assertIn("apps/echo_app/test/composition_root_cold_start_test.dart", echo_targets)
+        self.assertIn("apps/echo_app/test/echo_shell_navigation_test.dart", echo_targets)
+
+    def test_player_leaf_ui_excludes_dictation_flashcards_and_slices_player(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_player/lib/src/ui/fullscreen_player_overlay.dart"],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertIn("feature_player", plan["affected_packages"])
+        self.assertNotIn("feature_dictation", plan["affected_packages"])
+        self.assertNotIn("feature_flashcards", plan["affected_packages"])
+        self.assertNotIn("feature_settings", plan["affected_packages"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+        # Leaf UI file in large feature_player should slice below 40 files
+        fp_targets = plan["package_test_targets"]["feature_player"]
+        self.assertIsInstance(fp_targets, list)
+        self.assertGreater(len(fp_targets), 10)
+        self.assertLess(len(fp_targets), 35)
+
+    def test_domain_event_bus_auto_propagates_clip_created_to_dictation(self) -> None:
+        # clip_use_case.dart publishes ClipCreatedEvent which feature_dictation subscribes to.
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_player/lib/src/application/clip_use_case.dart"],
+        )
+        self.assertIn("feature_player", plan["affected_packages"])
+        self.assertIn("feature_dictation", plan["affected_packages"])
+        self.assertTrue(
+            any("ClipCreatedEvent->feature_dictation" in t for t in plan["domain_event_triggers"]),
+            f"expected dynamic DomainEventBus trigger, got {plan['domain_event_triggers']}",
+        )
+        self.assertNotIn("feature_flashcards", plan["affected_packages"])
+
+    def test_engine_playback_propagates_only_to_adapter_media_and_feature_player(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/engine_playback/lib/src/playback_engine.dart"],
+        )
+        self.assertEqual(
+            set(plan["affected_packages"]),
+            {"engine_playback", "adapter_media", "feature_player", "echo_app"},
+        )
+        self.assertNotIn("feature_dictation", plan["affected_packages"])
+        self.assertNotIn("feature_import", plan["affected_packages"])
+
+    def test_smb_connect_routes_only_to_windows_and_group_a_smb_suites(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["third_party/smb_connect/lib/src/connect/smb_connect.dart"],
+        )
+        self.assertTrue(plan["run_smb_strict"])
+        self.assertTrue(plan["run_windows"])
+        self.assertFalse(plan["run_ios_release"])
+        self.assertTrue(plan["run_ios_sim_build"])
+        self.assertEqual(plan["group_a_suites"], ["smb_align", "issue296"])
+        self.assertEqual(plan["group_b_suites"], [])
+        self.assertIn("adapter_sources", plan["affected_packages"])
+
+    def test_adapter_media_routes_to_windows_and_group_b_only(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/adapter_media/lib/src/media_kit_engine_adapter.dart"],
+        )
+        self.assertTrue(plan["run_windows"])
+        self.assertFalse(plan["run_ios_release"])
+        self.assertTrue(plan["run_ios_sim_build"])
+        self.assertEqual(plan["group_a_suites"], [])
+        self.assertEqual(plan["group_b_suites"], ["playback_progress", "clip_save"])
+
+    def test_shared_core_foundation_escalates_to_full_unit(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/core_foundation/lib/src/result.dart"],
+        )
+        self.assertTrue(plan["full_unit"])
+        self.assertGreaterEqual(len(plan["affected_packages"]), 20)
+        self.assertFalse(plan["run_ios_release"])
+
+    def test_ci_yml_self_change_escalates_to_full_fail_closed(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[".github/workflows/ci.yml"],
+        )
+        self.assertEqual(plan["mode"], "full")
+        self.assertTrue(plan["full_unit"])
+        self.assertTrue(plan["run_windows"])
+        self.assertTrue(plan["run_backend"])
+        self.assertTrue(plan["run_ios_release"])
+        self.assertTrue(plan["run_ios_sim_build"])
+        self.assertEqual(plan["group_a_suites"], list(sr.ALL_GROUP_A_SUITES))
+        self.assertEqual(plan["group_b_suites"], list(sr.ALL_GROUP_B_SUITES))
+        self.assertTrue(plan["run_ci_py_tests"])
+
+    def test_release_yml_only_runs_workflow_and_ci_py_tests_not_ios(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[".github/workflows/release.yml"],
+        )
+        self.assertTrue(plan["run_arch_guard"])
+        self.assertTrue(plan["run_ci_py_tests"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+        self.assertFalse(plan["full_unit"])
+
+    def test_single_test_file_edit_runs_only_that_test(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_player/test/shadowing_studio_test.dart"],
+        )
+        self.assertEqual(plan["affected_packages"], ["feature_player"])
+        self.assertEqual(
+            plan["package_test_targets"]["feature_player"],
+            ["packages/feature_player/test/shadowing_studio_test.dart"],
+        )
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+
+    def test_labels_expand_scope_and_never_shrink(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_flashcards/lib/src/ui/flashcard_view.dart"],
+            labels=["e2e:clip_save", "ci:windows"],
+        )
+        self.assertTrue(plan["run_windows"])
+        self.assertTrue(plan["run_ios_sim_build"])
+        self.assertEqual(plan["group_a_suites"], [])
+        self.assertEqual(plan["group_b_suites"], ["clip_save"])
+        self.assertIn("feature_flashcards", plan["affected_packages"])
+
+    def test_dry_run_executor_builds_clean_commands(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["packages/feature_flashcards/lib/src/ui/flashcard_view.dart"],
+        )
+        dry = runner.execute_plan(
+            REPO_ROOT,
+            plan,
+            out_dir=Path(tempfile.gettempdir()) / "fresa_dry_unused",
+            dry_run=True,
+        )
+        pkgs = [p["package"] for p in dry["planned_packages"]]
+        self.assertEqual(pkgs, ["echo_app", "feature_flashcards"])
+        # Adaptive parallelism: 2 flutter packages -> -j 2
+        self.assertIn("-j 2", dry["planned_packages"][0]["command"])
+
+
+class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
+    """Tests newly added modules in arbitrary directories & fail-closed fallbacks on synthetic repos."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="fresa_scope_syn_")
+        self.root = Path(self._tmp.name)
+        _write(
+            self.root / "pubspec.yaml",
+            "name: ws\nworkspace:\n  - packages/core_x\n  - modules/feature_new\n",
+        )
+        _write(
+            self.root / "packages/core_x/pubspec.yaml",
+            "name: core_x\ndependencies:\n",
+        )
+        _write(self.root / "packages/core_x/lib/core_x.dart", "class CoreX {}\n")
+        _write(self.root / "packages/core_x/test/core_x_test.dart", "void main() {}\n")
+
+        # Newly added module under a non-standard directory `modules/feature_new`!
+        _write(
+            self.root / "modules/feature_new/pubspec.yaml",
+            "name: feature_new\ndependencies:\n  core_x:\n",
+        )
+        _write(self.root / "modules/feature_new/lib/feature_new.dart", "class NewMod {}\n")
+        _write(self.root / "modules/feature_new/test/feature_new_test.dart", "void main() {}\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_newly_added_module_in_arbitrary_directory_discovered_without_error(self) -> None:
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=["modules/feature_new/lib/feature_new.dart"],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertEqual(plan["unmapped_paths"], [])
+        self.assertEqual(plan["affected_packages"], ["feature_new"])
+        self.assertTrue(plan["run_unit_tests"])
+
+    def test_unmapped_code_file_never_crashes_and_escalates_fail_closed(self) -> None:
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=["brand_new_top_dir/script.py"],
+        )
+        self.assertEqual(plan["unmapped_paths"], ["brand_new_top_dir/script.py"])
+        self.assertTrue(plan["full_unit"])
+        self.assertTrue(plan["run_arch_guard"])
+        self.assertIn("feature_new", plan["affected_packages"])
+        self.assertIn("core_x", plan["affected_packages"])
+
+    def test_missing_base_sha_fails_closed_to_full(self) -> None:
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            base_sha="",
+            head_sha="HEAD",
+            changed_files=None,
+        )
+        self.assertEqual(plan["mode"], "full")
+        self.assertIn("fallback_missing_pr_base_sha", plan["reason"])
+        self.assertTrue(plan["full_unit"])
+        self.assertTrue(plan["run_windows"])
+        self.assertTrue(plan["run_ios_release"])
+
+    def test_invalid_git_repo_fails_closed_to_full(self) -> None:
+        plan = sr.resolve_scope(
+            self.root,
+            event="push",
+            base_sha="a" * 40,
+            head_sha="b" * 40,
+            changed_files=None,
+        )
+        self.assertEqual(plan["mode"], "full")
+        self.assertIn("fallback_push_git_diff_failed", plan["reason"])
+
+
+class TestSelectiveE2EAggregationAndTriage(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="fresa_sel_agg_")
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_selective_single_suite_aggregation_pass_and_missing_sim_build_fails_closed(self) -> None:
+        base = self.root / "e2e"
+        sha = "c" * 40
+        tree = "d" * 40
+        run_id = "999001"
+        out_dir = base / "group3_clip_save"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write(
+            out_dir / "evidence_verify.json",
+            json.dumps({"status": "PASS", "errors": [], "marker_checks": {}, "artifact_checks": {}}),
+        )
+        ev.write_suite_evidence(
+            suite="clip_save",
+            out_dir=str(out_dir),
+            sha=sha,
+            tree_sha=tree,
+            run_id=run_id,
+            run_url="https://example.invalid/run/999001",
+            event="pull_request",
+            ref="ci/test",
+            pr_head_sha=sha,
+            job_status="success",
+            build_outcome="success",
+            bootstatus_outcome="success",
+            drive_outcome="success",
+            verify_outcome="success",
+            build_sec=120,
+            bootstatus_sec=10,
+            drive_sec=90,
+        )
+
+        # Pass when ios-sim-build + ios-e2e-group-b succeeded and only clip_save is required.
+        needs_ok = json.dumps(
+            {
+                "ios-sim-build": {"result": "success"},
+                "ios-e2e-group-b": {"result": "success"},
+                "ios-e2e-group-a": {"result": "skipped"},
+                "ios-build-release": {"result": "skipped"},
+            }
+        )
+        summary_ok = ev.aggregate_ios(
+            needs_json=needs_ok,
+            expected_sha=sha,
+            expected_tree=tree,
+            expected_run_id=run_id,
+            run_url="https://example.invalid/run/999001",
+            pr_head_sha=sha,
+            base_dir=str(base),
+            group2_file_present=True,
+            summary_out=str(base / "ok.json"),
+            require_ios_release=False,
+            required_suites=["clip_save"],
+            require_sim_build_job=True,
+        )
+        self.assertEqual(summary_ok["status"], "PASS", summary_ok["failures"])
+        self.assertEqual(summary_ok["required_gates"], ["clip_save"])
+
+        # Fail-closed when ios-sim-build failed/skipped
+        needs_bad = json.dumps(
+            {
+                "ios-sim-build": {"result": "failure"},
+                "ios-e2e-group-b": {"result": "success"},
+            }
+        )
+        summary_bad = ev.aggregate_ios(
+            needs_json=needs_bad,
+            expected_sha=sha,
+            expected_tree=tree,
+            expected_run_id=run_id,
+            run_url="https://example.invalid/run/999001",
+            pr_head_sha=sha,
+            base_dir=str(base),
+            group2_file_present=True,
+            summary_out=str(base / "bad.json"),
+            require_ios_release=False,
+            required_suites=["clip_save"],
+            require_sim_build_job=True,
+        )
+        self.assertEqual(summary_bad["status"], "FAIL")
+        self.assertTrue(any("ios-sim-build" in f for f in summary_bad["failures"]))
+
+    def test_release_triage_maps_failed_suite_and_unit_module(self) -> None:
+        ios_sum = self.root / "ios_gate_summary.json"
+        _write(
+            ios_sum,
+            json.dumps(
+                {
+                    "status": "FAIL",
+                    "gates": {
+                        "clip_save": {"verified": False, "errors": ["missing marker"]},
+                        "smb_align": {"verified": True, "errors": []},
+                    },
+                }
+            ),
+        )
+        unit_rep = self.root / "scoped_test_report.json"
+        _write(unit_rep, json.dumps({"status": "FAIL", "failed_modules": ["feature_player"]}))
+
+        triage = runner.build_release_triage(
+            tag="v0.2.8",
+            sha="e" * 40,
+            run_id="555",
+            run_url="https://example.invalid/run/555",
+            needs_json=json.dumps({"verify": {"result": "failure"}, "verify-ios-e2e": {"result": "failure"}}),
+            ios_summary_path=str(ios_sum),
+            unit_report_path=str(unit_rep),
+        )
+        items = {a["failed_item"]: a for a in triage["attributions"]}
+        self.assertIn("feature_player", items)
+        self.assertIn("clip_save", items)
+        self.assertIn("e2e:clip_save", items["clip_save"]["reverify_hint"])
+
+    def test_ios_sim_drive_parser_accepts_driver_exe(self) -> None:
+        args = sim_drive._build_parser().parse_args(
+            [
+                "--udid",
+                "UDID-1",
+                "--app-path",
+                "Runner.app",
+                "--target",
+                "integration_test/ci_suite_runner_test.dart",
+                "--driver-exe",
+                "/tmp/driver_exe",
+            ]
+        )
+        self.assertEqual(args.driver_exe, "/tmp/driver_exe")
+
+    def test_master_push_stays_selective_for_single_module(self) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="push",
+            changed_files=["packages/feature_dictation/lib/src/ui/dictation_view.dart"],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+        self.assertIn("feature_dictation", plan["affected_packages"])
+        self.assertNotIn("feature_player", plan["affected_packages"])
+
+    def test_sim_bundle_pack_unpack_and_tamper_detection(self) -> None:
+        app_dir = self.root / "src" / "Runner.app"
+        _write(app_dir / "Info.plist", "<plist/>")
+        _write(app_dir / "Runner", "bin" * 500)
+        drv = self.root / "src" / "driver_exe"
+        _write(drv, "X" * 2048)
+        tsum = self.root / "src" / "build_timeout_summary.json"
+        _write(tsum, json.dumps({"status": "ok", "exit_code": 0}))
+
+        bundle_dir = self.root / "bundle"
+        manifest = sim_bundle.pack_sim_bundle(
+            app_dir=app_dir,
+            driver_exe=drv,
+            build_timeout_summary=tsum,
+            out_dir=bundle_dir,
+            sha="a" * 40,
+            tree_sha="b" * 40,
+            run_id="777",
+            build_sec=180,
+        )
+        self.assertEqual(manifest["build_sec"], 180)
+
+        unpack_ok = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_dir,
+            unpack_dir=self.root / "unpacked",
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="777",
+            copy_summary_to=[self.root / "slot1"],
+        )
+        self.assertTrue(unpack_ok["verified"], unpack_ok["errors"])
+        self.assertTrue((self.root / "slot1" / "build_timeout_summary.json").is_file())
+
+        # Negative control: wrong tree_sha fails closed
+        unpack_bad_sha = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_dir,
+            unpack_dir=self.root / "unpacked2",
+            expected_sha="a" * 40,
+            expected_tree="z" * 40,
+            expected_run_id="777",
+        )
+        self.assertFalse(unpack_bad_sha["verified"])
+
+        # Negative control: tampered driver_exe fails closed
+        _write(bundle_dir / "driver_exe", "TAMPERED" * 300)
+        unpack_tampered = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_dir,
+            unpack_dir=self.root / "unpacked3",
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="777",
+        )
+        self.assertFalse(unpack_tampered["verified"])
+        self.assertTrue(any("driver_exe sha256 mismatch" in e for e in unpack_tampered["errors"]))
+
+    def test_windows_gate_aggregator_selective_and_fail_closed(self) -> None:
+        # Selective contract pass
+        ok_sel = sim_bundle.aggregate_windows_gate(
+            needs_json=json.dumps({"scope": {"result": "success"}, "verify": {"result": "success"}}),
+            run_windows=False,
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="100",
+            evidence_path=self.root / "unused.json",
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual(ok_sel["status"], "PASS", ok_sel["errors"])
+
+        # Selective fail-closed when verify failed
+        bad_sel = sim_bundle.aggregate_windows_gate(
+            needs_json=json.dumps({"scope": {"result": "success"}, "verify": {"result": "failure"}}),
+            run_windows=False,
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="100",
+            evidence_path=self.root / "unused.json",
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual(bad_sel["status"], "FAIL")
+
+        # Full Windows mode requires matching sha/tree/run_id evidence
+        ev_file = self.root / "win_ev.json"
+        _write(
+            ev_file,
+            json.dumps(
+                {
+                    "status": "PASS",
+                    "sha": "a" * 40,
+                    "tree_sha": "b" * 40,
+                    "run_id": "100",
+                }
+            ),
+        )
+        ok_full = sim_bundle.aggregate_windows_gate(
+            needs_json=json.dumps(
+                {
+                    "scope": {"result": "success"},
+                    "verify": {"result": "success"},
+                    "windows-build-test": {"result": "success"},
+                }
+            ),
+            run_windows=True,
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="100",
+            evidence_path=ev_file,
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual(ok_full["status"], "PASS", ok_full["errors"])
+
+        bad_full = sim_bundle.aggregate_windows_gate(
+            needs_json=json.dumps(
+                {
+                    "scope": {"result": "success"},
+                    "verify": {"result": "success"},
+                    "windows-build-test": {"result": "skipped"},
+                }
+            ),
+            run_windows=True,
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="100",
+            evidence_path=ev_file,
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual(bad_full["status"], "FAIL")
+
+
+if __name__ == "__main__":
+    unittest.main()

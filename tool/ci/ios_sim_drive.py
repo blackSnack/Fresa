@@ -1140,6 +1140,7 @@ def execute_ios_sim_drive(
     app_path: str,
     target: str,
     driver: str = DEFAULT_DRIVER,
+    driver_exe: str = "",
     bundle_id: str = DEFAULT_BUNDLE_ID,
     app_name: str = "Runner",
     install_timeout_sec: float = 150.0,
@@ -1182,8 +1183,8 @@ def execute_ios_sim_drive(
         "udid": udid,
         "bundle_id": bundle_id,
         "target": target,
-        "driver": driver,
-        "driver_mode": "direct_dart_driver",
+        "driver": driver_exe or driver,
+        "driver_mode": "aot_driver_exe" if driver_exe else "direct_dart_driver",
         "status": "in_progress",
         "complete": False,
         "total_budget_sec": round(total_budget_sec, 3),
@@ -1436,15 +1437,20 @@ def execute_ios_sim_drive(
         return _finalize(124)
 
     _flush_progress(status_override="in_progress")
-    resolved_dart = resolve_dart_bin(flutter_bin=flutter_bin, dart_bin=dart_bin)
-    drive_cmd = build_direct_driver_command(
-        driver=driver,
-        dart_bin=resolved_dart,
-    )
+    if driver_exe:
+        drive_cmd = [driver_exe]
+        driver_desc = driver_exe
+    else:
+        resolved_dart = resolve_dart_bin(flutter_bin=flutter_bin, dart_bin=dart_bin)
+        drive_cmd = build_direct_driver_command(
+            driver=driver,
+            dart_bin=resolved_dart,
+        )
+        driver_desc = f"{resolved_dart} {driver}"
     drive_env = dict(os.environ)
     drive_env["VM_SERVICE_URL"] = discovered.vm_service_uri
     _log_stderr(
-        f"[IOS_SIM_DRIVE] running direct driver {resolved_dart} {driver} "
+        f"[IOS_SIM_DRIVE] running direct driver {driver_desc} "
         f"VM_SERVICE_URL={redact_vm_service_uri(discovered.vm_service_uri)} "
         f"target={target} (budget={effective_drive_timeout:.1f}s)"
     )
@@ -1504,6 +1510,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--app-path", required=True)
     p.add_argument("--target", required=True)
     p.add_argument("--driver", default=DEFAULT_DRIVER)
+    p.add_argument("--driver-exe", default="")
     p.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     p.add_argument("--app-name", default="Runner")
     p.add_argument("--total-budget", type=float, default=290.0)
@@ -1530,6 +1537,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         app_path=args.app_path,
         target=args.target,
         driver=args.driver,
+        driver_exe=args.driver_exe,
         bundle_id=args.bundle_id,
         app_name=args.app_name,
         install_timeout_sec=args.install_timeout,

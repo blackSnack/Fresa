@@ -458,13 +458,36 @@ def aggregate_ios(
     group2_file_present: bool,
     summary_out: str,
     allow_clip_save_sim_audio_env_blocked: bool = False,
+    require_ios_release: bool = True,
+    release_job_name: str = "ios-build-release",
+    required_suites: Optional[List[str]] = None,
+    require_sim_build_job: bool = False,
 ) -> Dict[str, Any]:
     needs = json.loads(needs_json) if needs_json.strip() else {}
     failures: List[str] = []
     gates_out: Dict[str, Any] = {}
 
-    # 1. Verify upstream job needs results for the 3 macOS jobs.
-    required_jobs = ["ios-build-release", "ios-e2e-group-a", "ios-e2e-group-b"]
+    active_suites = list(SUITE_SPECS.keys()) if required_suites is None else [
+        s for s in SUITE_SPECS.keys() if s in set(required_suites)
+    ]
+    if required_suites is not None:
+        unknown = [s for s in required_suites if s not in SUITE_SPECS]
+        if unknown:
+            failures.append(f"unknown required suite(s): {unknown}")
+
+    # 1. Verify upstream job needs results for every required macOS job.
+    required_jobs: List[str] = []
+    if require_ios_release:
+        required_jobs.append(release_job_name)
+    if require_sim_build_job and active_suites:
+        required_jobs.append("ios-sim-build")
+    for group_job, g_suites in GROUP_SUITES.items():
+        if any(s in active_suites for s in g_suites):
+            required_jobs.append(group_job)
+
+    if not required_jobs and not failures:
+        failures.append("aggregate-ios invoked with zero required iOS gates (fail-closed)")
+
     job_results: Dict[str, str] = {}
     for job_name in required_jobs:
         info = needs.get(job_name)
@@ -473,48 +496,50 @@ def aggregate_ios(
         if res != "success":
             failures.append(f"{job_name}: needs.{job_name}.result={res!r} (expected 'success')")
 
-    # 2. Verify ios-build-release gate evidence.
-    br_path = os.path.join(base_dir, "build_release", "gate_evidence.json")
-    br_entry: Dict[str, Any] = {
-        "job": "ios-build-release",
-        "needs_result": job_results["ios-build-release"],
-        "evidence_path": br_path,
-        "evidence_present": os.path.exists(br_path),
-        "verified": False,
-        "errors": [],
-    }
-    if job_results["ios-build-release"] != "success":
-        br_entry["errors"].append(f"needs result={job_results['ios-build-release']!r}")
-    if not os.path.exists(br_path):
-        br_entry["errors"].append("missing gate_evidence.json")
-    else:
-        try:
-            ev = _load_json(br_path)
-        except Exception as exc:
-            br_entry["errors"].append(f"unreadable json: {exc}")
-            ev = None
-        if isinstance(ev, dict):
-            br_entry["evidence_status"] = ev.get("status")
-            br_entry["sha"] = ev.get("sha")
-            br_entry["tree_sha"] = ev.get("tree_sha")
-            br_entry["run_id"] = ev.get("run_id")
-            _validate_evidence_common(
-                ev,
-                expected_job="ios-build-release",
-                expected_sha=expected_sha,
-                expected_tree=expected_tree,
-                expected_run_id=expected_run_id,
-                errors=br_entry["errors"],
-            )
-            if ev.get("status") != "PASS":
-                br_entry["errors"].append(f"evidence status={ev.get('status')!r} (expected 'PASS')")
-    br_entry["verified"] = len(br_entry["errors"]) == 0
-    if not br_entry["verified"]:
-        failures.append(f"ios-build-release: {'; '.join(br_entry['errors'])}")
-    gates_out["ios-build-release"] = br_entry
+    # 2. Verify ios-build-release (or release.yml package-ios) gate evidence when required.
+    if require_ios_release:
+        br_path = os.path.join(base_dir, "build_release", "gate_evidence.json")
+        br_entry: Dict[str, Any] = {
+            "job": release_job_name,
+            "needs_result": job_results[release_job_name],
+            "evidence_path": br_path,
+            "evidence_present": os.path.exists(br_path),
+            "verified": False,
+            "errors": [],
+        }
+        if job_results[release_job_name] != "success":
+            br_entry["errors"].append(f"needs result={job_results[release_job_name]!r}")
+        if not os.path.exists(br_path):
+            br_entry["errors"].append("missing gate_evidence.json")
+        else:
+            try:
+                ev = _load_json(br_path)
+            except Exception as exc:
+                br_entry["errors"].append(f"unreadable json: {exc}")
+                ev = None
+            if isinstance(ev, dict):
+                br_entry["evidence_status"] = ev.get("status")
+                br_entry["sha"] = ev.get("sha")
+                br_entry["tree_sha"] = ev.get("tree_sha")
+                br_entry["run_id"] = ev.get("run_id")
+                _validate_evidence_common(
+                    ev,
+                    expected_job=release_job_name,
+                    expected_sha=expected_sha,
+                    expected_tree=expected_tree,
+                    expected_run_id=expected_run_id,
+                    errors=br_entry["errors"],
+                )
+                if ev.get("status") != "PASS":
+                    br_entry["errors"].append(f"evidence status={ev.get('status')!r} (expected 'PASS')")
+        br_entry["verified"] = len(br_entry["errors"]) == 0
+        if not br_entry["verified"]:
+            failures.append(f"{release_job_name}: {'; '.join(br_entry['errors'])}")
+        gates_out[release_job_name] = br_entry
 
-    # 3. Verify all 5 canonical E2E suites across Group A and Group B.
-    for suite, spec in SUITE_SPECS.items():
+    # 3. Verify every required E2E suite across Group A and Group B.
+    for suite in active_suites:
+        spec = SUITE_SPECS[suite]
         job_name = spec["job"]
         slot = spec["slot"]
         ev_path = os.path.join(base_dir, slot, "gate_evidence.json")
@@ -621,6 +646,7 @@ def aggregate_ios(
             failures.append(f"{suite} ({job_name}): {'; '.join(entry['errors'])}")
         gates_out[suite] = entry
 
+    required_gates_list = ([release_job_name] if require_ios_release else []) + active_suites
     overall_status = "PASS" if not failures else "FAIL"
     summary: Dict[str, Any] = {
         "schema_version": 1,
@@ -635,7 +661,7 @@ def aggregate_ios(
         "status": overall_status,
         "job_results": job_results,
         "required_jobs": required_jobs,
-        "required_gates": ["ios-build-release", *SUITE_SPECS.keys()],
+        "required_gates": required_gates_list,
         "gates": gates_out,
         "failures": failures,
     }
@@ -689,6 +715,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_agg.add_argument("--base-dir", default="dist/e2e")
     p_agg.add_argument("--group2-file", default="apps/echo_app/integration_test/mobile_subtitle_layout_e2e_test.dart")
     p_agg.add_argument("--allow-clip-save-sim-audio-env-blocked", action="store_true")
+    p_agg.add_argument("--required-ios-release", default="true")
+    p_agg.add_argument("--release-job-name", default="ios-build-release")
+    p_agg.add_argument("--required-suites", default="")
+    p_agg.add_argument("--require-sim-build-job", action="store_true")
     p_agg.add_argument("--summary-out", default="dist/e2e/ios_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -740,6 +770,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.cmd == "aggregate-ios":
+        req_release = args.required_ios_release.strip().lower() not in ("false", "0", "no")
+        req_suites: Optional[List[str]]
+        if args.required_suites.strip() == "":
+            req_suites = None
+        elif args.required_suites.strip().lower() == "none":
+            req_suites = []
+        else:
+            req_suites = [s.strip() for s in args.required_suites.split(",") if s.strip()]
         summary = aggregate_ios(
             needs_json=args.needs_json,
             expected_sha=args.expected_sha,
@@ -751,6 +789,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             group2_file_present=os.path.exists(args.group2_file),
             summary_out=args.summary_out,
             allow_clip_save_sim_audio_env_blocked=args.allow_clip_save_sim_audio_env_blocked,
+            require_ios_release=req_release,
+            release_job_name=args.release_job_name,
+            required_suites=req_suites,
+            require_sim_build_job=args.require_sim_build_job,
         )
         print(json.dumps(summary, indent=2))
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

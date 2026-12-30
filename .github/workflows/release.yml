@@ -7,8 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release version tag (e.g. v0.1.0)'
+        description: 'Release version tag (e.g. v0.2.8)'
         required: true
+      publish:
+        description: 'Publish GitHub Release assets after all full verification gates pass (true/false)'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 # Tag releases must never cancel each other: the group key contains the tag
 # name (or run_id for non-tag manual dispatches), so two different tags always
@@ -21,11 +29,16 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  GROUP2_SUBTITLE_LAYOUT_TEST: integration_test/mobile_subtitle_layout_e2e_test.dart
+  E2E_UNIFIED_TARGET: integration_test/ci_suite_runner_test.dart
+  E2E_HTTP_PORT: '18765'
+
 jobs:
   verify:
-    # Fast 4-core Linux verify: pub get + gen-l10n + guards + single-workspace
-    # dart analyze + parallel melos test:unit finishes in ~3-4 min.
-    timeout-minutes: 15
+    # Full workspace verification: arch/workflow guards + CI Python tests +
+    # single-workspace dart analyze + full melos unit tests + smb_connect strict gate.
+    timeout-minutes: 18
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,14 +66,42 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dart run tool/check_workflows.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dart test tool/check_workflows_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: CI harness Python unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tool/ci/tests -v
       - name: Static analysis
-        run: dart run melos run analyze
-      - name: Unit & widget tests
-        run: dart run melos run test:unit
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart analyze --fatal-infos apps packages tool
+      - name: Full unit, widget, and strict smb_connect tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release-verify
+          python3 tool/ci/scope_resolver.py \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --event workflow_dispatch \
+            --dispatch-mode full \
+            --out-json dist/release-verify/full_scope_plan.json
+          python3 tool/ci/run_scoped_tests.py run \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --plan-json dist/release-verify/full_scope_plan.json \
+            --out-dir dist/release-verify
+      - name: Upload release verify report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verify-report-${{ github.run_id }}
+          path: dist/release-verify/
+          if-no-files-found: ignore
+          retention-days: 14
 
   verify-backend:
-    # npm ci + typecheck + gateway tests on ubuntu-latest historically finish
-    # in under 5 min; 10 min gives 2x headroom for slow npm registry days.
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
@@ -81,7 +122,9 @@ jobs:
         run: npm test
 
   package-windows:
-    # Runs in parallel with verify/verify-backend; publish-release gates on all four.
+    # Build Windows Release ONCE with exact version metadata, verify real
+    # libmpv-2.dll / SMB / SFX native tests against the packaged binary, embed
+    # PROVENANCE.txt, and upload release artifact.
     timeout-minutes: 30
     runs-on: windows-latest
     steps:
@@ -99,8 +142,14 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
           $buildName = ($tag -replace '^v', '') -replace '-.*$', ''
           if ($buildName -notmatch '^\d+\.\d+\.\d+$') { $buildName = '0.1.0' }
+          $checkoutSha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $treeSha = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_TAG=$tag"
           Add-Content -Path $env:GITHUB_ENV -Value "BUILD_NAME=$buildName"
+          Add-Content -Path $env:GITHUB_ENV -Value "CHECKOUT_SHA=$checkoutSha"
+          Add-Content -Path $env:GITHUB_ENV -Value "TREE_SHA=$treeSha"
       - name: Bootstrap workspace
         shell: bash
         run: |
@@ -110,10 +159,45 @@ jobs:
       - name: Build Windows release
         working-directory: apps/echo_app
         run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
-      - name: Archive Windows zip
+      - name: Run Windows native & real libmpv-2.dll tests against release binary
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:LIBMPV_PATH = (Resolve-Path 'apps/echo_app/build/windows/x64/runner/Release/libmpv-2.dll').Path
+          Write-Output "LIBMPV_PATH=$env:LIBMPV_PATH"
+          Push-Location packages/adapter_sources
+          try {
+            dart test test/smb_connect_transport_test.dart
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          Push-Location packages/adapter_media
+          try {
+            flutter test --no-pub test/mpv_audio_filter_real_libmpv_test.dart
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          Push-Location apps/echo_app
+          try {
+            flutter test --no-pub test/dictation_sfx_player_test.dart
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+      - name: Write release provenance and archive Windows zip
+        shell: pwsh
+        env:
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $builtAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $provenance = @(
+            "tag=$env:RELEASE_TAG",
+            "build_name=$env:BUILD_NAME",
+            "sha=$env:CHECKOUT_SHA",
+            "short_sha=$($env:CHECKOUT_SHA.Substring(0, 7))",
+            "tree=$env:TREE_SHA",
+            "run=$env:PROVENANCE_RUN_URL",
+            "built_at=$builtAt",
+            "flutter=3.50.3"
+          )
+          $provenance | Set-Content -Path "apps/echo_app/build/windows/x64/runner/Release/PROVENANCE.txt" -Encoding UTF8
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $zipPath = "dist/EchoSpeak-${{ env.RELEASE_TAG }}-windows-x64.zip"
           Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath $zipPath -Force
@@ -129,17 +213,10 @@ jobs:
           if-no-files-found: error
 
   package-ios:
-    # Runs in parallel with verify/verify-backend; publish-release gates on all four.
-    # Intel runner pool: the arm64 (macos-latest) pool frequently fails to
-    # acquire a hosted runner, cancelling the job before it can start.
+    # Build iOS Release IPA ONCE with exact version metadata, embed PROVENANCE.txt,
+    # and emit gate_evidence.json bound to sha/tree_sha/run_id.
     runs-on: macos-15-intel
-    # iOS no-codesign device build is the slowest step in the pipeline; the
-    # ci.yml build-ios job (device build + 2 simulator E2E suites) uses 60 min
-    # total, with the bare device build itself observed around ~27-35 min
-    # (270-501s silent gap + pod install 8s evidence, #313). 60 min covers a
-    # cold CocoaPods/Flutter cache without allowing a hung build to burn the
-    # 6-hour runner default.
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -148,6 +225,7 @@ jobs:
           channel: stable
           cache: true
       - name: Resolve release metadata
+        shell: bash
         run: |
           set -euo pipefail
           tag="${{ github.event.inputs.tag_name }}"
@@ -157,8 +235,13 @@ jobs:
           if ! echo "$build_name" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             build_name="0.1.0"
           fi
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$build_name" >> "$GITHUB_ENV"
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Bootstrap workspace
         shell: bash
         run: |
@@ -166,48 +249,903 @@ jobs:
           flutter precache --universal
           flutter pub get
       - name: Build iOS release (no codesign)
+        id: build_ios_release
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
-      - name: Package unsigned IPA
+      - name: Write provenance & package unsigned IPA
+        id: package_ios_ipa
+        shell: bash
+        env:
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           mkdir -p dist apps/echo_app/build/ipa/Payload
+          printf '%s\n' \
+            "tag=$RELEASE_TAG" \
+            "build_name=$BUILD_NAME" \
+            "sha=$CHECKOUT_SHA" \
+            "short_sha=$SHORT_SHA" \
+            "tree=$TREE_SHA" \
+            "run=$PROVENANCE_RUN_URL" \
+            "built_at=$BUILT_AT" \
+            "flutter=3.50.3" \
+            > apps/echo_app/build/ios/iphoneos/Runner.app/PROVENANCE.txt
           cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
           (cd apps/echo_app/build/ipa && zip -r -y "../../../../dist/EchoSpeak-${RELEASE_TAG}-ios-unsigned.ipa" Payload)
+          test -s "dist/EchoSpeak-${RELEASE_TAG}-ios-unsigned.ipa"
       - name: Upload iOS release artifact
+        id: upload_ios_ipa
         uses: actions/upload-artifact@v4
         with:
           name: release-ios
           path: dist/*.ipa
           retention-days: 7
           if-no-files-found: error
+      - name: Write package-ios gate evidence
+        if: always()
+        shell: bash
+        env:
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          OUTCOME_BUILD_IOS_RELEASE: ${{ steps.build_ios_release.outcome }}
+          OUTCOME_PACKAGE_IPA: ${{ steps.package_ios_ipa.outcome }}
+          OUTCOME_UPLOAD_IPA: ${{ steps.upload_ios_ipa.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/e2e/build_release
+          python3 - <<'PY'
+          import datetime, json, os, subprocess
+          def git_rev(arg):
+              try:
+                  return subprocess.check_output(["git", "rev-parse", arg], text=True).strip()
+              except Exception:
+                  return ""
+          sha = os.environ.get("CHECKOUT_SHA") or git_rev("HEAD")
+          tree_sha = os.environ.get("TREE_SHA") or git_rev("HEAD^{tree}")
+          tag = os.environ.get("RELEASE_TAG", "")
+          ipa_path = f"dist/EchoSpeak-{tag}-ios-unsigned.ipa"
+          ipa_bytes = os.path.getsize(ipa_path) if os.path.isfile(ipa_path) else 0
+          steps = {
+              "build_ios_release": os.environ["OUTCOME_BUILD_IOS_RELEASE"],
+              "package_ios_ipa": os.environ["OUTCOME_PACKAGE_IPA"],
+              "upload_ios_ipa": os.environ["OUTCOME_UPLOAD_IPA"],
+          }
+          job_status = os.environ["JOB_STATUS"]
+          verdict = "PASS" if (job_status == "success" and all(v == "success" for v in steps.values()) and ipa_bytes > 0) else "FAIL"
+          payload = {
+              "schema_version": 1,
+              "job": "package-ios",
+              "suite": "build_release",
+              "tag": tag,
+              "sha": sha,
+              "short_sha": sha[:7],
+              "tree_sha": tree_sha,
+              "run_id": os.environ.get("EVIDENCE_RUN_ID", ""),
+              "run_url": os.environ.get("EVIDENCE_RUN_URL", ""),
+              "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "job_status": job_status,
+              "status": verdict,
+              "ipa_bytes": ipa_bytes,
+              "steps": steps,
+          }
+          with open("dist/e2e/build_release/gate_evidence.json", "w", encoding="utf-8") as fh:
+              json.dump(payload, fh, indent=2)
+          PY
+      - name: Upload package-ios gate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-gate-build-${{ github.run_id }}
+          path: dist/e2e/build_release/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Full release iOS Simulator integration test chain: single build-once -> Group A + Group B in parallel.
+  ios-sim-build:
+    runs-on: macos-15-intel
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
+      - name: Resolve SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Build unified iOS Simulator Runner.app & AOT driver_exe ONCE
+        timeout-minutes: 16
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/sim_build_logs"
+          STATE_DIR="$RUNNER_TEMP/echo_sim_build_state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "build-only"
+          ci_e2e_stage "flutter_build_ios_sim_once"
+          T0=$(date +%s)
+          ci_e2e_run_bounded 780 15 "ios_sim_unified_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target="$E2E_UNIFIED_TARGET" \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/active_test.mkv" \
+              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
+              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${E2E_HTTP_PORT}" \
+              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          ci_e2e_stage "dart_compile_exe_driver"
+          dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
+          chmod +x build/ios_e2e_driver
+          SIM_BUILD_SEC=$(( $(date +%s) - T0 ))
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" pack \
+            --app-dir build/ios/iphonesimulator/Runner.app \
+            --driver-exe build/ios_e2e_driver \
+            --build-timeout-summary "$OUT_DIR/build_timeout_summary.json" \
+            --out-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --sha "$CHECKOUT_SHA" \
+            --tree-sha "$TREE_SHA" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --build-sec "$SIM_BUILD_SEC"
+      - name: Upload verified Simulator Runner.app + AOT driver bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-sim-bundle-${{ github.run_id }}
+          path: dist/sim_bundle/
+          retention-days: 2
+
+  ios-e2e-group-a:
+    needs: [ios-sim-build]
+    runs-on: macos-15-intel
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore imageio-ffmpeg cache
+        id: restore_ffmpeg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: Resolve SHA & select iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+          SIM_UDID="$SIM_UDID" python3 -c '
+          import os, plistlib
+          p = os.path.expanduser("~/Library/Preferences/com.apple.iphonesimulator.plist")
+          d = {}
+          if os.path.exists(p):
+              try:
+                  with open(p, "rb") as f:
+                      d = plistlib.load(f)
+              except Exception:
+                  d = {}
+          d["ConnectHardwareKeyboard"] = False
+          d.setdefault("DevicePreferences", {}).setdefault(os.environ["SIM_UDID"], {})["ConnectHardwareKeyboard"] = False
+          os.makedirs(os.path.dirname(p), exist_ok=True)
+          with open(p, "wb") as f:
+              plistlib.dump(d, f)
+          '
+      - name: Download shared Simulator bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios-sim-bundle-${{ github.run_id }}
+          path: dist/sim_bundle
+      - name: Verify & unpack shared Simulator bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apps/echo_app/build
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" unpack-verify \
+            --bundle-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --unpack-dir "$RUNNER_TEMP/echo_sim_unpacked" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "${GITHUB_RUN_ID}" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_align" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout" \
+            --github-env "$GITHUB_ENV" \
+            --env-prefix "GROUP_A_"
+      - name: Prepare Group A ffmpeg & MKV fixtures
+        id: prep_group_a
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          STATE_DIR="$RUNNER_TEMP/echo_group_a_state"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "prepare_group_a_fixtures"
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_group_a_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+              echo "ffmpeg_venv_created=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          test -x "$FFMPEG"
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$FIX_DIR/echo_ios_dd51.mkv"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+            -c:v mpeg4 -q:v 10 -t 50 \
+            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+            "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          ln -sf echo_ios_dd51.mkv "$FIX_DIR/active_test.mkv"
+          echo "GROUP_A_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "GROUP_A_FIXTURE_PREP_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Boot iOS Simulator ONCE & install Runner.app ONCE
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          mkdir -p "$OUT_DIR"
+          STATE_DIR="$RUNNER_TEMP/echo_group_a_boot_state"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "simctl_boot_group_a" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          ci_e2e_run_bounded 60 10 "simctl_boot_group_a" -- xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 420 10 "simctl_bootstatus_group_a" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          echo "GROUP_A_BOOT_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+          ci_e2e_stage "simctl_install_group_a" "udid=$SIM_UDID"
+          ci_e2e_run_bounded 300 10 "simctl_install_group_a" -- \
+            xcrun simctl install "$SIM_UDID" "$GROUP_A_APP_PATH" >"$OUT_DIR/install.log" 2>&1
+      - name: 'Run Release Group A.1: SMB auto-align & proxy E2E'
+        timeout-minutes: 8
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          TMP_WORK=$(mktemp -d /tmp/echo_smb_align.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="success"; BOOT_OUTCOME="success"; DRIVE_OUTCOME="skipped"; VERIFY_OUTCOME="skipped"; DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite smb_align --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" --ref "${GITHUB_REF_NAME:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "${GROUP_A_BUILD_SEC:-}" --bootstatus-sec "${GROUP_A_BOOT_SEC:-}" \
+              --drive-sec "$DRIVE_SEC" --fixture-prep-sec "${GROUP_A_FIXTURE_PREP_SEC:-}" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ln -sf echo_ios_dd51.mkv "$GROUP_A_FIXTURE_DIR/active_test.mkv"
+          ci_e2e_stage "http_fixture_server_smb_align"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_A_FIXTURE_DIR" >/dev/null
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'smb_align\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'smb_align\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          T0=$(date +%s); DRIVE_RC=0; set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=smb_align SIMCTL_CHILD_ECHO_E2E_SUITE=smb_align \
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 340 15 "ios_smb_align_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_A_APP_PATH" --driver-exe "$GROUP_A_DRIVER_EXE" \
+              --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
+              --total-budget 325 --launch-timeout 90 --min-drive-budget 150 --drive-timeout 325 --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" 2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}; set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then exit "$DRIVE_RC"; fi
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite smb_align --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+      - name: 'Run Release Group A.2: Modal keyboard & multi-track SMB E2E'
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_issue296"
+          EVIDENCE_DIR="$GITHUB_WORKSPACE/dist/ios-sim-evidence"
+          TMP_WORK=$(mktemp -d /tmp/echo_issue296.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"; REC_PID_FILE="$STATE_DIR/recorder.pid"
+          mkdir -p "$OUT_DIR" "$EVIDENCE_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="success"; BOOT_OUTCOME="success"; DRIVE_OUTCOME="skipped"; VERIFY_OUTCOME="skipped"; DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite issue296 --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" --ref "${GITHUB_REF_NAME:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "0" --bootstatus-sec "0" --drive-sec "$DRIVE_SEC" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ci_e2e_stage "http_fixture_server_issue296"
+          ci_e2e_start_bg "http_shot_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -c '
+          import functools, http.server, os, re, subprocess, sys, urllib.parse
+          port, root_dir, evidence_dir, sim_udid = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  parsed = urllib.parse.urlparse(self.path)
+                  if parsed.path == "/shot":
+                      qs = urllib.parse.parse_qs(parsed.query)
+                      raw = (qs.get("name") or ["shot"])[0]
+                      safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64]
+                      out = os.path.join(evidence_dir, f"{safe}.png")
+                      proc = subprocess.run(["xcrun", "simctl", "io", sim_udid, "screenshot", out], capture_output=True)
+                      self.send_response(200 if proc.returncode == 0 else 500); self.end_headers()
+                      self.wfile.write(b"ok" if proc.returncode == 0 else proc.stderr)
+                      return
+                  super().do_GET()
+              def log_message(self, fmt, *args): pass
+          http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=root_dir)).serve_forever()
+          ' "$E2E_HTTP_PORT" "$GROUP_A_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'issue296\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'issue296\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          T0=$(date +%s); DRIVE_RC=0; set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=issue296 SIMCTL_CHILD_ECHO_E2E_SUITE=issue296 \
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 500 15 "ios_issue296_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_A_APP_PATH" --driver-exe "$GROUP_A_DRIVER_EXE" \
+              --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
+              --total-budget 480 --launch-timeout 90 --min-drive-budget 300 --drive-timeout 480 --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" 2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                case "$line" in
+                  *"[IOS-E2E-296-STAGE] body-start"*)
+                    if [ ! -s "$REC_PID_FILE" ]; then
+                      ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
+                    fi
+                    ;;
+                esac
+              done
+          DRIVE_RC=${PIPESTATUS[0]}; set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then exit "$DRIVE_RC"; fi
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite issue296 --out-dir "$OUT_DIR" --evidence-dir "$EVIDENCE_DIR" \
+            --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+      - name: 'Run Release Group A.3: Subtitle layout E2E'
+        timeout-minutes: 8
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_subtitle.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"; REC_PID_FILE="$STATE_DIR/recorder.pid"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="success"; BOOT_OUTCOME="success"; DRIVE_OUTCOME="skipped"; VERIFY_OUTCOME="skipped"; DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite subtitle_layout --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" --ref "${GITHUB_REF_NAME:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "0" --bootstatus-sec "0" --drive-sec "$DRIVE_SEC" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ci_e2e_stage "flutter_drive_subtitle_layout"
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'subtitle_layout\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'subtitle_layout\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          T0=$(date +%s); DRIVE_RC=0; set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=subtitle_layout SIMCTL_CHILD_ECHO_E2E_SUITE=subtitle_layout \
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 340 15 "ios_subtitle_layout_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_A_APP_PATH" --driver-exe "$GROUP_A_DRIVER_EXE" \
+              --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
+              --total-budget 325 --launch-timeout 90 --min-drive-budget 150 --drive-timeout 325 --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" 2>&1 | tee "$OUT_DIR/test.log" | python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" watch \
+                --meta-json "$OUT_DIR/sim_shots_ts.json" \
+                --start-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' start-recorder '$SIM_UDID' '$OUT_DIR/ios_layout_session.mp4' '$REC_PID_FILE' '$OUT_DIR/sim_rec.log' >/dev/null || true" \
+                --stop-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' stop-recorder '$REC_PID_FILE' 8 || true"
+          DRIVE_RC=${PIPESTATUS[0]}; set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
+          if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+            cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+          fi
+          if [ -s "$OUT_DIR/ios_layout_session.mp4" ] && [ -s "$OUT_DIR/sim_shots_ts.json" ]; then
+            EXTRACT_FFMPEG=$(command -v ffmpeg 2>/dev/null || "$HOME/.cache/echo-ffmpeg-venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' 2>/dev/null || true)
+            if [ -n "${EXTRACT_FFMPEG:-}" ] && [ -x "$EXTRACT_FFMPEG" ]; then
+              python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" extract \
+                --ffmpeg "$EXTRACT_FFMPEG" --video "$OUT_DIR/ios_layout_session.mp4" \
+                --meta-json "$OUT_DIR/sim_shots_ts.json" --out-dir "$OUT_DIR" || true
+            fi
+          fi
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then exit "$DRIVE_RC"; fi
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite subtitle_layout --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+      - name: Upload Release Group A E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-e2e-group-a-${{ github.run_id }}
+          path: |
+            dist/e2e/group1_smb_align/
+            dist/e2e/group1_issue296/
+            dist/e2e/group2_subtitle_layout/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios-e2e-group-b:
+    needs: [ios-sim-build]
+    runs-on: macos-15-intel
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore imageio-ffmpeg cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: Restore #131 32-min MKV fixture cache
+        id: restore_clip131_fixture
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+      - name: Resolve SHA & select iOS Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+      - name: Download shared Simulator bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios-sim-bundle-${{ github.run_id }}
+          path: dist/sim_bundle
+      - name: Verify & unpack shared Simulator bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p apps/echo_app/build
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" unpack-verify \
+            --bundle-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
+            --unpack-dir "$RUNNER_TEMP/echo_sim_unpacked" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "${GITHUB_RUN_ID}" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/playback_progress" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save" \
+            --github-env "$GITHUB_ENV" \
+            --env-prefix "GROUP_B_"
+      - name: Prepare Group B ffmpeg & MKV fixtures
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_group_b_fixtures"
+          mkdir -p "$FIX_DIR" "$HOME/.cache/echo-fixtures"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+            fi
+          fi
+          test -x "$FFMPEG"
+          "$FFMPEG" -y -v error -f lavfi -i "color=c=black:s=320x180:r=24:d=40" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
+            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 "$FIX_DIR/echo_ios_progress_40s.mkv"
+          CACHED_MKV="$HOME/.cache/echo-fixtures/echo_ios_131_32min.mkv"
+          if [ ! -s "$CACHED_MKV" ]; then
+            "$FFMPEG" -y -v error -f lavfi -i "color=c=black:s=160x90:r=1:d=20" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
+              -c:v mpeg4 -q:v 12 -c:a aac -b:a 32k -t 20 "$FIX_DIR/unit20.mkv"
+            "$FFMPEG" -y -v error -stream_loop 94 -i "$FIX_DIR/unit20.mkv" -c copy -t 1900 "$CACHED_MKV"
+            rm -f "$FIX_DIR/unit20.mkv"
+          fi
+          test -s "$CACHED_MKV"
+          ln -sf "$CACHED_MKV" "$FIX_DIR/active_test.mkv"
+          echo "GROUP_B_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "GROUP_B_FIXTURE_PREP_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Boot iOS Simulator ONCE & install Runner.app ONCE
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
+          mkdir -p "$OUT_DIR"
+          STATE_DIR="$RUNNER_TEMP/echo_group_b_boot_state"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "simctl_boot_group_b" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          ci_e2e_run_bounded 60 10 "simctl_boot_group_b" -- xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 420 10 "simctl_bootstatus_group_b" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          echo "GROUP_B_BOOT_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+          ci_e2e_stage "simctl_install_group_b" "udid=$SIM_UDID"
+          ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
+            xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
+      - name: 'Run Release Group B.1: Playback progress persistence E2E'
+        timeout-minutes: 8
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
+          TMP_WORK=$(mktemp -d /tmp/echo_playback.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="success"; BOOT_OUTCOME="success"; DRIVE_OUTCOME="skipped"; VERIFY_OUTCOME="skipped"; DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite playback_progress --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" --ref "${GITHUB_REF_NAME:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "${GROUP_B_BUILD_SEC:-}" --bootstatus-sec "${GROUP_B_BOOT_SEC:-}" \
+              --drive-sec "$DRIVE_SEC" --fixture-prep-sec "${GROUP_B_FIXTURE_PREP_SEC:-}" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ci_e2e_stage "http_fixture_server_playback"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_B_FIXTURE_DIR" >/dev/null
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'playback_progress\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'playback_progress\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          T0=$(date +%s); DRIVE_RC=0; set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=playback_progress SIMCTL_CHILD_ECHO_E2E_SUITE=playback_progress \
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 340 15 "ios_playback_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_B_APP_PATH" --driver-exe "$GROUP_B_DRIVER_EXE" \
+              --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
+              --total-budget 325 --launch-timeout 90 --min-drive-budget 150 --drive-timeout 325 --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" 2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}; set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then exit "$DRIVE_RC"; fi
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite playback_progress --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+      - name: 'Run Release Group B.2: #131 clip save E2E'
+        timeout-minutes: 8
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
+          TMP_WORK=$(mktemp -d /tmp/echo_clip_save.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="success"; BOOT_OUTCOME="success"; DRIVE_OUTCOME="skipped"; VERIFY_OUTCOME="skipped"; DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite clip_save --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" --ref "${GITHUB_REF_NAME:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "0" --bootstatus-sec "0" --drive-sec "$DRIVE_SEC" >/dev/null || true
+          }
+          trap cleanup EXIT
+          ci_e2e_stage "http_fixture_server_clip_save"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$E2E_HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_B_FIXTURE_DIR" >/dev/null
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
+          mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
+          printf 'clip_save\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'clip_save\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          T0=$(date +%s); DRIVE_RC=0; set +e
+          SIMCTL_CHILD_ECHO_CI_SUITE=clip_save SIMCTL_CHILD_ECHO_E2E_SUITE=clip_save \
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 340 15 "ios_clip_save_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_B_APP_PATH" --driver-exe "$GROUP_B_DRIVER_EXE" \
+              --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
+              --total-budget 325 --launch-timeout 90 --min-drive-budget 150 --drive-timeout 325 --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" 2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}; set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          SIM_AUDIO_ENV_BLOCKED="false"
+          if [ "$DRIVE_RC" != "0" ] && [ "$DRIVE_RC" != "255" ] \
+            && grep -q '\[E131\] Step 1:' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
+            && grep -q '\[E131\] Step 6:' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
+            && grep -q 'E131_E2E_EVIDENCE platform=ios' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null \
+            && grep -q '\[E131_REAL_AUDIO_GATE\] status=ENV_BLOCKED' "$OUT_DIR/test.log" "$OUT_DIR/device.log" 2>/dev/null; then
+            SIM_AUDIO_ENV_BLOCKED="true"
+          elif [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite clip_save --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          if [ "$SIM_AUDIO_ENV_BLOCKED" = "true" ] && [ "$VERIFY_RC" != "0" ]; then
+            python3 - "$OUT_DIR/evidence_verify.json" <<'PY'
+          import json, sys
+          rep = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert rep.get("status") == "ENV_BLOCKED", f"expected ENV_BLOCKED, got {rep}"
+          PY
+            exit 0
+          fi
+          exit "$VERIFY_RC"
+      - name: Upload Release Group B E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-e2e-group-b-${{ github.run_id }}
+          path: |
+            dist/e2e/playback_progress/
+            dist/e2e/group3_clip_save/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  verify-ios-e2e:
+    # Fail-closed release gate: requires package-ios + ios-sim-build + all 5 E2E suites
+    # on identical sha / tree_sha / run_id before publish-release may run.
+    needs: [package-ios, ios-sim-build, ios-e2e-group-a, ios-e2e-group-b]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+      - name: Download package-ios gate evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios-gate-build-${{ github.run_id }}
+          path: dist/e2e/build_release
+      - name: Download Release Group A E2E evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios-e2e-group-a-${{ github.run_id }}
+          path: dist/e2e
+          merge-multiple: true
+      - name: Download Release Group B E2E evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios-e2e-group-b-${{ github.run_id }}
+          path: dist/e2e
+          merge-multiple: true
+      - name: Aggregate all 6 release iOS gates (fail-closed)
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 tool/ci/e2e_evidence.py aggregate-ios \
+            --needs-json "$NEEDS_JSON" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --expected-run-id "$EVIDENCE_RUN_ID" \
+            --run-url "$EVIDENCE_RUN_URL" \
+            --base-dir dist/e2e \
+            --group2-file "apps/echo_app/${GROUP2_SUBTITLE_LAYOUT_TEST}" \
+            --release-job-name package-ios \
+            --required-ios-release true \
+            --require-sim-build-job \
+            --allow-clip-save-sim-audio-env-blocked \
+            --summary-out dist/e2e/ios_gate_summary.json
+      - name: Upload Release iOS E2E summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios-e2e-summary-${{ github.run_id }}
+          path: dist/e2e/ios_gate_summary.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   publish-release:
-    needs: [verify, verify-backend, package-windows, package-ios]
-    # Download artifacts + sha256sum + gh release create on ubuntu-latest is
-    # network-bound and normally completes in under 3 min; 15 min tolerates
-    # slow asset uploads of ~100MB-class artifacts.
+    needs: [verify, verify-backend, package-windows, package-ios, verify-ios-e2e]
+    if: ${{ github.event_name == 'push' || inputs.publish != 'false' }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download release artifacts
+      - name: Download verified release artifacts & E2E summary
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Compute checksums and publish GitHub Release
+      - name: Compute checksums, write verification manifest, and publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           tag="${{ github.event.inputs.tag_name }}"
           if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
           win_zip="dist/EchoSpeak-${tag}-windows-x64.zip"
           ios_ipa="dist/EchoSpeak-${tag}-ios-unsigned.ipa"
           test -s "$win_zip" || { echo "::error::Missing required Windows release asset: $win_zip"; exit 1; }
           test -s "$ios_ipa" || { echo "::error::Missing required iOS release asset: $ios_ipa"; exit 1; }
-          (cd dist && sha256sum EchoSpeak-* > SHA256SUMS.txt)
+          test -s "dist/ios_gate_summary.json" || { echo "::error::Missing verified iOS E2E gate summary"; exit 1; }
+          (cd dist && sha256sum "EchoSpeak-${tag}-windows-x64.zip" "EchoSpeak-${tag}-ios-unsigned.ipa" > SHA256SUMS.txt)
+          python3 - "$tag" "$CHECKOUT_SHA" "$TREE_SHA" "$EVIDENCE_RUN_ID" "$EVIDENCE_RUN_URL" <<'PY'
+          import datetime, hashlib, json, sys
+          tag, sha, tree, run_id, run_url = sys.argv[1:6]
+          def s256(p):
+              h = hashlib.sha256()
+              with open(p, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1048576), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+          ios_summary = json.load(open("dist/ios_gate_summary.json", encoding="utf-8"))
+          assert ios_summary.get("status") == "PASS", f"iOS E2E summary not PASS: {ios_summary}"
+          assert ios_summary.get("sha") == sha and ios_summary.get("tree_sha") == tree
+          manifest = {
+              "schema_version": 1,
+              "tag": tag,
+              "sha": sha,
+              "tree_sha": tree,
+              "run_id": run_id,
+              "run_url": run_url,
+              "verified_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": {
+                  f"EchoSpeak-{tag}-windows-x64.zip": s256(f"dist/EchoSpeak-{tag}-windows-x64.zip"),
+                  f"EchoSpeak-{tag}-ios-unsigned.ipa": s256(f"dist/EchoSpeak-{tag}-ios-unsigned.ipa"),
+              },
+              "ios_e2e_status": ios_summary["status"],
+              "ios_required_gates": ios_summary.get("required_gates", []),
+          }
+          with open("dist/RELEASE_VERIFICATION_MANIFEST.json", "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2)
+          PY
 
           printf '%s\n' \
             "## 安装说明" \
@@ -220,6 +1158,10 @@ jobs:
             "1. 下载 \`EchoSpeak-${tag}-ios-unsigned.ipa\`。" \
             "2. 在电脑通过 **Sideloadly** 或 **AltStore / SideStore**（免费 Apple ID 即可，7 天续签）安装到真机即可体验。" \
             "" \
+            "### 全量发布验证追溯" \
+            "- 基线 SHA: \`${CHECKOUT_SHA}\` | Tree: \`${TREE_SHA}\` | Run: ${EVIDENCE_RUN_URL}" \
+            "- 附 \`SHA256SUMS.txt\` 与 \`RELEASE_VERIFICATION_MANIFEST.json\`（全量单测 + 后端 + Windows 原生 libmpv/SMB/SFX + iOS 5 套件 E2E 同 SHA 校验通过）。" \
+            "" \
             "---" > release_notes.md
 
           prerelease_flag=""
@@ -227,13 +1169,61 @@ jobs:
             prerelease_flag="--prerelease"
           fi
 
+          UPLOAD_ASSETS=(
+            "$win_zip"
+            "$ios_ipa"
+            "dist/SHA256SUMS.txt"
+            "dist/RELEASE_VERIFICATION_MANIFEST.json"
+          )
           if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/* --clobber --repo "${{ github.repository }}"
+            gh release upload "$tag" "${UPLOAD_ASSETS[@]}" --clobber --repo "${{ github.repository }}"
           else
-            gh release create "$tag" dist/* \
+            gh release create "$tag" "${UPLOAD_ASSETS[@]}" \
               --repo "${{ github.repository }}" \
               --title "Echo Speak $tag" \
               --notes-file release_notes.md \
               --generate-notes \
               $prerelease_flag
           fi
+
+  release-failure-triage:
+    # Emits module-attributed failure summary whenever any release gate fails,
+    # guiding targeted module issue creation -> fix PR -> targeted re-verify -> re-release.
+    needs: [verify, verify-backend, package-windows, package-ios, ios-sim-build, ios-e2e-group-a, ios-e2e-group-b, verify-ios-e2e]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download available verification reports
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/triage_in
+          merge-multiple: true
+      - name: Emit module-attributed release failure triage
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+          RELEASE_TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          python3 tool/ci/run_scoped_tests.py triage \
+            --tag "${RELEASE_TAG}" \
+            --sha "$CHECKOUT_SHA" \
+            --run-id "$EVIDENCE_RUN_ID" \
+            --run-url "$EVIDENCE_RUN_URL" \
+            --needs-json "$NEEDS_JSON" \
+            --ios-summary dist/triage_in/ios_gate_summary.json \
+            --unit-report dist/triage_in/scoped_test_report.json \
+            --out-json dist/triage_out/release_failure_triage.json
+      - name: Upload release failure triage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-failure-triage-${{ github.run_id }}
+          path: dist/triage_out/
+          if-no-files-found: ignore
+          retention-days: 14
