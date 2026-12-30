@@ -100,9 +100,7 @@ jobs:
           $buildName = ($tag -replace '^v', '') -replace '-.*$', ''
           if ($buildName -notmatch '^\d+\.\d+\.\d+$') { $buildName = '0.1.0' }
           Add-Content -Path $env:GITHUB_ENV -Value "RELEASE_TAG=$tag"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_ENV -Value "BUILD_NAME=$buildName"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Bootstrap workspace
         shell: bash
         run: |
@@ -117,15 +115,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath "dist/EchoSpeak-${{ env.RELEASE_TAG }}-windows-x64.zip" -Force
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $zipPath = "dist/EchoSpeak-${{ env.RELEASE_TAG }}-windows-x64.zip"
+          Compress-Archive -Path "apps/echo_app/build/windows/x64/runner/Release/*" -DestinationPath $zipPath -Force
+          if (-not (Test-Path $zipPath) -or ((Get-Item $zipPath).Length -lt 1048576)) {
+            throw "Windows release zip missing or unexpectedly small: $zipPath"
+          }
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
           path: dist/*.zip
           retention-days: 7
+          if-no-files-found: error
 
   package-ios:
     # Runs in parallel with verify/verify-backend; publish-release gates on all four.
@@ -179,6 +180,7 @@ jobs:
           name: release-ios
           path: dist/*.ipa
           retention-days: 7
+          if-no-files-found: error
 
   publish-release:
     needs: [verify, verify-backend, package-windows, package-ios]
@@ -201,6 +203,10 @@ jobs:
           set -euo pipefail
           tag="${{ github.event.inputs.tag_name }}"
           if [ -z "$tag" ]; then tag="${{ github.ref_name }}"; fi
+          win_zip="dist/EchoSpeak-${tag}-windows-x64.zip"
+          ios_ipa="dist/EchoSpeak-${tag}-ios-unsigned.ipa"
+          test -s "$win_zip" || { echo "::error::Missing required Windows release asset: $win_zip"; exit 1; }
+          test -s "$ios_ipa" || { echo "::error::Missing required iOS release asset: $ios_ipa"; exit 1; }
           (cd dist && sha256sum EchoSpeak-* > SHA256SUMS.txt)
 
           printf '%s\n' \
