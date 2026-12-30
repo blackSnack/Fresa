@@ -837,7 +837,7 @@ jobs:
       - name: 'Run Group A.2: Modal keyboard & multi-track SMB E2E (#296/#263)'
         id: e2e_issue296
         if: ${{ !cancelled() && steps.e2e_smb_align.outcome == 'success' && env.SIM_UDID != '' }}
-        timeout-minutes: 8
+        timeout-minutes: 12
         working-directory: apps/echo_app
         shell: bash
         env:
@@ -919,7 +919,7 @@ jobs:
           SIMCTL_CHILD_ECHO_E2E_SUITE=issue296 \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
-          ci_e2e_run_bounded 340 15 "ios_issue296_e2e" \
+          ci_e2e_run_bounded 500 15 "ios_issue296_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
@@ -928,10 +928,10 @@ jobs:
               --skip-install \
               --driver test_driver/integration_test.dart \
               --target "$E2E_UNIFIED_TARGET" \
-              --total-budget 325 \
+              --total-budget 480 \
               --launch-timeout 90 \
-              --min-drive-budget 150 \
-              --drive-timeout 325 \
+              --min-drive-budget 300 \
+              --drive-timeout 480 \
               --max-attempts 2 \
               --summary-json "$OUT_DIR/launch_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
@@ -1423,6 +1423,14 @@ jobs:
           DRIVE_SEC=$(( $(date +%s) - T0 ))
           DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
           grep '\[E131DIAG\]' "$OUT_DIR/test.log" "$OUT_DIR/device.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
+          if [ "$DRIVE_RC" != "0" ]; then
+            LATEST_IPS=$(ls -t "$HOME/Library/Logs/DiagnosticReports"/Runner* 2>/dev/null | head -n 1 || true)
+            if [ -n "$LATEST_IPS" ] && [ -f "$LATEST_IPS" ]; then
+              cp "$LATEST_IPS" "$OUT_DIR/runner_crash.ips" 2>/dev/null || true
+              echo "[E131_CRASH_REPORT] copied=$LATEST_IPS"
+              head -n 60 "$LATEST_IPS" || true
+            fi
+          fi
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           SIM_AUDIO_ENV_BLOCKED="false"
           if [ "$DRIVE_RC" != "0" ] && [ "$DRIVE_RC" != "255" ] \

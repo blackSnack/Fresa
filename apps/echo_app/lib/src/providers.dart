@@ -1172,7 +1172,14 @@ List<Override> buildRootProviderOverrides({
     ),
     frameThumbnailPortProvider.overrideWith((ref) {
       if (frameThumbnailPort != null) return frameThumbnailPort;
-      final adapter = MediaKitFrameThumbnailAdapter();
+      // Keep iOS bounded to 1 pooled headless thumbnail worker (main player +
+      // 1 worker instead of 4 concurrent libmpv/TextureSW instances), preventing
+      // native memory/teardown contention during rapid source switches (#131).
+      final isIos = (hostOs ?? ref.watch(hostOperatingSystemProvider)) ==
+          HostOperatingSystem.ios;
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: isIos ? 1 : 3,
+      );
       onOwnedFrameThumbnailPortCreated?.call(adapter);
       ref.onDispose(() {
         unawaited(adapter.dispose());
