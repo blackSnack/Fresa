@@ -89,6 +89,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SIM_UDID=\$(python3 tool/ci/select_ios_sim.py)
           ci_e2e_init "\$STATE" "\$OUT" "\$SIM_UDID"
           ci_e2e_stage "flutter_build_smb"
           ci_e2e_run_bounded 900 15 "ios_smb_build" -- flutter build ios --simulator --debug --no-pub --target=integration_test/foo.dart
@@ -643,6 +644,32 @@ concurrency:
       expect(
         v.join('\n'),
         contains('without "e2e_evidence.py verify-suite"'),
+      );
+    });
+
+    test('blind descending simulator selector is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          SIM_UDID=\$(python3 tool/ci/select_ios_sim.py)\n',
+          '          cands.sort(reverse=True)\n',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('blind descending simulator selector'),
+      );
+    });
+
+    test('bootstatus without select_ios_sim.py is rejected', () {
+      final v = ciViolations(
+        mutate(
+          '          SIM_UDID=\$(python3 tool/ci/select_ios_sim.py)\n',
+          '',
+        ),
+      );
+      expect(
+        v.join('\n'),
+        contains('boots a simulator without "tool/ci/select_ios_sim.py"'),
       );
     });
 

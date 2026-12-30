@@ -28,6 +28,12 @@ EP_DURATION_SEC="40"
 
 mkdir -p "$OUT_DIR"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/echo_rehearsal.XXXXXX")"
+# Reuse bounded process-group runner / reaping from #313 harness (keep rehearsal's own EXIT trap).
+# shellcheck source=../ci/ios_e2e_harness.sh
+source "$REPO_ROOT/tool/ci/ios_e2e_harness.sh"
+CI_E2E_STATE_DIR="$WORK_DIR/ci_state"
+CI_E2E_OUT_DIR="$OUT_DIR"
+mkdir -p "$CI_E2E_STATE_DIR"
 SMB_PID=""
 SMBD_PID=""
 VIDEO_PID=""
@@ -60,20 +66,8 @@ echo "commit_sha=$COMMIT_SHA tree_sha=$TREE_SHA base_sha=$BASE_SHA enforce=$ENFO
 if [ -n "${REHEARSAL_SIM_UDID:-}" ]; then
   SIM_UDID="$REHEARSAL_SIM_UDID"
 else
-  SIM_UDID="$(xcrun simctl list devices available -j | python3 -c '
-import json, re, sys
-d = json.load(sys.stdin)["devices"]
-cands = []
-for rt, xs in d.items():
-    if "iOS" not in rt:
-        continue
-    nums = tuple(int(n) for n in re.findall(r"\d+", rt))
-    for x in xs:
-        if x.get("isAvailable") and "iPhone" in x.get("name", ""):
-            cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
-cands.sort(reverse=True)
-print(cands[0][2] if cands else "")
-')"
+  xcrun simctl list runtimes || true
+  SIM_UDID="$(python3 "$REPO_ROOT/tool/ci/select_ios_sim.py")"
 fi
 if [ -z "$SIM_UDID" ]; then
   echo "ERROR: No available iPhone Simulator found"
@@ -102,9 +96,16 @@ PY
 HW_KB_SETTING="$(defaults read com.apple.iphonesimulator ConnectHardwareKeyboard 2>/dev/null || echo unknown)"
 echo "ConnectHardwareKeyboard=$HW_KB_SETTING"
 
-xcrun simctl boot "$SIM_UDID" || true
+ci_e2e_run_bounded 60 10 "rehearsal_simctl_boot" -- \
+  xcrun simctl boot "$SIM_UDID" || true
 open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
-xcrun simctl bootstatus "$SIM_UDID" -b
+if ! ci_e2e_run_bounded 240 10 "rehearsal_simctl_bootstatus" -- \
+  xcrun simctl bootstatus "$SIM_UDID" -b; then
+  ci_e2e_run_bounded 20 5 "rehearsal_simctl_shutdown" -- \
+    xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+  echo "ERROR: Simulator $SIM_UDID failed bounded bootstatus"
+  exit 2
+fi
 
 # Capture simulator metadata.
 SIM_META="$(xcrun simctl list devices available -j | python3 -c '
@@ -486,7 +487,8 @@ run_positive_control_with_retry() {
   local ax_timeout_seen=0
   local json_written=0
   while [ "$attempt" -le "$max_attempts" ]; do
-    xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
+    ci_e2e_run_bounded 60 10 "rehearsal_pctl_bootstatus" -- \
+      xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
     local attempt_log="uitest_01_positive_control_attempt${attempt}.log"
     run_uitest_method "test01PositiveControlKeyboard" "$attempt_log"
     if [ -f "$OUT_DIR/$attempt_log" ]; then
@@ -595,11 +597,15 @@ if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SH
   GROUP2_STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state","NOT_RUN"))' "$OUT_DIR/group2_guard.json")"
   if [ "$GROUP2_STATE" = "EXECUTE_REQUIRED" ]; then
     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
-    xcrun simctl bootstatus "$SIM_UDID" -b || true
+    ci_e2e_run_bounded 60 10 "rehearsal_group2_bootstatus" -- \
+      xcrun simctl bootstatus "$SIM_UDID" -b || true
     set +e
     (
       cd "$REPO_ROOT/apps/echo_app" && \
-      flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart -d "$SIM_UDID"
+      ci_e2e_run_bounded 720 15 "rehearsal_group2_subtitle_layout" \
+        --pid-file "$WORK_DIR/group2.pid" \
+        --summary-json "$OUT_DIR/group2_timeout_summary.json" \
+        -- flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart -d "$SIM_UDID"
     ) >"$GROUP2_LOG" 2>&1
     GROUP2_RC=$?
     set -e

@@ -665,20 +665,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          d = json.load(sys.stdin)["devices"]
-          cands = []
-          for rt, xs in d.items():
-              if "iOS" not in rt:
-                  continue
-              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
-              for x in xs:
-                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
-                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
-          cands.sort(reverse=True)
-          print(cands[0][2] if cands else "")
-          ')
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
@@ -857,18 +845,21 @@ jobs:
           fi
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
           BUILD_OUTCOME="success"
-          # Phase 2: Boot and wait for Simulator readiness strictly AFTER cold compile.
+          # Phase 2: Boot (bounded) and wait for Simulator readiness strictly AFTER cold compile.
           ci_e2e_stage "simctl_bootstatus_smb_align" "udid=$SIM_UDID"
           T0=$(date +%s)
           BOOT_RC=0
           set +e
-          xcrun simctl boot "$SIM_UDID" || true
+          ci_e2e_run_bounded 60 10 "simctl_boot_smb_align" -- \
+            xcrun simctl boot "$SIM_UDID" || true
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_smb_align" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?
           set -e
           BOOT_SEC=$(( $(date +%s) - T0 ))
           if [ "$BOOT_RC" != "0" ]; then
+            ci_e2e_run_bounded 20 5 "simctl_shutdown_smb_align" -- \
+              xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
             BOOT_OUTCOME="failure"
             exit "$BOOT_RC"
           fi
@@ -1333,20 +1324,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
-          d = json.load(sys.stdin)["devices"]
-          cands = []
-          for rt, xs in d.items():
-              if "iOS" not in rt:
-                  continue
-              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
-              for x in xs:
-                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
-                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
-          cands.sort(reverse=True)
-          print(cands[0][2] if cands else "")
-          ')
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
@@ -1505,18 +1484,21 @@ jobs:
           fi
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
           BUILD_OUTCOME="success"
-          # Phase 2: Boot and wait for Simulator readiness strictly AFTER cold compile.
+          # Phase 2: Boot (bounded) and wait for Simulator readiness strictly AFTER cold compile.
           ci_e2e_stage "simctl_bootstatus_playback" "udid=$SIM_UDID"
           T0=$(date +%s)
           BOOT_RC=0
           set +e
-          xcrun simctl boot "$SIM_UDID" || true
+          ci_e2e_run_bounded 60 10 "simctl_boot_playback" -- \
+            xcrun simctl boot "$SIM_UDID" || true
           ci_e2e_run_bounded 240 10 "simctl_bootstatus_playback" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?
           set -e
           BOOT_SEC=$(( $(date +%s) - T0 ))
           if [ "$BOOT_RC" != "0" ]; then
+            ci_e2e_run_bounded 20 5 "simctl_shutdown_playback" -- \
+              xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
             BOOT_OUTCOME="failure"
             exit "$BOOT_RC"
           fi

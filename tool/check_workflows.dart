@@ -439,6 +439,20 @@ void _checkIosE2eNoDuplicateSimBuildAndBounded(
         '"removed_no_duplicate_build" (must record real phase outcomes)',
       );
     }
+    if (combined.contains('cands.sort(reverse=True)')) {
+      violations.add(
+        '$wfName: job "$jobName" uses blind descending simulator selector '
+        '"cands.sort(reverse=True)" (must use tool/ci/select_ios_sim.py '
+        'matching the active Xcode SDK runtime)',
+      );
+    }
+    if (combined.contains('simctl bootstatus') &&
+        !combined.contains('select_ios_sim.py')) {
+      violations.add(
+        '$wfName: job "$jobName" boots a simulator without '
+        '"tool/ci/select_ios_sim.py" (must select SDK-matched runtime)',
+      );
+    }
     final firstBuildStepIdx = stepMaps.indexWhere((s) =>
         RegExp(r'flutter\s+build\s+ios\s+--simulator\b')
             .hasMatch(s['run']?.toString() ?? ''));
