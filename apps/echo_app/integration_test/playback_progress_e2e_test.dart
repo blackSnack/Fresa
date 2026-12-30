@@ -9,6 +9,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/platform_video_capabilities.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_vfs/engine_vfs.dart';
@@ -444,7 +445,10 @@ void main() {
           await resolveHostDeviceFormFactor(osOverride: hostOs1);
       final vfs1 = _BytesSmbVfsAdapter(videoBytes);
       final smbTransport1 = _LoopbackOnlySmbTransport(videoBytes);
-      final transport1 = MediaKitEngineAdapter();
+      final enableHw1 = await resolveVideoHardwareAcceleration();
+      final transport1 = MediaKitEngineAdapter(
+        enableHardwareAcceleration: enableHw1,
+      );
       activeTransport = transport1;
       final root1 = await bootstrapEchoCompositionRoot(
         dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
@@ -710,7 +714,10 @@ void main() {
           await resolveHostDeviceFormFactor(osOverride: hostOs2);
       final vfs2 = _BytesSmbVfsAdapter(videoBytes);
       final smbTransport2 = _LoopbackOnlySmbTransport(videoBytes);
-      final transport2 = MediaKitEngineAdapter();
+      final enableHw2 = await resolveVideoHardwareAcceleration();
+      final transport2 = MediaKitEngineAdapter(
+        enableHardwareAcceleration: enableHw2,
+      );
       activeTransport = transport2;
       final root2 = await bootstrapEchoCompositionRoot(
         dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{

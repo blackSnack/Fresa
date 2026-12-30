@@ -1,0 +1,212 @@
+name: Diagnostic-Only macOS Business E2E (Phase 1, 7ea705a)
+
+# ISOLATED PHASE-1 BUSINESS VERIFICATION ON macOS CI (Ref #313):
+# - Triggers ONLY on push to `diag/macos-e2e-7ea705a` (zero impact on master,
+#   ci.yml, ci-integration-rehearsal.yml, release.yml, or build-macos-desktop.yml).
+# - Runs existing real-runtime integration tests under Debug/JIT
+#   `flutter test -d macos` — explicitly labeled DISTINCT from the Release
+#   `.app` ZIP (EchoSpeak-diag-macos-x64-7ea705a.zip).
+# - Uses real synthetic ffmpeg 40s MKV and bundled demo MP4/SRT/SQLite/Octanove.
+# - Blocked/unimplemented macOS native features stay explicitly NOT_RUN/BLOCKED.
+on:
+  push:
+    branches:
+      - 'diag/macos-e2e-7ea705a'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-macos-e2e-${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  macos-business-e2e:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify exact checkout SHA and scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          SHORT_SHA="${CHECKOUT_SHA:0:7}"
+          test "$CHECKOUT_SHA" = "$GITHUB_SHA"
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          mkdir -p dist/macos-e2e-evidence/shots_playback dist/macos-e2e-evidence/shots_demo
+          {
+            echo "sha=$CHECKOUT_SHA"
+            echo "tree_sha=$TREE_SHA"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "sw_vers=$(sw_vers | tr '\n' ' ')"
+            echo "xcode=$(xcodebuild -version | tr '\n' ' ')"
+            echo "uname_m=$(uname -m)"
+            echo "build_mode=debug_jit_flutter_test_NOT_release_zip"
+          } | tee dist/macos-e2e-evidence/env.txt
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Generate l10n
+        working-directory: apps/echo_app
+        run: flutter gen-l10n
+
+      - name: Prepare real 40s synthetic MKV fixture via ffmpeg
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLAY_DIR="$RUNNER_TEMP/echo_macos_playback_fixtures"
+          mkdir -p "$PLAY_DIR"
+          resolve_ffmpeg() {
+            if command -v ffmpeg >/dev/null 2>&1; then
+              command -v ffmpeg
+              return 0
+            fi
+            local venv_dir="$HOME/.cache/echo-ffmpeg-venv"
+            local ff=""
+            if ! ff=$("$venv_dir/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$venv_dir"
+              python3 -m venv "$venv_dir"
+              "$venv_dir/bin/pip" install --quiet imageio-ffmpeg
+              ff=$("$venv_dir/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+            fi
+            printf '%s\n' "$ff"
+          }
+          FFMPEG=$(resolve_ffmpeg)
+          test -x "$FFMPEG"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
+            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
+            "$PLAY_DIR/echo_macos_progress_40s.mkv"
+          test -s "$PLAY_DIR/echo_macos_progress_40s.mkv"
+          echo "PLAY_DIR=$PLAY_DIR" >> "$GITHUB_ENV"
+          ls -lh "$PLAY_DIR/echo_macos_progress_40s.mkv"
+
+      - name: Run playback_progress_e2e_test.dart (SMB loopback proxy + libmpv + SQLite restart)
+        shell: bash
+        run: |
+          set -euo pipefail
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAY_DIR" >dist/macos-e2e-evidence/http_server.log 2>&1 &
+          HTTP_PID=$!
+          trap 'kill "$HTTP_PID" 2>/dev/null || true; wait "$HTTP_PID" 2>/dev/null || true' EXIT
+          sleep 1
+          set +e
+          (
+            cd apps/echo_app && \
+            python3 "$GITHUB_WORKSPACE/tool/ci/run_with_timeout.py" \
+              --timeout 600 --grace 15 --label macos_playback_progress_e2e \
+              --summary-json "$GITHUB_WORKSPACE/dist/macos-e2e-evidence/playback_timeout_summary.json" \
+              -- flutter test -r expanded -d macos \
+                integration_test/playback_progress_e2e_test.dart \
+                --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_macos_progress_40s.mkv" \
+                --dart-define=ECHO_SCREENSHOT_DIR="$GITHUB_WORKSPACE/dist/macos-e2e-evidence/shots_playback"
+          ) >dist/macos-e2e-evidence/playback_progress.log 2>&1
+          PB_RC=$?
+          set -e
+          echo "PB_RC=$PB_RC" >> "$GITHUB_ENV"
+          echo "playback_progress_e2e_test rc=$PB_RC"
+          tail -n 30 dist/macos-e2e-evidence/playback_progress.log || true
+
+      - name: Run macos_demo_subtitle_cefr_e2e_test.dart (demo MP4 + 3-state subtitle + CEFR + word popover)
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          (
+            cd apps/echo_app && \
+            python3 "$GITHUB_WORKSPACE/tool/ci/run_with_timeout.py" \
+              --timeout 480 --grace 15 --label macos_demo_subtitle_cefr_e2e \
+              --summary-json "$GITHUB_WORKSPACE/dist/macos-e2e-evidence/demo_timeout_summary.json" \
+              -- flutter test -r expanded -d macos \
+                integration_test/macos_demo_subtitle_cefr_e2e_test.dart \
+                --dart-define=ECHO_SCREENSHOT_DIR="$GITHUB_WORKSPACE/dist/macos-e2e-evidence/shots_demo"
+          ) >dist/macos-e2e-evidence/demo_subtitle_cefr.log 2>&1
+          DEMO_RC=$?
+          set -e
+          echo "DEMO_RC=$DEMO_RC" >> "$GITHUB_ENV"
+          echo "macos_demo_subtitle_cefr_e2e_test rc=$DEMO_RC"
+          tail -n 30 dist/macos-e2e-evidence/demo_subtitle_cefr.log || true
+
+      - name: Summarize Phase 1 macOS business E2E (fail-closed)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "${PB_RC:-1}" "${DEMO_RC:-1}" <<'PY'
+          import json, os, sys
+          pb_rc = int(sys.argv[1])
+          demo_rc = int(sys.argv[2])
+          def _read(p):
+              return open(p, encoding="utf-8", errors="replace").read() if os.path.isfile(p) else ""
+          pb_log = _read("dist/macos-e2e-evidence/playback_progress.log")
+          demo_log = _read("dist/macos-e2e-evidence/demo_subtitle_cefr.log")
+          pb_pass = (pb_rc == 0) and ("All tests passed!" in pb_log) and ("POST_RESTART_SMB_RESUME" in pb_log)
+          demo_pass = (demo_rc == 0) and ("All tests passed!" in demo_log) and ("ECHO_MAC_DEMO_E2E_COMPLETE" in demo_log)
+          pb_shots = sorted(os.listdir("dist/macos-e2e-evidence/shots_playback")) if os.path.isdir("dist/macos-e2e-evidence/shots_playback") else []
+          demo_shots = sorted(os.listdir("dist/macos-e2e-evidence/shots_demo")) if os.path.isdir("dist/macos-e2e-evidence/shots_demo") else []
+          summary = {
+              "build_mode": "debug_jit_flutter_test_NOT_release_zip",
+              "release_artifact_ref": "EchoSpeak-diag-macos-x64-7ea705a.zip (sha256:363385d258d920881f3d469de5a742d794e4fe32967f4c6b35cfeea1ace065f4)",
+              "playback_progress_smb_proxy_sqlite_restart": "PASS" if pb_pass else "FAIL",
+              "playback_progress_rc": pb_rc,
+              "playback_shots": pb_shots,
+              "demo_import_playback_3state_cefr_lookup": "PASS" if demo_pass else "FAIL",
+              "demo_rc": demo_rc,
+              "demo_shots": demo_shots,
+              "auto_align_media_extractor": "BLOCKED",
+              "clip_save_m4a_media_extractor": "BLOCKED",
+              "bookmark_cold_restart_external_file": "BLOCKED",
+              "shadow_recorder_mic": "NOT_RUN",
+              "audio_session_native": "NOT_RUN",
+              "tts_native": "BLOCKED",
+              "physical_mac_hw_path": "NOT_RUN",
+              "release_zip_gui_interactive": "NOT_RUN",
+              "note": "playback_progress_e2e_test exercises real LocalVfsStreamProxy HTTP Range + libmpv + SQLite restart (in-process SMB transport seam, not external impacket SMB2 wire server)."
+          }
+          with open("dist/macos-e2e-evidence/macos_e2e_summary.json", "w", encoding="utf-8") as fh:
+              json.dump(summary, fh, ensure_ascii=False, indent=2)
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          md = os.environ.get("GITHUB_STEP_SUMMARY")
+          if md:
+              with open(md, "a", encoding="utf-8") as mf:
+                  mf.write(
+                      "### macOS Phase 1 Business E2E (Debug/JIT, NOT Release ZIP)\n"
+                      f"- `playback_progress_smb_proxy_sqlite_restart`: `{summary['playback_progress_smb_proxy_sqlite_restart']}` (rc={pb_rc}, shots={len(pb_shots)})\n"
+                      f"- `demo_import_playback_3state_cefr_lookup`: `{summary['demo_import_playback_3state_cefr_lookup']}` (rc={demo_rc}, shots={len(demo_shots)})\n"
+                      "- `auto_align` / `clip_save` / `bookmark_cold_restart` / `tts`: `BLOCKED`\n"
+                      "- `shadow_recorder` / `audio_session` / `physical_mac_hw_path` / `release_zip_gui`: `NOT_RUN`\n"
+                  )
+          if not (pb_pass and demo_pass):
+              sys.exit(1)
+          PY
+
+      - name: Upload macOS Phase 1 business E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-macos-phase1-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/macos-e2e-evidence/
+          if-no-files-found: warn
+          retention-days: 14
