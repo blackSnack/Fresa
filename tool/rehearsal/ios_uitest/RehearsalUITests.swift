@@ -142,9 +142,25 @@ final class RehearsalUITests: XCTestCase {
     }
 
     private func saveScreenshot(_ name: String) {
-        let data = XCUIScreen.main.screenshot().pngRepresentation
         let file = outDir.appendingPathComponent(name)
-        try? data.write(to: file)
+        for attempt in 1...2 {
+            let data = XCUIScreen.main.screenshot().pngRepresentation
+            if !data.isEmpty {
+                do {
+                    try data.write(to: file)
+                    NSLog("[REHEARSAL_SHOT] name=%@ ok=true attempt=%d bytes=%d", name, attempt, data.count)
+                    return
+                } catch {
+                    NSLog("[REHEARSAL_SHOT] name=%@ ok=false attempt=%d write_error=%@", name, attempt, error.localizedDescription)
+                }
+            } else {
+                NSLog("[REHEARSAL_SHOT] name=%@ ok=false attempt=%d bytes=0", name, attempt)
+            }
+            if attempt < 2 {
+                usleep(300_000)
+            }
+        }
+        NSLog("[REHEARSAL_SHOT] name=%@ ok=false exhausted=true", name)
     }
 
     // MARK: - Element helpers

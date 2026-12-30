@@ -447,10 +447,18 @@ run_uitest_method() {
   local method="$1"
   local log_name="$2"
   local exp_pos_ms="${3:-0}"
+  local timeout_sec="${4:-300}"
+  local stem="${log_name%.log}"
+  local summary_path="$OUT_DIR/${stem}_timeout_summary.json"
+  local rc_path="$OUT_DIR/${stem}_rc.txt"
+  local fallback_shot="$OUT_DIR/${stem}_final_host.png"
   if [ "${UITEST_BUILD_FAILED:-0}" = "1" ]; then
     echo "Skipping $method because XCUITest build failed"
+    printf 'skipped\n' >"$rc_path"
     return 1
   fi
+  local rc=0
+  set +e
   TEST_RUNNER_REHEARSAL_OUT_DIR="$OUT_DIR" \
   TEST_RUNNER_REHEARSAL_CONN_NAME="RehearsalSMB" \
   TEST_RUNNER_REHEARSAL_SMB_URL="smb://${SMB_HOST}/${SMB_SHARE}" \
@@ -461,13 +469,28 @@ run_uitest_method() {
   TEST_RUNNER_REHEARSAL_EP_DURATION_SEC="$EP_DURATION_SEC" \
   TEST_RUNNER_REHEARSAL_EXPECTED_POS_MS="$exp_pos_ms" \
   TEST_RUNNER_REHEARSAL_ENFORCE="$ENFORCE" \
-  xcodebuild test-without-building \
-    -project "$UITEST_DIR/RehearsalUITests.xcodeproj" \
-    -scheme RehearsalUITests \
-    -destination "id=$SIM_UDID" \
-    -derivedDataPath "$WORK_DIR/uitest_dd" \
-    -only-testing:"RehearsalUITests/RehearsalUITests/${method}" \
-    >"$OUT_DIR/${log_name}" 2>&1 || true
+  ci_e2e_run_xcodebuild_test "$timeout_sec" 15 "rehearsal_${method}" \
+    --pid-file "$WORK_DIR/${method}.pid" \
+    --summary-json "$summary_path" \
+    -- test-without-building \
+      -project "$UITEST_DIR/RehearsalUITests.xcodeproj" \
+      -scheme RehearsalUITests \
+      -destination "id=$SIM_UDID" \
+      -derivedDataPath "$WORK_DIR/uitest_dd" \
+      -only-testing:"RehearsalUITests/RehearsalUITests/${method}" \
+    >"$OUT_DIR/${log_name}" 2>&1
+  rc=$?
+  set -e
+  printf '%s\n' "$rc" >"$rc_path"
+  if [ "$rc" != "0" ]; then
+    echo "WARNING: $method exited with rc=$rc (timeout_sec=${timeout_sec}); capturing bounded host evidence and continuing independent gates..."
+    ci_e2e_run_bounded 15 3 "rehearsal_${stem}_screenshot" -- \
+      xcrun simctl io "$SIM_UDID" screenshot "$fallback_shot" </dev/null >/dev/null 2>&1 || true
+    ci_e2e_dump_diagnostics "$OUT_DIR" "$SIM_UDID" "$CI_E2E_STATE_DIR" || true
+    ci_e2e_run_bounded 15 5 "rehearsal_${stem}_terminate" -- \
+      xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  fi
+  return 0
 }
 
 # 7. Start continuous real screen recording (`xcrun simctl io recordVideo`).
@@ -490,7 +513,7 @@ run_positive_control_with_retry() {
     ci_e2e_run_bounded 60 10 "rehearsal_pctl_bootstatus" -- \
       xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
     local attempt_log="uitest_01_positive_control_attempt${attempt}.log"
-    run_uitest_method "test01PositiveControlKeyboard" "$attempt_log"
+    run_uitest_method "test01PositiveControlKeyboard" "$attempt_log" 0 240
     if [ -f "$OUT_DIR/$attempt_log" ]; then
       cp -f "$OUT_DIR/$attempt_log" "$OUT_DIR/uitest_01_positive_control.log"
     fi
@@ -524,7 +547,7 @@ PY
 run_positive_control_with_retry
 
 echo "Step 2: Real SMB connection modal keyboard & save (#296)..."
-run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log"
+run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log" 0 300
 
 USED_ANON_SEED=0
 G2_STATUS="$(python3 -c '
@@ -550,7 +573,7 @@ if [ "$G2_STATUS" != "PASS" ] && [ "$SMB2_READY" = "1" ]; then
 fi
 
 echo "Step 3: Real SMB browse -> import series -> align -> subtitles -> play..."
-run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log"
+run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log" 0 480
 
 # 9. REAL process kill (NO uninstall, NO data clear!) + DB readback BEFORE restart.
 echo "Terminating $BUNDLE_ID (real process kill, preserving data)..."
@@ -576,7 +599,7 @@ echo "DB_BEFORE_POS_MS=$DB_BEFORE_POS_MS"
 
 # 10. Restart fresh process WITHOUT clearing data -> tap 继续学习!
 echo "Step 4: Fresh restart -> 继续学习..."
-run_uitest_method "test04VerifyContinueLearningAfterRestart" "uitest_04_g5_after_restart.log" "$DB_BEFORE_POS_MS"
+run_uitest_method "test04VerifyContinueLearningAfterRestart" "uitest_04_g5_after_restart.log" "$DB_BEFORE_POS_MS" 300
 sleep 2
 python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
   --udid "$SIM_UDID" \
