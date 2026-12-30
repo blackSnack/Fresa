@@ -1,0 +1,1125 @@
+name: Diagnostic-Only iOS E2E A+B (5c07507 Exact Slice)
+
+# TEMPORARY ISOLATED A+B VERIFICATION WORKFLOW (Ref #313):
+# - Scope: exact line-for-line slice of ios-e2e-group-a + ios-e2e-group-b
+#   from 5c07507c93d4e0429e04f1607c5fed77d77483b1:.github/workflows/ci.yml
+#   (only header trigger/concurrency and `needs: [verify-backend]` removed).
+# - Triggers ONLY on push to `diag/ios-ab-5c07507` (never triggers ci.yml,
+#   ci-integration-rehearsal.yml, build-windows, verify-backend, or release.yml).
+# - Does NOT replace full candidate CI or touch master / feat/fresa-candidate-2026-12-29.
+on:
+  push:
+    branches:
+      - 'diag/ios-ab-5c07507'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-ios-ab-5c07507-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GROUP2_SUBTITLE_LAYOUT_TEST: integration_test/mobile_subtitle_layout_e2e_test.dart
+
+jobs:
+  ios-e2e-group-a:
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Restore imageio-ffmpeg cache
+        id: restore_ffmpeg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Select iOS Simulator & disable hardware keyboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          # Ensure the real on-screen iOS software keyboard opens on touch (#296).
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+          SIM_UDID="$SIM_UDID" python3 -c '
+          import os, plistlib
+          p = os.path.expanduser("~/Library/Preferences/com.apple.iphonesimulator.plist")
+          d = {}
+          if os.path.exists(p):
+              try:
+                  with open(p, "rb") as f:
+                      d = plistlib.load(f)
+              except Exception:
+                  d = {}
+          d["ConnectHardwareKeyboard"] = False
+          dp = d.setdefault("DevicePreferences", {})
+          dev = dp.setdefault(os.environ["SIM_UDID"], {})
+          dev["ConnectHardwareKeyboard"] = False
+          os.makedirs(os.path.dirname(p), exist_ok=True)
+          with open(p, "wb") as f:
+              plistlib.dump(d, f)
+          '
+          # Do NOT boot the Simulator here: Run 52635477515 proved pre-booting
+          # before fixture prep and cold compile inflated fixture prep to 454s,
+          # pre-Building SPM/xcodebuild to 313-458s (vs 59.4s without Simulator),
+          # and pod install to 24.8-58.3s (vs 3.7s without Simulator).
+      - name: Prepare Group A ffmpeg & MKV fixtures
+        id: prep_group_a
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          STATE_DIR="$RUNNER_TEMP/echo_group_a_state"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "prepare_group_a_fixtures"
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_group_a_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+              echo "ffmpeg_venv_created=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          test -x "$FFMPEG"
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$FIX_DIR/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$FIX_DIR/echo_ios_dd51.mkv"
+          test -s "$FIX_DIR/echo_ios_dd51.mkv"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+            -c:v mpeg4 -q:v 10 -t 50 \
+            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+            "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          test -s "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          T1=$(date +%s)
+          echo "GROUP_A_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "GROUP_A_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared Group A fixtures in $((T1 - T0))s"
+      - name: Save imageio-ffmpeg cache
+        if: success() && steps.restore_ffmpeg_cache.outputs.cache-hit != 'true' && steps.prep_group_a.outputs.ffmpeg_venv_created == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: 'Run Group A.1: SMB auto-align & proxy E2E (#128/#263)'
+        id: e2e_smb_align
+        timeout-minutes: 25
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          TMP_WORK=$(mktemp -d /tmp/echo_smb_align.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="skipped"
+          BOOT_OUTCOME="skipped"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          BUILD_SEC=""
+          BOOT_SEC=""
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "smb_align_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite smb_align \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "${PR_HEAD_SHA:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" \
+              --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "$BUILD_SEC" \
+              --bootstatus-sec "$BOOT_SEC" \
+              --drive-sec "$DRIVE_SEC" \
+              --fixture-prep-sec "${GROUP_A_FIXTURE_PREP_SEC:-}" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -f "integration_test/smb_align_and_proxy_e2e_test.dart"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          ci_e2e_stage "http_fixture_server_smb_align" "port=$HTTP_PORT"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$GROUP_A_FIXTURE_DIR" >/dev/null
+          # Phase 1: Cold compile with Simulator still shut down (separate from runtime budget;
+          # avoids Simulator boot CPU/IO thrashing during SPM, pod install, and Xcode compile).
+          ci_e2e_stage "flutter_build_smb_align" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BUILD_RC=0
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_smb_align_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/smb_align_and_proxy_e2e_test.dart \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          BUILD_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BUILD_RC" != "0" ]; then
+            BUILD_OUTCOME="failure"
+            exit "$BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          BUILD_OUTCOME="success"
+          # Phase 2: Boot (bounded) and wait for Simulator readiness strictly AFTER cold compile.
+          ci_e2e_stage "simctl_bootstatus_smb_align" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BOOT_RC=0
+          set +e
+          ci_e2e_run_bounded 60 10 "simctl_boot_smb_align" -- \
+            xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus_smb_align" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          BOOT_RC=$?
+          set -e
+          BOOT_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BOOT_RC" != "0" ]; then
+            ci_e2e_run_bounded 20 5 "simctl_shutdown_smb_align" -- \
+              xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+            BOOT_OUTCOME="failure"
+            exit "$BOOT_RC"
+          fi
+          BOOT_OUTCOME="success"
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget.
+          ci_e2e_stage "flutter_drive_smb_align" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 300 15 "ios_smb_align_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/smb_align_and_proxy_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 150 \
+              --launch-timeout 90 \
+              --min-drive-budget 90 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          ci_e2e_run_bounded 15 3 "smb_align_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          # Phase 4: Fail-closed evidence & marker verification.
+          ci_e2e_stage "verify_evidence_smb_align"
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite smb_align \
+            --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: 'Run Group A.2: Modal keyboard & multi-track SMB E2E (#296/#263)'
+        id: e2e_issue296
+        if: ${{ !cancelled() && steps.e2e_smb_align.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 18
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_issue296"
+          EVIDENCE_DIR="$GITHUB_WORKSPACE/dist/ios-sim-evidence"
+          TMP_WORK=$(mktemp -d /tmp/echo_issue296.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          REC_PID_FILE="$STATE_DIR/recorder.pid"
+          mkdir -p "$OUT_DIR" "$EVIDENCE_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="skipped"
+          BOOT_OUTCOME="skipped"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          BUILD_SEC=""
+          BOOT_SEC=""
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "issue296_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite issue296 \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "${PR_HEAD_SHA:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" \
+              --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "$BUILD_SEC" \
+              --bootstatus-sec "$BOOT_SEC" \
+              --drive-sec "$DRIVE_SEC" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -f "integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart"
+          sleep 3
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          ci_e2e_stage "http_fixture_server_issue296" "port=$HTTP_PORT"
+          ci_e2e_start_bg "http_shot_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -c '
+          import functools, http.server, os, re, subprocess, sys, urllib.parse
+          port, root_dir, evidence_dir, sim_udid = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              def do_GET(self):
+                  parsed = urllib.parse.urlparse(self.path)
+                  if parsed.path == "/shot":
+                      qs = urllib.parse.parse_qs(parsed.query)
+                      raw = (qs.get("name") or ["shot"])[0]
+                      safe = re.sub(r"[^A-Za-z0-9._-]", "_", raw)[:64]
+                      out = os.path.join(evidence_dir, f"{safe}.png")
+                      proc = subprocess.run(["xcrun", "simctl", "io", sim_udid, "screenshot", out], capture_output=True)
+                      self.send_response(200 if proc.returncode == 0 else 500)
+                      self.end_headers()
+                      self.wfile.write(b"ok" if proc.returncode == 0 else proc.stderr)
+                      return
+                  super().do_GET()
+              def log_message(self, fmt, *args):
+                  pass
+          handler = functools.partial(Handler, directory=root_dir)
+          http.server.ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
+          ' "$HTTP_PORT" "$GROUP_A_FIXTURE_DIR" "$EVIDENCE_DIR" "$SIM_UDID"
+          # Phase 1: Warm incremental compile reusing Group A DerivedData/Pods.
+          ci_e2e_stage "flutter_build_issue296" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BUILD_RC=0
+          set +e
+          ci_e2e_run_bounded 480 15 "ios_issue296_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+              --dart-define=ECHO_TEST_MULTITRACK_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_multitrack_bgm.mkv" \
+              --dart-define=ECHO_SIM_SHOT_BASE_URL="http://127.0.0.1:${HTTP_PORT}" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          BUILD_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BUILD_RC" != "0" ]; then
+            BUILD_OUTCOME="failure"
+            exit "$BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          BUILD_OUTCOME="success"
+          # Phase 2: Confirm Simulator readiness AFTER compile.
+          ci_e2e_stage "simctl_bootstatus_issue296" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BOOT_RC=0
+          set +e
+          ci_e2e_run_bounded 60 10 "simctl_bootstatus_issue296" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          BOOT_RC=$?
+          set -e
+          BOOT_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BOOT_RC" != "0" ]; then
+            BOOT_OUTCOME="failure"
+            exit "$BOOT_RC"
+          fi
+          BOOT_OUTCOME="success"
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget;
+          # start recorder on body-start marker.
+          ci_e2e_stage "flutter_drive_issue296" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 300 15 "ios_issue296_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 150 \
+              --launch-timeout 90 \
+              --min-drive-budget 130 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
+              printf '%s\n' "$line"
+              case "$line" in
+                *"[IOS-E2E-296-STAGE] body-start"*)
+                  if [ ! -s "$REC_PID_FILE" ]; then
+                    ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
+                  fi
+                  ;;
+              esac
+            done
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          ci_e2e_run_bounded 15 3 "issue296_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          # Phase 4: Fail-closed marker, recording, screenshot, and driver capture verification.
+          ci_e2e_stage "verify_evidence_issue296"
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite issue296 \
+            --out-dir "$OUT_DIR" \
+            --evidence-dir "$EVIDENCE_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: 'Run Group A.3: Subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
+        id: e2e_subtitle_layout
+        if: ${{ !cancelled() && steps.e2e_issue296.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 18
+        working-directory: apps/echo_app
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_subtitle.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          REC_PID_FILE="$STATE_DIR/recorder.pid"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          GROUP2_TEST="$GROUP2_SUBTITLE_LAYOUT_TEST"
+          GROUP2_REL="apps/echo_app/${GROUP2_TEST}"
+          BUILD_OUTCOME="skipped"
+          BOOT_OUTCOME="skipped"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          BUILD_SEC=""
+          BOOT_SEC=""
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite subtitle_layout \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "${PR_HEAD_SHA:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" \
+              --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "$BUILD_SEC" \
+              --bootstatus-sec "$BOOT_SEC" \
+              --drive-sec "$DRIVE_SEC" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if [ ! -f "$GROUP2_TEST" ]; then
+            BASELINE_REF=""
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+              git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+              BASELINE_REF="$PR_BASE_SHA"
+            elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE_SHA"
+              BASELINE_REF="$PUSH_BEFORE_SHA"
+            else
+              git fetch --no-tags --depth=1 origin master
+              BASELINE_REF="FETCH_HEAD"
+            fi
+            if git cat-file -e "${BASELINE_REF}:${GROUP2_REL}" 2>/dev/null; then
+              echo "::error::GATE FAIL: ${GROUP2_REL} exists in baseline (${BASELINE_REF}) but is missing from checkout ($(git rev-parse HEAD))."
+              exit 1
+            fi
+            echo "GROUP2_E2E_STATUS=NOT_RUN"
+            echo "::notice::GROUP2_E2E_STATUS=NOT_RUN (${GROUP2_REL} is absent in baseline ${BASELINE_REF}; PR #299 not yet merged into base — NOT a PASS)"
+            printf '%s\n' \
+              "status=NOT_RUN" \
+              "reason=absent_in_baseline_pre_pr299" \
+              "baseline_ref=${BASELINE_REF}" \
+              "checkout_sha=$(git rev-parse HEAD)" \
+              > "$OUT_DIR/GROUP2_NOT_RUN.txt"
+            exit 0
+          fi
+          # Phase 1: Warm incremental compile reusing Group A DerivedData/Pods.
+          ci_e2e_stage "flutter_build_subtitle_layout" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BUILD_RC=0
+          set +e
+          ci_e2e_run_bounded 480 15 "ios_subtitle_layout_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target="$GROUP2_TEST" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          BUILD_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BUILD_RC" != "0" ]; then
+            BUILD_OUTCOME="failure"
+            exit "$BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          BUILD_OUTCOME="success"
+          # Phase 2: Confirm Simulator readiness AFTER compile.
+          ci_e2e_stage "simctl_bootstatus_subtitle_layout" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BOOT_RC=0
+          set +e
+          ci_e2e_run_bounded 60 10 "simctl_bootstatus_subtitle" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          BOOT_RC=$?
+          set -e
+          BOOT_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BOOT_RC" != "0" ]; then
+            BOOT_OUTCOME="failure"
+            exit "$BOOT_RC"
+          fi
+          BOOT_OUTCOME="success"
+          # Phase 3: Run prebuilt Runner.app via flutter drive; driver streams VM Service
+          # Stdout so ECHO_SIM_REC_START / ECHO_SIM_SHOT / ECHO_SIM_REC_STOP trigger
+          # native recording & framebuffer captures in real time.
+          ci_e2e_stage "flutter_drive_subtitle_layout" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 360 15 "ios_subtitle_layout_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target "$GROUP2_TEST" \
+              --total-budget 350 \
+              --install-timeout 150 \
+              --launch-timeout 90 \
+              --min-drive-budget 120 \
+              --drive-timeout 350 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log" | while IFS= read -r line; do
+              printf '%s\n' "$line"
+              case "$line" in
+                *ECHO_SIM_REC_START*)
+                  if [ ! -s "$REC_PID_FILE" ]; then
+                    ci_e2e_start_recorder "$SIM_UDID" "$OUT_DIR/ios_layout_session.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
+                  fi
+                  ;;
+                *ECHO_SIM_SHOT:\ *)
+                  SHOT_NAME=$(printf '%s\n' "$line" | sed 's/.*ECHO_SIM_SHOT: //' | tr -d '\r ')
+                  if [ -n "$SHOT_NAME" ]; then
+                    xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/sim_${SHOT_NAME}" </dev/null >/dev/null 2>&1 || true
+                  fi
+                  ;;
+                *ECHO_SIM_REC_STOP*)
+                  ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+                  ;;
+              esac
+            done
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
+          if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+            cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+          fi
+          ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          # Phase 4: Fail-closed evidence check (rejects dropped Dart print / missing video/shots).
+          ci_e2e_stage "verify_evidence_subtitle_layout"
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite subtitle_layout \
+            --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+      - name: Upload iOS Simulator visual evidence (#296/#263)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-issue296-ios-sim-evidence
+          path: dist/ios-sim-evidence
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload iOS Group A E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}
+          path: |
+            dist/e2e/group1_smb_align/
+            dist/e2e/group1_issue296/
+            dist/e2e/group2_subtitle_layout/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Group B (single warm Simulator VM, shared incremental builds):
+  #   1) playback_progress_e2e_test.dart (cold compile, overlaps sim boot)
+  #   2) issue131_clip_save_e2e_test.dart (warm incremental compile, cached 32-min MKV)
+  ios-e2e-group-b:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Restore imageio-ffmpeg cache
+        id: restore_ffmpeg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: Restore #131 32-min MKV fixture cache
+        id: restore_clip131_fixture
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Select iOS Simulator (boot deferred until after cold build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          # Do NOT boot the Simulator before fixture prep and cold compile (Run 52635477515).
+      - name: Prepare Group B ffmpeg & MKV fixtures
+        id: prep_group_b
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          STATE_DIR="$RUNNER_TEMP/echo_group_b_state"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "prepare_group_b_fixtures"
+          T0=$(date +%s)
+          PLAY_DIR="$RUNNER_TEMP/echo_playback_fixtures"
+          CLIP_DIR="$HOME/.cache/echo-fixtures"
+          MKV_CLIP="$CLIP_DIR/echo_ios_131_32min.mkv"
+          mkdir -p "$PLAY_DIR" "$CLIP_DIR"
+          resolve_ffmpeg() {
+            if command -v ffmpeg >/dev/null 2>&1; then
+              command -v ffmpeg
+              return 0
+            fi
+            local venv_dir="$HOME/.cache/echo-ffmpeg-venv"
+            local ff=""
+            if ! ff=$("$venv_dir/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$venv_dir"
+              python3 -m venv "$venv_dir"
+              "$venv_dir/bin/pip" install --quiet imageio-ffmpeg
+              ff=$("$venv_dir/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+              echo "ffmpeg_venv_created=true" >> "$GITHUB_OUTPUT"
+            fi
+            printf '%s\n' "$ff"
+          }
+          FFMPEG=$(resolve_ffmpeg)
+          test -x "$FFMPEG"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
+            -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
+            "$PLAY_DIR/echo_ios_progress_40s.mkv"
+          test -s "$PLAY_DIR/echo_ios_progress_40s.mkv"
+          if [ -s "$MKV_CLIP" ]; then
+            echo "FIXTURE_CACHE_HIT=true" >> "$GITHUB_ENV"
+          else
+            echo "FIXTURE_CACHE_HIT=false" >> "$GITHUB_ENV"
+            SEG_MKV="$CLIP_DIR/echo_ios_131_10s.tmp.mkv"
+            TMP_MKV="$CLIP_DIR/echo_ios_131_32min.tmp.mkv"
+            rm -f "$SEG_MKV" "$TMP_MKV"
+            "$FFMPEG" -y -v error \
+              -f lavfi -i "color=c=black:s=160x90:r=1:d=10" \
+              -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" \
+              -c:v mpeg4 -q:v 31 -c:a aac -b:a 32k \
+              "$SEG_MKV"
+            test -s "$SEG_MKV"
+            "$FFMPEG" -y -v error \
+              -stream_loop 189 -i "$SEG_MKV" \
+              -c copy -t 1900 \
+              "$TMP_MKV"
+            rm -f "$SEG_MKV"
+            test -s "$TMP_MKV"
+            mv "$TMP_MKV" "$MKV_CLIP"
+          fi
+          test -s "$MKV_CLIP"
+          T1=$(date +%s)
+          echo "PLAYBACK_FIXTURE_DIR=$PLAY_DIR" >> "$GITHUB_ENV"
+          echo "CLIP131_FIXTURE_DIR=$CLIP_DIR" >> "$GITHUB_ENV"
+          echo "GROUP_B_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared Group B fixtures in $((T1 - T0))s"
+      - name: Save #131 32-min MKV fixture cache
+        if: success() && steps.restore_clip131_fixture.outputs.cache-hit != 'true' && env.FIXTURE_CACHE_HIT == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
+          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+      - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
+        id: e2e_playback
+        timeout-minutes: 25
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/playback_progress"
+          TMP_WORK=$(mktemp -d /tmp/echo_playback.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="skipped"
+          BOOT_OUTCOME="skipped"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          BUILD_SEC=""
+          BOOT_SEC=""
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "playback_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite playback_progress \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "${PR_HEAD_SHA:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" \
+              --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "$BUILD_SEC" \
+              --bootstatus-sec "$BOOT_SEC" \
+              --drive-sec "$DRIVE_SEC" \
+              --fixture-prep-sec "${GROUP_B_FIXTURE_PREP_SEC:-}" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -f "integration_test/playback_progress_e2e_test.dart"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          ci_e2e_stage "http_fixture_server_playback" "port=$HTTP_PORT"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$PLAYBACK_FIXTURE_DIR" >/dev/null
+          # Phase 1: Cold compile with Simulator still shut down (Run 52635477515 proved
+          # pre-booting pushed pre-Building SPM/xcodebuild to 458s vs 59.4s without Simulator).
+          ci_e2e_stage "flutter_build_playback" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BUILD_RC=0
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_playback_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/playback_progress_e2e_test.dart \
+              --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_progress_40s.mkv" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          BUILD_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BUILD_RC" != "0" ]; then
+            BUILD_OUTCOME="failure"
+            exit "$BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          BUILD_OUTCOME="success"
+          # Phase 2: Boot (bounded) and wait for Simulator readiness strictly AFTER cold compile.
+          ci_e2e_stage "simctl_bootstatus_playback" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BOOT_RC=0
+          set +e
+          ci_e2e_run_bounded 60 10 "simctl_boot_playback" -- \
+            xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus_playback" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          BOOT_RC=$?
+          set -e
+          BOOT_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BOOT_RC" != "0" ]; then
+            ci_e2e_run_bounded 20 5 "simctl_shutdown_playback" -- \
+              xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+            BOOT_OUTCOME="failure"
+            exit "$BOOT_RC"
+          fi
+          BOOT_OUTCOME="success"
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 290s budget.
+          ci_e2e_stage "flutter_drive_playback" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 300 15 "ios_playback_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/playback_progress_e2e_test.dart \
+              --total-budget 290 \
+              --install-timeout 150 \
+              --launch-timeout 90 \
+              --min-drive-budget 110 \
+              --drive-timeout 290 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          ci_e2e_run_bounded 15 3 "playback_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          # Phase 4: Fail-closed evidence verification.
+          ci_e2e_stage "verify_evidence_playback"
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite playback_progress \
+            --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: 'Run Group B.2: #131 clip save E2E (#301)'
+        id: e2e_clip_save
+        if: ${{ !cancelled() && steps.e2e_playback.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 18
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=../../tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
+          TMP_WORK=$(mktemp -d /tmp/echo_clip_save.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          BUILD_OUTCOME="skipped"
+          BOOT_OUTCOME="skipped"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          BUILD_SEC=""
+          BOOT_SEC=""
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "clip_save_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite clip_save \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "${PR_HEAD_SHA:-}" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "$BUILD_OUTCOME" \
+              --bootstatus-outcome "$BOOT_OUTCOME" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "$BUILD_SEC" \
+              --bootstatus-sec "$BOOT_SEC" \
+              --drive-sec "$DRIVE_SEC" \
+              --fixture-cache-hit "${FIXTURE_CACHE_HIT:-}" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          test -f "integration_test/issue131_clip_save_e2e_test.dart"
+          sleep 3
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          ci_e2e_stage "http_fixture_server_clip_save" "port=$HTTP_PORT"
+          ci_e2e_start_bg "http_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
+            python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$CLIP131_FIXTURE_DIR" >/dev/null
+          # Phase 1: Warm incremental compile reusing Group B DerivedData/Pods.
+          ci_e2e_stage "flutter_build_clip_save" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BUILD_RC=0
+          set +e
+          ci_e2e_run_bounded 480 15 "ios_clip_save_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue131_clip_save_e2e_test.dart \
+              --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_131_32min.mkv" \
+              --dart-define=ECHO_TEST_CLIP_START_MS=1864381 \
+              --dart-define=ECHO_TEST_CLIP_END_MS=1866782 \
+              --dart-define=ECHO_TEST_MEDIA_DURATION_MS=1900000 \
+            2>&1 | tee "$OUT_DIR/build.log"
+          BUILD_RC=${PIPESTATUS[0]}
+          set -e
+          BUILD_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BUILD_RC" != "0" ]; then
+            : > "$OUT_DIR/e131diag.log"
+            BUILD_OUTCOME="failure"
+            exit "$BUILD_RC"
+          fi
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          BUILD_OUTCOME="success"
+          # Phase 2: Confirm Simulator readiness AFTER compile.
+          ci_e2e_stage "simctl_bootstatus_clip_save" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          BOOT_RC=0
+          set +e
+          ci_e2e_run_bounded 60 10 "simctl_bootstatus_clip_save" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          BOOT_RC=$?
+          set -e
+          BOOT_SEC=$(( $(date +%s) - T0 ))
+          if [ "$BOOT_RC" != "0" ]; then
+            : > "$OUT_DIR/e131diag.log"
+            BOOT_OUTCOME="failure"
+            exit "$BOOT_RC"
+          fi
+          BOOT_OUTCOME="success"
+          # Phase 3: Install/launch prebuilt Runner.app via --console-pty (+ log show fallback)
+          # and attach via official `flutter drive --use-existing-app` under one shared 350s budget.
+          ci_e2e_stage "flutter_drive_clip_save" "udid=$SIM_UDID"
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 360 15 "ios_clip_save_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target integration_test/issue131_clip_save_e2e_test.dart \
+              --total-budget 350 \
+              --install-timeout 150 \
+              --launch-timeout 90 \
+              --min-drive-budget 120 \
+              --drive-timeout 350 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log"
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          grep '\[E131DIAG\]' "$OUT_DIR/test.log" "$OUT_DIR/device.log" > "$OUT_DIR/e131diag.log" 2>/dev/null || : > "$OUT_DIR/e131diag.log"
+          ci_e2e_run_bounded 15 3 "clip_save_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          # Phase 4: Fail-closed evidence & real-audio gate verification.
+          ci_e2e_stage "verify_evidence_clip_save"
+          VERIFY_RC=0
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite clip_save \
+            --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Upload iOS Group B E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}
+          path: |
+            dist/e2e/playback_progress/
+            dist/e2e/group3_clip_save/
+          if-no-files-found: ignore
+          retention-days: 7
+
