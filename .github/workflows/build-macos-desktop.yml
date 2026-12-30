@@ -1,0 +1,299 @@
+name: Build macOS Desktop (Isolated Candidate)
+
+# Isolated macOS desktop release build & startup smoke workflow (Ref #313).
+# - Triggers ONLY on push to `diag/macos-build-97e69531` or manual
+#   `workflow_dispatch` with an explicit `ref` (never triggers ci.yml,
+#   ci-integration-rehearsal.yml, ci-ab-sim-boot.yml, or release.yml).
+# - Does NOT modify master, formal CI workflows, Release pipeline, or tags.
+# - Keeps App Sandbox enabled with narrow entitlements matching existing
+#   SMB/WebDAV, loopback HTTP proxy, read-only user-selected file picker,
+#   and declared microphone usage (no full-disk access, no read-write
+#   user-selected access, no library-validation/JIT weakening).
+on:
+  push:
+    branches:
+      - 'diag/macos-build-97e69531'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Exact Git ref or commit SHA to build'
+        required: true
+      ref_label:
+        description: 'Optional label recorded in PROVENANCE.txt'
+        required: false
+        default: 'manual'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-desktop-${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos-desktop:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
+
+      - name: Verify exact checkout SHA and scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          SHORT_SHA="${CHECKOUT_SHA:0:7}"
+          if [ "$EVENT_NAME" = "push" ]; then
+            test "$CHECKOUT_SHA" = "$GITHUB_SHA"
+          elif [ -z "$INPUT_REF" ]; then
+            echo "ERROR: workflow_dispatch requires explicit inputs.ref" >&2
+            exit 1
+          fi
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          mkdir -p dist/macos-evidence
+          {
+            echo "sha=$CHECKOUT_SHA"
+            echo "tree_sha=$TREE_SHA"
+            echo "event=$EVENT_NAME"
+            echo "ref=${GITHUB_REF_NAME}"
+            echo "input_ref=${INPUT_REF}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "xcode=$(xcodebuild -version | tr '\n' ' ')"
+            echo "sw_vers=$(sw_vers | tr '\n' ' ')"
+            echo "uname_m=$(uname -m)"
+            echo "deployment_target=$(grep -m1 'MACOSX_DEPLOYMENT_TARGET' apps/echo_app/macos/Runner.xcodeproj/project.pbxproj | tr -d '\t ')"
+            echo "code_sign_identity=$(grep -m1 'CODE_SIGN_IDENTITY' apps/echo_app/macos/Runner.xcodeproj/project.pbxproj | tr -d '\t ')"
+            echo "entitlements_sha256=$(shasum -a 256 apps/echo_app/macos/Runner/Release.entitlements | awk '{print $1}')"
+            echo "info_plist_sha256=$(shasum -a 256 apps/echo_app/macos/Runner/Info.plist | awk '{print $1}')"
+          } | tee dist/macos-evidence/toolchain.txt
+          cp apps/echo_app/macos/Runner/Release.entitlements dist/macos-evidence/Release.entitlements.snapshot
+          cp apps/echo_app/macos/Runner/Info.plist dist/macos-evidence/Info.plist.snapshot
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Generate l10n
+        working-directory: apps/echo_app
+        run: flutter gen-l10n
+
+      - name: Build macOS desktop release
+        id: build_macos
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist/macos-evidence"
+          : > "$GITHUB_WORKSPACE/dist/macos-evidence/build.log"
+          set +e
+          flutter build macos --release 2>&1 | tee "$GITHUB_WORKSPACE/dist/macos-evidence/build.log"
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          echo "build_exit_code=$BUILD_EXIT" >> "$GITHUB_WORKSPACE/dist/macos-evidence/toolchain.txt"
+          exit "$BUILD_EXIT"
+
+      - name: Verify app bundle, ad-hoc signature, embedded entitlements, and Info.plist
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="apps/echo_app/build/macos/Build/Products/Release/echo_app.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/Contents/Info.plist"
+          plutil -lint "$APP_PATH/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH" 2>&1 | tee dist/macos-evidence/codesign_verify.txt
+          codesign -d --verbose=2 "$APP_PATH" 2>&1 | tee dist/macos-evidence/codesign_display.txt
+          codesign -d --entitlements - --xml "$APP_PATH" > dist/macos-evidence/embedded_entitlements.plist 2>/dev/null
+          {
+            echo "=== file ==="
+            file "$APP_PATH/Contents/MacOS/echo_app"
+            echo "=== frameworks ==="
+            ls -la "$APP_PATH/Contents/Frameworks" || true
+            echo "=== embedded entitlements ==="
+            cat dist/macos-evidence/embedded_entitlements.plist
+          } | tee dist/macos-evidence/bundle_verify.txt
+          python3 - dist/macos-evidence/embedded_entitlements.plist "$APP_PATH/Contents/Info.plist" <<'PY'
+          import json, plistlib, sys
+          ent_path, info_path = sys.argv[1:3]
+          with open(ent_path, "rb") as fh:
+              ent = plistlib.load(fh)
+          with open(info_path, "rb") as fh:
+              info = plistlib.load(fh)
+          required_true = [
+              "com.apple.security.app-sandbox",
+              "com.apple.security.network.client",
+              "com.apple.security.network.server",
+              "com.apple.security.files.user-selected.read-only",
+              "com.apple.security.device.audio-input",
+          ]
+          forbidden_true = [
+              "com.apple.security.files.all",
+              "com.apple.security.files.user-selected.read-write",
+              "com.apple.security.cs.disable-library-validation",
+              "com.apple.security.cs.allow-unsigned-executable-memory",
+          ]
+          missing = [k for k in required_true if ent.get(k) is not True]
+          forbidden = [k for k in forbidden_true if ent.get(k) is True]
+          ats = info.get("NSAppTransportSecurity") or {}
+          plist_missing = []
+          if not info.get("NSMicrophoneUsageDescription"):
+              plist_missing.append("NSMicrophoneUsageDescription")
+          if not info.get("NSLocalNetworkUsageDescription"):
+              plist_missing.append("NSLocalNetworkUsageDescription")
+          if ats.get("NSAllowsLocalNetworking") is not True:
+              plist_missing.append("NSAppTransportSecurity.NSAllowsLocalNetworking")
+          summary = {
+              "required_entitlements_ok": not missing,
+              "missing_entitlements": missing,
+              "forbidden_entitlements_present": forbidden,
+              "info_plist_ok": not plist_missing,
+              "missing_info_plist_keys": plist_missing,
+              "embedded_entitlement_keys": sorted(ent.keys()),
+          }
+          with open("dist/macos-evidence/entitlements_check.json", "w", encoding="utf-8") as out:
+              json.dump(summary, out, ensure_ascii=False, indent=2)
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          if missing or forbidden or plist_missing:
+              sys.exit(1)
+          PY
+
+      - name: Bounded macOS startup smoke check
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BIN="apps/echo_app/build/macos/Build/Products/Release/echo_app.app/Contents/MacOS/echo_app"
+          STDOUT_LOG="dist/macos-evidence/smoke_stdout.log"
+          STDERR_LOG="dist/macos-evidence/smoke_stderr.log"
+          : > "$STDOUT_LOG"
+          : > "$STDERR_LOG"
+          "$APP_BIN" >"$STDOUT_LOG" 2>"$STDERR_LOG" &
+          APP_PID=$!
+          ALIVE=true
+          EXIT_CODE=""
+          for _ in $(seq 1 10); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              ALIVE=false
+              set +e
+              wait "$APP_PID"
+              EXIT_CODE=$?
+              set -e
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ALIVE" = "true" ]; then
+            kill -TERM "$APP_PID" 2>/dev/null || true
+            for _ in $(seq 1 5); do
+              if ! kill -0 "$APP_PID" 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            kill -KILL "$APP_PID" 2>/dev/null || true
+            wait "$APP_PID" 2>/dev/null || true
+          fi
+          mkdir -p dist/macos-evidence/crash_reports
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 \( -name 'echo_app*.ips' -o -name 'echo_app*.crash' \) -exec cp {} dist/macos-evidence/crash_reports/ \; 2>/dev/null || true
+          python3 - "$ALIVE" "$EXIT_CODE" <<'PY'
+          import json, os, sys
+          alive = sys.argv[1] == "true"
+          rc_s = sys.argv[2]
+          crashes = sorted(os.listdir("dist/macos-evidence/crash_reports")) if os.path.isdir("dist/macos-evidence/crash_reports") else []
+          summary = {
+              "headless_launch_smoke": "PASS" if (alive and not crashes) else "FAIL",
+              "alive_after_10s": alive,
+              "early_exit_code": int(rc_s) if rc_s != "" else None,
+              "crash_reports": crashes,
+              "gui_interactive_smoke": "NOT_RUN",
+              "note": "Headless runner launch checks dyld/sandbox-init/startup crash only; interactive GUI, mic capture, SMB/WebDAV, and file picker require real macOS desktop verification."
+          }
+          with open("dist/macos-evidence/smoke_summary.json", "w", encoding="utf-8") as fh:
+              json.dump(summary, fh, ensure_ascii=False, indent=2)
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          if summary["headless_launch_smoke"] != "PASS":
+              sys.exit(1)
+          PY
+
+      - name: Write build provenance
+        shell: bash
+        env:
+          PROVENANCE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
+          PROVENANCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PROVENANCE_LABEL: ${{ github.event.inputs.ref_label || 'isolated-diag' }}
+          PROVENANCE_FLUTTER: '3.50.3'
+        run: |
+          set -euo pipefail
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          ENT_SHA=$(shasum -a 256 apps/echo_app/macos/Runner/Release.entitlements | awk '{print $1}')
+          PLIST_SHA=$(shasum -a 256 apps/echo_app/macos/Runner/Info.plist | awk '{print $1}')
+          mkdir -p dist
+          printf '%s\n' \
+            "sha=${CHECKOUT_SHA}" \
+            "short_sha=${SHORT_SHA}" \
+            "tree=${TREE_SHA}" \
+            "ref=${PROVENANCE_REF}" \
+            "label=${PROVENANCE_LABEL}" \
+            "platform=macos-x64-adhoc" \
+            "run=${PROVENANCE_RUN_URL}" \
+            "built_at=${BUILT_AT}" \
+            "flutter=${PROVENANCE_FLUTTER}" \
+            "entitlements_modified=true" \
+            "entitlements_sha256=${ENT_SHA}" \
+            "info_plist_sha256=${PLIST_SHA}" \
+            > dist/PROVENANCE.txt
+
+      - name: Package macOS desktop preview artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="apps/echo_app/build/macos/Build/Products/Release/echo_app.app"
+          STAGE_DIR="dist/macos-package"
+          ZIP_PATH="dist/EchoSpeak-dev-macos-x64-${SHORT_SHA}.zip"
+          rm -rf "$STAGE_DIR" "$ZIP_PATH" "${ZIP_PATH}.sha256"
+          mkdir -p "$STAGE_DIR"
+          ditto "$APP_PATH" "$STAGE_DIR/echo_app.app"
+          cp dist/PROVENANCE.txt "$STAGE_DIR/PROVENANCE.txt"
+          test ! -e "$STAGE_DIR/echo_app.app/Contents/Resources/PROVENANCE.txt"
+          codesign --verify --deep --strict --verbose=2 "$STAGE_DIR/echo_app.app"
+          ditto -c -k --sequesterRsrc "$STAGE_DIR" "$ZIP_PATH"
+          VERIFY_DIR=$(mktemp -d "${RUNNER_TEMP:-/tmp}/echo_macos_zip_verify.XXXXXX")
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          ditto -x -k "$ZIP_PATH" "$VERIFY_DIR"
+          test -d "$VERIFY_DIR/echo_app.app"
+          test -f "$VERIFY_DIR/PROVENANCE.txt"
+          test ! -e "$VERIFY_DIR/echo_app.app/Contents/Resources/PROVENANCE.txt"
+          codesign --verify --deep --strict --verbose=2 "$VERIFY_DIR/echo_app.app"
+          shasum -a 256 "$ZIP_PATH" | tee "${ZIP_PATH}.sha256" dist/macos-evidence/artifact.sha256
+          rm -rf "$STAGE_DIR"
+          ls -lh "$ZIP_PATH"
+
+      - name: Upload macOS desktop preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-speak-dev-macos-x64-${{ env.SHORT_SHA }}
+          path: |
+            dist/EchoSpeak-dev-macos-x64-${{ env.SHORT_SHA }}.zip
+            dist/EchoSpeak-dev-macos-x64-${{ env.SHORT_SHA }}.zip.sha256
+            dist/PROVENANCE.txt
+          retention-days: 14
+
+      - name: Upload macOS build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-macos-build-evidence-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/macos-evidence/
+          if-no-files-found: warn
+          retention-days: 14
