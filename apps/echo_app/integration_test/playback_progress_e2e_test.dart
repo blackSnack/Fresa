@@ -327,17 +327,26 @@ Future<void> _maybeCaptureScreenshot(
   if (ctx == null) return;
   final ro = ctx.findRenderObject();
   if (ro is! RenderRepaintBoundary) return;
-  final image = await ro.toImage(pixelRatio: 1.0);
   try {
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null) return;
-    final dir = Directory(_screenshotDirPath);
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    final sep = Platform.pathSeparator;
-    File('${dir.path}$sep$fileName')
-        .writeAsBytesSync(data.buffer.asUint8List(), flush: true);
-  } finally {
-    image.dispose();
+    final image = await ro.toImage(pixelRatio: 1.0);
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) return;
+      final dir = Directory(_screenshotDirPath);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final sep = Platform.pathSeparator;
+      File('${dir.path}$sep$fileName')
+          .writeAsBytesSync(data.buffer.asUint8List(), flush: true);
+      // ignore: avoid_print
+      print('[E2E_297_SHOT] $fileName (${data.lengthInBytes}B)');
+    } finally {
+      image.dispose();
+    }
+  } catch (e) {
+    // Headless macOS CI runners may throw on Metal readback during toImage().
+    // Record explicitly so missing screenshots stay visible in artifacts.
+    // ignore: avoid_print
+    print('[E2E_297_SHOT_WARN] $fileName: $e');
   }
 }
 

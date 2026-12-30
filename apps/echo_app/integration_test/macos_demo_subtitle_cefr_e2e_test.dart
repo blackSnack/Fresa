@@ -243,12 +243,30 @@ void main() {
       print('ECHO_MAC_MEDIA_DURATION_MS=${engine.currentState.duration.inMilliseconds}');
       expect(engine.currentState.duration, greaterThan(Duration.zero));
 
-      // Pause and seek inside real Cue 1 ("Hello, Mr. Snail! Look at this adorable creature.").
+      // Pause and seek inside real Cue 1 ("Hello, Mr. Snail! Look at this adorable creature."),
+      // then wait on real wall-clock time for libmpv to publish position >= 1000ms.
       if (engine.currentState.isPlaying) {
         await controller.togglePlayPause();
       }
       await controller.seekToPosition(const Duration(milliseconds: 2500));
+      final posDeadline = DateTime.now().add(const Duration(seconds: 10));
+      while (engine.currentState.position.inMilliseconds < 1000 &&
+          DateTime.now().isBefore(posDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
       await _pumpFrames(tester, count: 20, step: const Duration(milliseconds: 60));
+      final playerState =
+          root.container.read(intensivePlayerControllerProvider(playerWidget.request));
+      // ignore: avoid_print
+      print(
+        'ECHO_MAC_PLAYER_STATE posMs=${engine.currentState.position.inMilliseconds} '
+        'cues=${playerState.launchRequest.cues.length} '
+        'activeCueIndex=${playerState.activeCueIndex} '
+        'activeText=${playerState.activeCue?.text ?? "<null>"} '
+        'mode=${playerState.displayMode} '
+        'hidden=${playerState.isSubtitleHidden}',
+      );
 
       // Verify bilingual mode renders real EN + ZH SRT content.
       expect(find.textContaining('adorable', findRichText: true), findsWidgets);
