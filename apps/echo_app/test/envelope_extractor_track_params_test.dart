@@ -899,4 +899,224 @@ void main() {
     expect(res.errorOrNull!.code, EchoErrorCode.cancelled);
     expect(res.errorOrNull!.message, contains('锁屏或后台时间过长'));
   });
+
+  test(
+    'pipelined sparse VAD failure while next window PCM decode is in flight converts cleanly to Err with zero uncaught async Zone errors (PR #338 P1)',
+    () async {
+      final window1DecodeStarted = Completer<void>();
+      final window1DecodeRelease = Completer<void>();
+      var decodeCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          decodeCalls++;
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          if (decodeCalls == 2) {
+            window1DecodeStarted.complete();
+            await window1DecodeRelease.future;
+          }
+          await File(outPath).writeAsBytes(Uint8List(80000), flush: true);
+          return <String, Object?>{
+            'byteLength': 800000,
+            'actualStartMs': startMs,
+          };
+        }
+        return null;
+      });
+
+      final unhandledErrors = <Object>[];
+      Result<AudioSpeechEnvelope, EchoError>? result;
+
+      await runZonedGuarded(
+        () async {
+          final extractor = PlatformAudioEnvelopeExtractor(
+            channel: channel,
+            cacheDirectory: tempDir,
+            vadRunner: ({
+              required String pcmPath,
+              required int frameMs,
+              CancelToken? cancelToken,
+            }) async {
+              // Ensure window 1 decode has actually started overlapping before
+              // window 0 VAD rejects so the error completes while window 1
+              // native extraction is still in flight.
+              await window1DecodeStarted.future;
+              Future<void>.delayed(
+                const Duration(milliseconds: 40),
+                () {
+                  if (!window1DecodeRelease.isCompleted) {
+                    window1DecodeRelease.complete();
+                  }
+                },
+              );
+              throw StateError('simulated silero inference crash');
+            },
+          );
+
+          result = await extractor.extractSpeechEnvelope(
+            sourceUri: fakeMedia.path,
+            probeWindows: const <AudioProbeWindow>[
+              AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+              AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+            ],
+          );
+        },
+        (error, stackTrace) {
+          unhandledErrors.add(error);
+        },
+      );
+
+      expect(unhandledErrors, isEmpty);
+      expect(decodeCalls, 2);
+      expect(result, isNotNull);
+      expect(result!.isErr, isTrue);
+      expect(result!.errorOrNull!.code, EchoErrorCode.unknown);
+      expect(result!.errorOrNull!.message, contains('Silero VAD'));
+      expect(
+        result!.errorOrNull!.message,
+        contains('simulated silero inference crash'),
+      );
+    },
+  );
+
+  test(
+    'sparse model initialization failure stays inside Result boundary and returns Err instead of throwing (PR #338 P1)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        vadModelLoader: ({required Directory modelCacheDir}) async {
+          throw const FileSystemException('No space left on device');
+        },
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: const <AudioProbeWindow>[
+          AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+        ],
+      );
+
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, EchoErrorCode.unknown);
+      expect(res.errorOrNull!.message, contains('Silero VAD'));
+      expect(res.errorOrNull!.message, contains('No space left on device'));
+      expect(recordedCalls, isEmpty);
+    },
+  );
+
+  test(
+    'sparse path preserves desktop ffmpeg fallback on MissingPluginException (macOS parity) and respects D9/definitive-error boundaries (PR #338 P2)',
+    () async {
+      var channelCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        channelCalls++;
+        if (call.method == 'extractPcm16ToFile') {
+          throw MissingPluginException(
+            'No implementation found for method extractPcm16ToFile',
+          );
+        }
+        return null;
+      });
+
+      final fallbackRequests =
+          <({String sourcePath, int startMs, int maxDurationMs})>[];
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        ffmpegFallback: (
+          String sourcePath, {
+          required String outputPath,
+          int startMs = 0,
+          required int maxDurationMs,
+          CancelToken? cancelToken,
+        }) async {
+          fallbackRequests.add((
+            sourcePath: sourcePath,
+            startMs: startMs,
+            maxDurationMs: maxDurationMs,
+          ));
+          await File(outputPath).writeAsBytes(Uint8List(80000), flush: true);
+          return true;
+        },
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 1000, endMs: 9000),
+          ],
+          durationMs: 25000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      const primary = <AudioProbeWindow>[
+        AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+      ];
+
+      final okRes = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: primary,
+      );
+
+      expect(okRes.isOk, isTrue);
+      final env = okRes.valueOrNull!;
+      expect(env.isSparse, isTrue);
+      // Channel only probed once; once MissingPluginException is observed,
+      // remaining windows go directly to window-aware ffmpeg fallback.
+      expect(channelCalls, 1);
+      expect(fallbackRequests, hasLength(3));
+      expect(
+        fallbackRequests.map((r) => (r.startMs, r.maxDurationMs)).toList(),
+        <(int, int)>[(700000, 25000), (1800000, 25000), (2900000, 25000)],
+      );
+      expect(env.probeWindows.first.startMs, 700000);
+      expect(env.speechSpans.first.startMs, 701000);
+
+      // D9 guard: explicit audioTrackId/delayMs MUST NOT silently fall back to
+      // untargeted ffmpeg default stream.
+      fallbackRequests.clear();
+      final d9Res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        audioTrackId: '2',
+        probeWindows: primary,
+      );
+      expect(d9Res.isErr, isTrue);
+      expect(fallbackRequests, isEmpty);
+
+      // Definitive native error MUST NOT invoke ffmpeg fallback.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          throw PlatformException(code: 'NO_AUDIO_STREAM', message: 'none');
+        }
+        return null;
+      });
+      final noAudioRes = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: const <AudioProbeWindow>[
+          AudioProbeWindow(targetStartMs: 500000, durationMs: 25000),
+        ],
+      );
+      expect(noAudioRes.isErr, isTrue);
+      expect(noAudioRes.errorOrNull!.code, EchoErrorCode.notFound);
+      expect(fallbackRequests, isEmpty);
+    },
+  );
 }
