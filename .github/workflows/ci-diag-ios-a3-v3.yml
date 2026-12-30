@@ -1,0 +1,391 @@
+name: Diagnostic-Only iOS A.3 Subtitle Layout v3 (Exact Frames + Widget Copy)
+
+# Standalone 4-stage A.3 run (does NOT rerun A.1/A.2/B.1/B.2/Win/R/Mac):
+# - Restores exact `cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"` for widget_01..10.png
+# - Replaces lagging `simctl io screenshot` pipe with zero-lag timestamp capture + end-anchored
+#   ffmpeg frame extraction (`tool/ci/extract_layout_shots.py`) so sim_01..10 match foreground frames.
+# - Preserves ALL assertions (09!=10 widget AND sim, mic drop, verify-suite).
+on:
+  push:
+    branches:
+      - 'diag/ios-a3-v3-20261230'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-ios-a3-v3-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GROUP2_SUBTITLE_LAYOUT_TEST: integration_test/mobile_subtitle_layout_e2e_test.dart
+
+jobs:
+  ios-e2e-a3-layout:
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Restore imageio-ffmpeg cache
+        id: restore_ffmpeg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: Bootstrap workspace
+        run: flutter pub get
+      - name: Resolve short SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+      - name: Select iOS Simulator & disable hardware keyboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes || true
+          SIM_UDID=$(python3 "$GITHUB_WORKSPACE/tool/ci/select_ios_sim.py")
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          # Ensure the real on-screen iOS software keyboard opens on touch (#296).
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
+          SIM_UDID="$SIM_UDID" python3 -c '
+          import os, plistlib
+          p = os.path.expanduser("~/Library/Preferences/com.apple.iphonesimulator.plist")
+          d = {}
+          if os.path.exists(p):
+              try:
+                  with open(p, "rb") as f:
+                      d = plistlib.load(f)
+              except Exception:
+                  d = {}
+          d["ConnectHardwareKeyboard"] = False
+          dp = d.setdefault("DevicePreferences", {})
+          dev = dp.setdefault(os.environ["SIM_UDID"], {})
+          dev["ConnectHardwareKeyboard"] = False
+          os.makedirs(os.path.dirname(p), exist_ok=True)
+          with open(p, "wb") as f:
+              plistlib.dump(d, f)
+          '
+          # Do NOT boot the Simulator here: Run 52635477515 proved pre-booting
+          # before fixture prep and cold compile inflated fixture prep to 454s,
+          # pre-Building SPM/xcodebuild to 313-458s (vs 59.4s without Simulator),
+          # and pod install to 24.8-58.3s (vs 3.7s without Simulator).
+      - name: Prepare Group A ffmpeg & MKV fixtures
+        id: prep_group_a
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=tool/ci/ios_e2e_harness.sh
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          STATE_DIR="$RUNNER_TEMP/echo_group_a_state"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_align"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "prepare_group_a_fixtures"
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_group_a_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+              echo "ffmpeg_venv_created=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          test -x "$FFMPEG"
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$FIX_DIR/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$FIX_DIR/echo_ios_dd51.mkv"
+          test -s "$FIX_DIR/echo_ios_dd51.mkv"
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=50" \
+            -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=50,volume=0.06" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[1:a]aformat=channel_layouts=stereo[bgm];[2:a]aresample=48000,adelay=3000:all=1[a1];[3:a]aresample=48000,adelay=7800:all=1[a2];[4:a]aresample=48000,adelay=17900:all=1[a3];[5:a]aresample=48000,adelay=22600:all=1[a4];[6:a]aresample=48000,adelay=34800:all=1[a5];[7:a]aresample=48000,adelay=41200:all=1[a6];[1:a][a1][a2][a3][a4][a5][a6]amix=inputs=7:duration=longest:normalize=0,aformat=channel_layouts=5.1[speechbgm51]" \
+            -map 0:v:0 -map "[bgm]" -map "[speechbgm51]" \
+            -c:v mpeg4 -q:v 10 -t 50 \
+            -c:a:0 aac -b:a:0 96k -metadata:s:a:0 language=und -metadata:s:a:0 title="Music Only" \
+            -c:a:1 ac3 -b:a:1 384k -metadata:s:a:1 language=eng -metadata:s:a:1 title="English DD5.1 + BGM" \
+            "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          test -s "$FIX_DIR/echo_ios_multitrack_bgm.mkv"
+          T1=$(date +%s)
+          echo "GROUP_A_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "GROUP_A_FIXTURE_PREP_SEC=$((T1 - T0))" >> "$GITHUB_ENV"
+          echo "Prepared Group A fixtures in $((T1 - T0))s"
+      - name: Save imageio-ffmpeg cache
+        if: success() && steps.restore_ffmpeg_cache.outputs.cache-hit != 'true' && steps.prep_group_a.outputs.ffmpeg_venv_created == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+      - name: '[subtitle_layout] Stage 1: Cold build iOS Simulator app'
+        id: build
+        if: ${{ !cancelled() && env.SIM_UDID != '' }}
+        timeout-minutes: 16
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_a3_build.XXXXXX)
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$TMP_WORK/state" "$OUT_DIR" "$SIM_UDID"
+          trap 'rm -rf "$TMP_WORK"' EXIT
+          GROUP2_TEST="${GROUP2_SUBTITLE_LAYOUT_TEST:-integration_test/mobile_subtitle_layout_e2e_test.dart}"
+          test -f "$GROUP2_TEST"
+          T0=$(date +%s)
+          set +e
+          ci_e2e_run_bounded 900 15 "ios_subtitle_layout_build" \
+            --pid-file "$TMP_WORK/state/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target="$GROUP2_TEST" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+          echo "BUILD_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+          test "$RC" = "0"
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+
+      - name: '[subtitle_layout] Stage 2: Boot iOS Simulator with GUI'
+        id: boot
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_a3_boot.XXXXXX)
+          ci_e2e_init "$TMP_WORK/state" "$OUT_DIR" "$SIM_UDID"
+          trap 'rm -rf "$TMP_WORK"' EXIT
+          T0=$(date +%s)
+          ci_e2e_run_bounded 60 10 "simctl_boot_subtitle" -- \
+            xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          set +e
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus_subtitle" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          RC=$?
+          set -e
+          echo "BOOT_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+          tail -n 15 "$OUT_DIR/bootstatus.log" || true
+          if [ "$RC" != "0" ]; then
+            ci_e2e_run_bounded 20 5 "simctl_shutdown_subtitle" -- \
+              xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+            exit "$RC"
+          fi
+
+      - name: '[subtitle_layout] Stage 3: Standalone simctl install (300s bound)'
+        id: install
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 6
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_a3_inst.XXXXXX)
+          ci_e2e_init "$TMP_WORK/state" "$OUT_DIR" "$SIM_UDID"
+          trap 'rm -rf "$TMP_WORK"' EXIT
+          APP_PATH="build/ios/iphonesimulator/Runner.app"
+          test -f "$APP_PATH/Info.plist"
+          T0=$(date +%s)
+          set +e
+          ci_e2e_run_bounded 300 15 "simctl_install_subtitle" \
+            --summary-json "$OUT_DIR/install_timeout_summary.json" \
+            -- xcrun simctl install "$SIM_UDID" "$APP_PATH" >"$OUT_DIR/install.log" 2>&1
+          RC=$?
+          set -e
+          INST_SEC=$(( $(date +%s) - T0 ))
+          echo "INSTALL_SEC=$INST_SEC" >> "$GITHUB_ENV"
+          echo "[INSTALL] suite=subtitle_layout rc=$RC sec=${INST_SEC}s"
+          cat "$OUT_DIR/install.log" || true
+          exit "$RC"
+
+      - name: '[subtitle_layout] Stage 4: Launch (--skip-install) + widget copy + ffmpeg frames + verify-suite'
+        id: drive
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.SIM_UDID != '' }}
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          TMP_WORK=$(mktemp -d /tmp/echo_a3_drive.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          REC_PID_FILE="$STATE_DIR/sim_rec.pid"
+          mkdir -p "$OUT_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          GROUP2_TEST="${GROUP2_SUBTITLE_LAYOUT_TEST:-integration_test/mobile_subtitle_layout_e2e_test.dart}"
+          DRIVE_OUTCOME="skipped"
+          VERIFY_OUTCOME="skipped"
+          DRIVE_SEC=""
+          cleanup() {
+            local rc=$?
+            ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            if [ "$rc" != "0" ] && [ ! -s "$OUT_DIR/ios_sim_final_screen.png" ]; then
+              ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+                xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+            fi
+            rm -rf "$TMP_WORK"
+            python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
+              --suite subtitle_layout \
+              --out-dir "$OUT_DIR" \
+              --sha "$CHECKOUT_SHA" \
+              --tree-sha "$TREE_SHA" \
+              --run-id "${GITHUB_RUN_ID:-}" \
+              --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
+              --event "${GITHUB_EVENT_NAME:-}" \
+              --ref "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}" \
+              --pr-head-sha "" \
+              --job-status "$( [ "$rc" = "0" ] && echo success || echo failure )" \
+              --build-outcome "success" \
+              --bootstatus-outcome "success" \
+              --drive-outcome "$DRIVE_OUTCOME" \
+              --verify-outcome "$VERIFY_OUTCOME" \
+              --build-sec "${BUILD_SEC:-}" \
+              --bootstatus-sec "${BOOT_SEC:-}" \
+              --drive-sec "$DRIVE_SEC" \
+              --fixture-cache-hit "" >/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          T0=$(date +%s)
+          DRIVE_RC=0
+          set +e
+          ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
+          ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
+          ci_e2e_run_bounded 375 15 "ios_subtitle_layout_e2e" \
+            --pid-file "$STATE_DIR/drive.pid" \
+            --summary-json "$OUT_DIR/timeout_summary.json" \
+            -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+              --udid "$SIM_UDID" \
+              --app-path build/ios/iphonesimulator/Runner.app \
+              --driver test_driver/integration_test.dart \
+              --target "$GROUP2_TEST" \
+              --skip-install \
+              --total-budget 360 \
+              --launch-timeout 90 \
+              --min-drive-budget 150 \
+              --drive-timeout 300 \
+              --max-attempts 2 \
+              --summary-json "$OUT_DIR/launch_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log" | python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" watch \
+              --meta-json "$OUT_DIR/sim_shots_ts.json" \
+              --start-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' start-recorder '$SIM_UDID' '$OUT_DIR/ios_layout_session.mp4' '$REC_PID_FILE' '$OUT_DIR/sim_rec.log' >/dev/null || true" \
+              --stop-cmd "bash '$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh' stop-recorder '$REC_PID_FILE' 8 || true"
+          DRIVE_RC=${PIPESTATUS[0]}
+          set -e
+          DRIVE_SEC=$(( $(date +%s) - T0 ))
+          ci_e2e_stop_recorder "$REC_PID_FILE" 8 || true
+          DRIVE_OUTCOME=$( [ "$DRIVE_RC" = "0" ] && echo success || echo failure )
+          APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data 2>/dev/null || true)
+          echo "[WIDGET_COPY] APP_DATA=$APP_DATA"
+          if [ -n "$APP_DATA" ] && [ -d "$APP_DATA/Documents/echo_layout_shots" ]; then
+            cp -R "$APP_DATA/Documents/echo_layout_shots/." "$OUT_DIR/"
+            ls -la "$OUT_DIR"/widget_*.png || true
+          else
+            echo "[WIDGET_COPY] WARNING: missing $APP_DATA/Documents/echo_layout_shots"
+          fi
+          if [ -s "$OUT_DIR/ios_layout_session.mp4" ] && [ -s "$OUT_DIR/sim_shots_ts.json" ]; then
+            if command -v ffmpeg >/dev/null 2>&1; then
+              EXTRACT_FFMPEG=$(command -v ffmpeg)
+            else
+              EXTRACT_FFMPEG=$("$HOME/.cache/echo-ffmpeg-venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' 2>/dev/null || true)
+            fi
+            if [ -n "${EXTRACT_FFMPEG:-}" ] && [ -x "$EXTRACT_FFMPEG" ]; then
+              python3 "$GITHUB_WORKSPACE/tool/ci/extract_layout_shots.py" extract \
+                --ffmpeg "$EXTRACT_FFMPEG" \
+                --video "$OUT_DIR/ios_layout_session.mp4" \
+                --meta-json "$OUT_DIR/sim_shots_ts.json" \
+                --out-dir "$OUT_DIR"
+            else
+              echo "[LAYOUT_SHOTS] ERROR: ffmpeg unavailable" >&2
+              exit 1
+            fi
+          fi
+          ci_e2e_run_bounded 15 3 "subtitle_final_screenshot" -- \
+            xcrun simctl io "$SIM_UDID" screenshot "$OUT_DIR/ios_sim_final_screen.png" </dev/null >/dev/null 2>&1 || true
+          if [ "$DRIVE_RC" != "0" ]; then
+            exit "$DRIVE_RC"
+          fi
+          VERIFY_RC=0
+          BUILD_OUTCOME="success"
+          BOOT_OUTCOME="success"
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
+            --suite subtitle_layout \
+            --out-dir "$OUT_DIR" \
+            --build-outcome "$BUILD_OUTCOME" \
+            --bootstatus-outcome "$BOOT_OUTCOME" \
+            --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
+
+          if [ "$VERIFY_RC" = "0" ]; then
+            # Extra fail-closed guard: widget_09!=10 AND sim_09!=10
+            python3 - "$OUT_DIR" <<'PY' || VERIFY_RC=1
+import hashlib, os, sys
+d = sys.argv[1]
+def h(name):
+    p = os.path.join(d, name)
+    return hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else ""
+w9, w10 = h("widget_09_landscape_fullscreen_visible.png"), h("widget_10_landscape_fullscreen_hidden.png")
+s9, s10 = h("sim_09_landscape_fullscreen_visible.png"), h("sim_10_landscape_fullscreen_hidden.png")
+print(f"[A3_SHOT_HASH] w9={w9[:12]} w10={w10[:12]} s9={s9[:12]} s10={s10[:12]}")
+assert w9 and w10 and w9 != w10, "widget_09/10 missing or identical"
+assert s9 and s10 and s9 != s10, "sim_09/10 missing or identical"
+PY
+          fi
+          VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
+          exit "$VERIFY_RC"
+
+      - name: '[subtitle_layout] Upload full evidence'
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-ios-e2e-a3-v3-${{ env.SHORT_SHA || github.run_id }}
+          path: |
+            dist/e2e/group2_subtitle_layout/
+          if-no-files-found: warn
+          retention-days: 7
