@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -44,23 +45,43 @@ const String _screenshotDirPath = String.fromEnvironment('ECHO_SCREENSHOT_DIR');
 
 Future<Uint8List> _loadSyntheticVideoBytes() async {
   if (_testVideoUrl.isNotEmpty) {
-    final client = HttpClient()..findProxy = ((_) => 'DIRECT');
-    try {
-      final req = await client.getUrl(Uri.parse(_testVideoUrl));
-      final res = await req.close();
-      if (res.statusCode != HttpStatus.ok) {
-        throw HttpException(
-          'Failed to fetch ECHO_TEST_VIDEO_URL: HTTP ${res.statusCode}',
-        );
+    final uri = Uri.parse(_testVideoUrl);
+    Object? lastError;
+    for (var attempt = 1; attempt <= 10; attempt++) {
+      final client = HttpClient()
+        ..findProxy = ((_) => 'DIRECT')
+        ..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await client.getUrl(uri);
+        final res = await req.close().timeout(const Duration(seconds: 30));
+        if (res.statusCode != HttpStatus.ok) {
+          throw HttpException(
+            'Failed to fetch ECHO_TEST_VIDEO_URL: HTTP ${res.statusCode}',
+          );
+        }
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in res) {
+          builder.add(chunk);
+        }
+        return builder.takeBytes();
+      } on SocketException catch (e) {
+        lastError = e;
+        // ignore: avoid_print
+        print('[E2E_297] _loadSyntheticVideoBytes attempt=$attempt retry: $e');
+      } on TimeoutException catch (e) {
+        lastError = e;
+        // ignore: avoid_print
+        print('[E2E_297] _loadSyntheticVideoBytes attempt=$attempt retry: $e');
+      } finally {
+        client.close(force: true);
       }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in res) {
-        builder.add(chunk);
+      if (attempt < 10) {
+        await Future<void>.delayed(const Duration(seconds: 3));
       }
-      return builder.takeBytes();
-    } finally {
-      client.close(force: true);
     }
+    throw StateError(
+      'Failed to fetch ECHO_TEST_VIDEO_URL after 10 attempts ($uri): $lastError',
+    );
   }
   return File(_testVideoPath).readAsBytes();
 }
