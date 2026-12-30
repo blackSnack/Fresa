@@ -852,7 +852,8 @@ jobs:
           set +e
           ci_e2e_run_bounded 60 10 "simctl_boot_smb_align" -- \
             xcrun simctl boot "$SIM_UDID" || true
-          ci_e2e_run_bounded 240 10 "simctl_bootstatus_smb_align" -- \
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus_smb_align" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?
           set -e
@@ -1512,7 +1513,8 @@ jobs:
           set +e
           ci_e2e_run_bounded 60 10 "simctl_boot_playback" -- \
             xcrun simctl boot "$SIM_UDID" || true
-          ci_e2e_run_bounded 240 10 "simctl_bootstatus_playback" -- \
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus_playback" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b
           BOOT_RC=$?
           set -e
