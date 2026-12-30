@@ -189,6 +189,26 @@ class TestE2EEvidence(unittest.TestCase):
         )
         self.assertEqual(report["status"], "ENV_BLOCKED")
 
+    def test_clip_save_late_probe_audio_unavailable_is_env_blocked_not_pass(self) -> None:
+        out_dir = os.path.join(self.root, "group3_clip_save")
+        _write_ok_timeouts(out_dir)
+        _write_ok_driver_stats(out_dir, lines=94)
+        _write_file(
+            os.path.join(out_dir, "test.log"),
+            "[E131] Step 1: Local\n[E131] Step 6: Cold restart\nE131_E2E_EVIDENCE platform=ios\n"
+            "[E131_REAL_AUDIO_GATE] probe platform=ios currentAo= audioDevice=auto positionMs=0 "
+            "durationMs=2461 error=Could not open/initialize audio device -> no sound.\n",
+        )
+        report = ev.verify_suite(
+            suite="clip_save",
+            out_dir=out_dir,
+            evidence_dir=out_dir,
+            build_outcome="success",
+            bootstatus_outcome="success",
+            drive_outcome="failure",
+        )
+        self.assertEqual(report["status"], "ENV_BLOCKED")
+
     def test_aggregate_ios_pass_and_negative_controls(self) -> None:
         base = os.path.join(self.root, "e2e")
         sha = "a" * 40

@@ -142,6 +142,17 @@ def _opt_int(val: Optional[str]) -> Optional[int]:
     return int(s) if s.isdigit() else None
 
 
+def _is_clip_sim_audio_env_blocked(log_text: str) -> bool:
+    if "[E131_REAL_AUDIO_GATE] status=PASS" in log_text:
+        return False
+    if "[E131_REAL_AUDIO_GATE] status=ENV_BLOCKED" in log_text:
+        return True
+    return (
+        "[E131_REAL_AUDIO_GATE] probe platform=ios" in log_text
+        and "Could not open/initialize audio device" in log_text
+    )
+
+
 def _check_timeout_summary(path: str, errors: List[str], label: str) -> Optional[Dict[str, Any]]:
     if not path or not os.path.exists(path):
         errors.append(f"missing {label} timeout summary: {path}")
@@ -232,7 +243,10 @@ def verify_suite(
     marker_checks: Dict[str, bool] = {}
     env_blocked = False
     eb_marker = spec.get("env_blocked_marker")
-    if eb_marker and eb_marker in log_text and "[E131_REAL_AUDIO_GATE] status=PASS" not in log_text:
+    if suite == "clip_save" and _is_clip_sim_audio_env_blocked(log_text):
+        env_blocked = True
+        errors.append(f"real-audio gate reported ENV_BLOCKED marker: {eb_marker}")
+    elif eb_marker and eb_marker in log_text and "[E131_REAL_AUDIO_GATE] status=PASS" not in log_text:
         env_blocked = True
         errors.append(f"real-audio gate reported ENV_BLOCKED marker: {eb_marker}")
 
@@ -618,7 +632,7 @@ def aggregate_ios(
                             mchecks.get("[E131] Step 1:") is True
                             and mchecks.get("[E131] Step 6:") is True
                             and "E131_E2E_EVIDENCE platform=ios" in clip_log
-                            and "[E131_REAL_AUDIO_GATE] status=ENV_BLOCKED" in clip_log
+                            and _is_clip_sim_audio_env_blocked(clip_log)
                         ):
                             clip_sim_env_blocked_ok = True
                             entry["sim_steps_1_to_6"] = "PASS"
