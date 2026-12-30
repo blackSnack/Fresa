@@ -235,6 +235,26 @@ class TestScopeResolverOnRealRepo(unittest.TestCase):
         # Adaptive parallelism: 2 flutter packages -> -j 2
         self.assertIn("-j 2", dry["planned_packages"][0]["command"])
 
+    def test_smb_strict_runner_resolves_relative_out_dir_before_chdir(self) -> None:
+        # Regression for run 52779399527: relative out_dir broke dart test --file-reporter=json:<rel>.
+        rel_out = Path("build") / "_tmp_smb_strict_rel_test"
+        abs_out = (REPO_ROOT / rel_out).resolve()
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(REPO_ROOT)
+            res = runner._run_smb_strict_signature_tests(REPO_ROOT, rel_out)
+            self.assertEqual(res["status"], "PASS", res.get("output", "")[-500:])
+            counts = res.get("strict_counts") or {}
+            self.assertGreater(counts.get("passed_count", 0), 0)
+            self.assertEqual(counts.get("failed_count"), 0)
+            self.assertEqual(counts.get("skipped_count"), 0)
+            self.assertTrue((abs_out / "smb_connect_strict_signature_tests.ndjson").is_file())
+        finally:
+            os.chdir(orig_cwd)
+            if abs_out.exists():
+                import shutil
+                shutil.rmtree(abs_out, ignore_errors=True)
+
 
 class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
     """Tests newly added modules in arbitrary directories & fail-closed fallbacks on synthetic repos."""

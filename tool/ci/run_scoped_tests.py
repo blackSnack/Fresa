@@ -126,6 +126,7 @@ def _run_one_package(
 def _run_smb_strict_signature_tests(repo_root: Path, out_dir: Path, dart_bin: str = "dart") -> Dict[str, Any]:
     pkg_dir = repo_root / "third_party" / "smb_connect"
     req_test = pkg_dir / "test" / "smb2_signature_padding_test.dart"
+    out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     ndjson_path = out_dir / "smb_connect_strict_signature_tests.ndjson"
     summary_path = out_dir / "smb_connect_strict_signature_tests.json"
@@ -263,6 +264,7 @@ def execute_plan(
     flutter_bin: str = "flutter",
     dry_run: bool = False,
 ) -> Dict[str, Any]:
+    out_dir = out_dir.resolve()
     graph = sr._discover_repo_graph(repo_root)
     targets_map: Dict[str, Any] = plan.get("package_test_targets") or {}
 
@@ -280,6 +282,15 @@ def execute_plan(
             dart_sqlite.append((pkg, target))
         else:
             dart_plain.append((pkg, target))
+
+    # Longest-Processing-Time-First scheduling so large packages (echo_app,
+    # feature_player) start at t=0 and never create a serial tail.
+    flutter_pkgs.sort(
+        key=lambda item: (
+            -(len(item[0].test_files) if item[1] == "ALL" else len(item[1])),
+            item[0].name,
+        )
+    )
 
     # Adaptive Flutter parallelism on 4-core runners
     if len(flutter_pkgs) <= 1:
