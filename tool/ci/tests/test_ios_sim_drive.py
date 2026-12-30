@@ -525,6 +525,137 @@ class TestIosSimDrive(unittest.TestCase):
                 persisted = json.loads(fh.read())
             self.assertEqual(persisted["status"], "timeout")
 
+    def test_intermediate_summary_flushed_before_slow_cleanup_and_never_ok(self) -> None:
+        secret = "DO_NOT_LEAK_CLEANUP="
+        observed_during_cleanup: List[dict[str, Any]] = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = os.path.join(tmp, "launch_summary.json")
+
+            class _SlowCleanupOps(_FakeSimOps):
+                def terminate_app(
+                    self,
+                    udid: str,
+                    bundle_id: str,
+                    xcrun_bin: str = "xcrun",
+                    timeout_sec: float = 5.0,
+                ) -> int:
+                    if self.drive_cmds and os.path.isfile(summary_path):
+                        with open(summary_path, encoding="utf-8") as fh:
+                            observed_during_cleanup.append(json.loads(fh.read()))
+                    return 0
+
+            ops = _SlowCleanupOps(
+                launch_scripts=[[f"The Dart VM service is listening on http://127.0.0.1:55530/{secret}/"]],
+                drive_result=(0, False, 5.5),
+            )
+            rc, final_summary = drv.execute_ios_sim_drive(
+                udid="UDID-SC",
+                app_path="Runner.app",
+                target="integration_test/playback_progress_e2e_test.dart",
+                summary_json_path=summary_path,
+                ops=ops,
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(observed_during_cleanup, "expected summary flush before cleanup")
+            mid = observed_during_cleanup[0]
+            self.assertFalse(mid["complete"])
+            self.assertNotEqual(mid["status"], "ok")
+            self.assertEqual(mid["drive_exit_code"], 0)
+            self.assertNotIn(secret, json.dumps(mid))
+            self.assertTrue(final_summary["complete"])
+            self.assertEqual(final_summary["status"], "ok")
+
+    def test_drive_exception_flushes_failed_summary_and_reraises(self) -> None:
+        secret = "EXC_SECRET_TOK="
+
+        class _ExplodingDriveOps(_FakeSimOps):
+            def run_flutter_drive(
+                self, cmd: List[str], timeout_sec: float, grace_sec: float
+            ) -> Tuple[int, bool, float]:
+                raise RuntimeError(f"boom connecting to http://127.0.0.1:55531/{secret}/")
+
+        ops = _ExplodingDriveOps(
+            launch_scripts=[[f"The Dart VM service is listening on http://127.0.0.1:55531/{secret}/"]],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = os.path.join(tmp, "launch_summary.json")
+            with self.assertRaises(RuntimeError):
+                drv.execute_ios_sim_drive(
+                    udid="UDID-EXC",
+                    app_path="Runner.app",
+                    target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
+                    summary_json_path=summary_path,
+                    ops=ops,
+                )
+            with open(summary_path, encoding="utf-8") as fh:
+                raw = fh.read()
+            self.assertNotIn(secret, raw)
+            persisted = json.loads(raw)
+            self.assertTrue(persisted["complete"])
+            self.assertEqual(persisted["status"], "failed")
+            self.assertEqual(ops.closed, 1)
+
+    def test_retry_budget_recomputed_after_retry_cleanup(self) -> None:
+        import time as _time
+
+        stale_uri = "http://127.0.0.1:55540/stale=/"
+
+        class _SlowRetryCleanupOps(_FakeSimOps):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self._term_calls = 0
+
+            def terminate_app(
+                self,
+                udid: str,
+                bundle_id: str,
+                xcrun_bin: str = "xcrun",
+                timeout_sec: float = 5.0,
+            ) -> int:
+                self._term_calls += 1
+                # On retry cleanup (call after attempt 1 failed), burn 0.6s so remaining
+                # non-drive budget drops below retry_min_sec.
+                if self._term_calls >= 3:
+                    _time.sleep(0.6)
+                return 0
+
+        ops = _SlowRetryCleanupOps(
+            launch_scripts=[
+                [f"The Dart VM service is listening on {stale_uri}"],
+                [f"The Dart VM service is listening on http://127.0.0.1:55541/unused=/"],
+            ],
+        )
+        orig_wait = drv.wait_for_tcp_reachable
+        drv.wait_for_tcp_reachable = lambda _ops, _uri, **_kw: False
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                summary_path = os.path.join(tmp, "launch_summary.json")
+                rc, summary = drv.execute_ios_sim_drive(
+                    udid="UDID-RC",
+                    app_path="Runner.app",
+                    target="integration_test/playback_progress_e2e_test.dart",
+                    total_budget_sec=106.0,
+                    min_drive_budget_sec=90.0,
+                    retry_min_sec=15.8,
+                    max_attempts=2,
+                    summary_json_path=summary_path,
+                    ops=ops,
+                )
+                self.assertEqual(rc, 124)
+                self.assertEqual(summary["status"], "timeout")
+                self.assertEqual(len(summary["attempts"]), 1)
+                self.assertIn(
+                    "insufficient_budget_after_retry_cleanup",
+                    summary["retry_skipped_reason"] or "",
+                )
+                with open(summary_path, encoding="utf-8") as fh:
+                    persisted = json.loads(fh.read())
+                self.assertTrue(persisted["complete"])
+                self.assertEqual(persisted["status"], "timeout")
+        finally:
+            drv.wait_for_tcp_reachable = orig_wait
+
 
 if __name__ == "__main__":
     unittest.main()

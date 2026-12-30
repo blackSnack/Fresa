@@ -552,7 +552,7 @@ class SimOps:
             return lines
 
         def close_fn() -> None:
-            _reap_proc_group(proc, grace_sec=5.0)
+            _reap_proc_group(proc, grace_sec=2.0)
             try:
                 os.close(master_fd)
             except OSError:
@@ -630,7 +630,7 @@ class SimOps:
         pump_thread.start()
 
         timed_out = False
-        reap_grace = max(0.5, min(grace_sec, 5.0))
+        reap_grace = max(0.5, min(grace_sec, 3.0))
         deadline = time.monotonic() + max(1.0, timeout_sec)
         while proc.poll() is None:
             if time.monotonic() >= deadline:
@@ -785,7 +785,7 @@ def discover_vm_service_attempt(
                 )
                 crashes = ops.find_crash_reports(app_name, wall_start)
                 close_fn()
-                ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=5.0)
+                ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
                 return (
                     AttemptResult(
                         attempt=attempt,
@@ -845,7 +845,7 @@ def discover_vm_service_attempt(
 
         crashes = ops.find_crash_reports(app_name, wall_start)
         close_fn()
-        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=5.0)
+        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
         return (
             AttemptResult(
                 attempt=attempt,
@@ -859,7 +859,7 @@ def discover_vm_service_attempt(
         )
     except BaseException:
         close_fn()
-        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=5.0)
+        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
         raise
 
 
@@ -910,7 +910,8 @@ def execute_ios_sim_drive(
         "bundle_id": bundle_id,
         "target": target,
         "driver": driver,
-        "status": "failed",
+        "status": "in_progress",
+        "complete": False,
         "total_budget_sec": round(total_budget_sec, 3),
         "min_drive_budget_sec": round(min_drive_budget_sec, 3),
         "max_attempts": max_attempts,
@@ -933,7 +934,20 @@ def execute_ios_sim_drive(
         "error": None,
     }
 
+    def _flush_progress(*, status_override: Optional[str] = None) -> None:
+        if status_override is not None:
+            # Intermediate snapshots must never claim "ok" before cleanup completes.
+            summary["status"] = "in_progress" if status_override == "ok" else status_override
+        summary["complete"] = False
+        if summary.get("error"):
+            summary["error"] = redact_text_vm_service_uris(str(summary["error"]))
+        summary["total_sec"] = round(time.monotonic() - t_total, 3)
+        summary["remaining_sec_at_end"] = round(_remaining(), 3)
+        if summary_json_path:
+            _atomic_write_json(summary_json_path, summary)
+
     def _finalize(rc: int) -> Tuple[int, Dict[str, Any]]:
+        summary["complete"] = True
         if summary.get("error"):
             summary["error"] = redact_text_vm_service_uris(str(summary["error"]))
         summary["total_sec"] = round(time.monotonic() - t_total, 3)
@@ -987,6 +1001,7 @@ def execute_ios_sim_drive(
         summary["error"] = f"simctl install failed (rc={inst_rc}): {inst_out[:500]}"
         _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
         return _finalize(inst_rc if inst_rc != 0 else 1)
+    _flush_progress(status_override="in_progress")
 
     # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`,
     # strictly never dipping into `min_drive_budget_sec`.
@@ -994,19 +1009,19 @@ def execute_ios_sim_drive(
     discovered: Optional[AttemptResult] = None
     attempts_list: List[AttemptResult] = []
     for attempt in range(1, max(1, max_attempts) + 1):
-        available_for_launch = max(0.0, _remaining() - min_drive_budget_sec)
-        effective_launch_timeout = min(launch_timeout_sec, available_for_launch)
-        if attempt == 1 and effective_launch_timeout < 1.0:
+        # Quick pre-check before spending time on retry cleanup.
+        pre_available = max(0.0, _remaining() - min_drive_budget_sec)
+        if attempt == 1 and min(launch_timeout_sec, pre_available) < 1.0:
             summary["retry_skipped_reason"] = "insufficient_budget_before_attempt_1"
             summary["error"] = (
                 f"insufficient total budget ({_remaining():.1f}s left) for launch while "
                 f"preserving min_drive_budget={min_drive_budget_sec:.1f}s"
             )
             break
-        if attempt > 1 and effective_launch_timeout < retry_min_sec:
+        if attempt > 1 and min(launch_timeout_sec, pre_available) < retry_min_sec:
             summary["retry_skipped_reason"] = (
                 f"insufficient_budget_preserving_drive "
-                f"(available={available_for_launch:.1f}s < retry_min={retry_min_sec:.1f}s, "
+                f"(available={pre_available:.1f}s < retry_min={retry_min_sec:.1f}s, "
                 f"reserved_drive={min_drive_budget_sec:.1f}s)"
             )
             _log_stderr(f"[IOS_SIM_DRIVE] skipping retry: {summary['retry_skipped_reason']}")
@@ -1017,8 +1032,20 @@ def execute_ios_sim_drive(
                 udid,
                 bundle_id,
                 xcrun_bin=xcrun_bin,
-                timeout_sec=min(5.0, max(0.5, _remaining())),
+                timeout_sec=min(3.0, max(0.5, _remaining())),
             )
+        # Recompute remaining non-drive budget AFTER retry cleanup so cleanup
+        # overhead is charged to the shared monotonic deadline, never drive budget.
+        available_for_launch = max(0.0, _remaining() - min_drive_budget_sec)
+        effective_launch_timeout = min(launch_timeout_sec, available_for_launch)
+        if attempt > 1 and effective_launch_timeout < retry_min_sec:
+            summary["retry_skipped_reason"] = (
+                f"insufficient_budget_after_retry_cleanup "
+                f"(available={available_for_launch:.1f}s < retry_min={retry_min_sec:.1f}s, "
+                f"reserved_drive={min_drive_budget_sec:.1f}s)"
+            )
+            _log_stderr(f"[IOS_SIM_DRIVE] skipping retry: {summary['retry_skipped_reason']}")
+            break
         res, close_fn = discover_vm_service_attempt(
             ops=active_ops,
             attempt=attempt,
@@ -1030,6 +1057,12 @@ def execute_ios_sim_drive(
             xcrun_bin=xcrun_bin,
         )
         attempts_list.append(res)
+        summary["attempts"] = [a.to_public_dict() for a in attempts_list]
+        _flush_progress(
+            status_override="in_progress"
+            if res.status == "ok"
+            else ("timeout" if res.status == "timeout" else "failed")
+        )
         if res.status == "ok" and res.vm_service_uri:
             discovered = res
             active_close = close_fn
@@ -1064,17 +1097,19 @@ def execute_ios_sim_drive(
     effective_drive_timeout = min(drive_timeout_sec, _remaining())
     summary["drive_timeout_effective_sec"] = round(effective_drive_timeout, 3)
     if effective_drive_timeout < 1.0:
-        if active_close is not None:
-            active_close()
-        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
-        active_ops.reap_stale_log_streams(udid)
         summary["status"] = "timeout"
         summary["error"] = (
             f"shared total budget exhausted before flutter drive "
             f"(remaining={_remaining():.2f}s)"
         )
+        _flush_progress(status_override="timeout")
+        if active_close is not None:
+            active_close()
+        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
+        active_ops.reap_stale_log_streams(udid)
         return _finalize(124)
 
+    _flush_progress(status_override="in_progress")
     drive_cmd = build_flutter_drive_attach_command(
         vm_service_uri=discovered.vm_service_uri,
         udid=udid,
@@ -1088,28 +1123,49 @@ def execute_ios_sim_drive(
         f"{redact_vm_service_uri(discovered.vm_service_uri)} target={target} "
         f"(budget={effective_drive_timeout:.1f}s)"
     )
+    drive_rc = 1
+    timed_out = False
+    drive_sec = 0.0
+    drive_exc: Optional[BaseException] = None
     try:
         drive_rc, timed_out, drive_sec = active_ops.run_flutter_drive(
             drive_cmd,
             timeout_sec=effective_drive_timeout,
             grace_sec=grace_sec,
         )
+    except BaseException as exc:
+        drive_exc = exc
+        summary["status"] = "failed"
+        summary["error"] = f"flutter drive raised exception: {exc}"
+        _flush_progress(status_override="failed")
+    else:
+        summary["drive_sec"] = round(drive_sec, 3)
+        summary["drive_exit_code"] = drive_rc
+        summary["drive_timed_out"] = timed_out
+        if timed_out:
+            summary["error"] = f"flutter drive timed out after {effective_drive_timeout:.1f}s"
+            _flush_progress(status_override="timeout")
+        elif drive_rc != 0:
+            summary["error"] = f"flutter drive exited with code {drive_rc}"
+            _flush_progress(status_override="failed")
+        else:
+            # Flush redacted intermediate snapshot (complete=False, never "ok") BEFORE
+            # cleanup so even a slow/killed cleanup leaves durable evidence.
+            _flush_progress(status_override="in_progress")
     finally:
         if active_close is not None:
             active_close()
-        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=3.0)
         active_ops.reap_stale_log_streams(udid)
 
-    summary["drive_sec"] = round(drive_sec, 3)
-    summary["drive_exit_code"] = drive_rc
-    summary["drive_timed_out"] = timed_out
+    if drive_exc is not None:
+        _finalize(1)
+        raise drive_exc
     if timed_out:
         summary["status"] = "timeout"
-        summary["error"] = f"flutter drive timed out after {effective_drive_timeout:.1f}s"
         return _finalize(124)
     if drive_rc != 0:
         summary["status"] = "failed"
-        summary["error"] = f"flutter drive exited with code {drive_rc}"
         return _finalize(drive_rc)
 
     summary["status"] = "ok"
