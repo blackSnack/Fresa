@@ -1871,23 +1871,76 @@ final class RehearsalUITests: XCTestCase {
                 result["auto_align_button_found"] = false
             }
             writeText(app.debugDescription, name: "g3_subtitle_sheet_hierarchy.txt")
-            // Dismiss the subtitle sheet via its verified close button (`关闭`).
-            if let closeBtn = waitForExactButton(app, label: "关闭", timeout: 3.0) {
-                closeBtn.tap()
-                sleep(1)
-                result["subtitle_sheet_close_tapped"] = true
-            } else {
-                result["subtitle_sheet_close_tapped"] = false
+            // Dismiss the subtitle sheet: Flutter Tooltip+Semantics renders `关闭\n关闭`
+            // (and an auto-align toast may simultaneously render `关闭提示\n关闭` at y < 150).
+            var sheetCloseTapped = false
+            if let buttons = snapshotDescendants(app, matching: .button) {
+                let appFrame = app.frame
+                for node in buttons {
+                    let lbl = node.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isClose = lbl == "关闭" || lbl == "关闭\n关闭"
+                    let f = node.frame
+                    if isClose && !lbl.contains("关闭提示") && isValidRect(f) && f.minY > 150 {
+                        let originX = isValidRect(appFrame) ? appFrame.minX : 0
+                        let originY = isValidRect(appFrame) ? appFrame.minY : 0
+                        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                            .withOffset(CGVector(dx: f.midX - originX, dy: f.midY - originY))
+                            .tap()
+                        sheetCloseTapped = true
+                        break
+                    }
+                }
             }
-            result["subtitle_sheet_dismissed"] = !findElement(app, labelContains: "自动对齐").exists
+            if !sheetCloseTapped, let closeBtn = waitForExactButton(app, label: "关闭", timeout: 2.0) {
+                closeBtn.tap()
+                sheetCloseTapped = true
+            }
+            if !sheetCloseTapped {
+                // Fallback: tap the `纱罩` scrim above the sheet.
+                let scrim = findElement(app, labelContains: "纱罩")
+                if scrim.exists && isValidRect(scrim.frame) {
+                    let sf = scrim.frame
+                    let appFrame = app.frame
+                    let originX = isValidRect(appFrame) ? appFrame.minX : 0
+                    let originY = isValidRect(appFrame) ? appFrame.minY : 0
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                        .withOffset(CGVector(dx: sf.midX - originX, dy: sf.midY - originY))
+                        .tap()
+                    sheetCloseTapped = true
+                }
+            }
+            result["subtitle_sheet_close_tapped"] = sheetCloseTapped
+            var sheetDismissed = false
+            for _ in 0..<10 {
+                if !findElement(app, labelContains: "自动对齐").exists &&
+                    !findElement(app, labelContains: "主轨字幕").exists {
+                    sheetDismissed = true
+                    break
+                }
+                usleep(300_000)
+            }
+            result["subtitle_sheet_dismissed"] = sheetDismissed
+            if sheetDismissed {
+                // Wait briefly for the player controls / `字幕流` pill to become hittable again.
+                _ = findElement(app, labelContains: "字幕流").waitForExistence(timeout: 4.0)
+            }
         }
 
         let modeText = findElement(app, labelContains: "双语")
         result["bilingual_mode_visible"] = modeText.exists
+        if let texts = snapshotDescendants(app, matching: .staticText) {
+            let cefrSet: Set<String> = ["A1", "A2", "B1", "B2", "C1", "C2"]
+            let foundCefr = texts.compactMap { node -> String? in
+                let t = node.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return cefrSet.contains(t) ? t : nil
+            }
+            result["cefr_badges_visible"] = Array(Set(foundCefr)).sorted()
+            result["cefr_badge_visible"] = !foundCefr.isEmpty
+        }
         saveScreenshot("08_player_after_align.png")
 
         // Post-align captures: jump to cues through the real 字幕流 modal.
-        func jumpToCueAndShoot(_ cueText: String, _ shotName: String) {
+        func jumpToCueAndShoot(_ cueText: String, _ shotName: String) -> Bool {
             let pill = findElement(app, labelContains: "字幕流")
             if pill.waitForExistence(timeout: 5.0) && pill.isHittable {
                 pill.tap()
@@ -1897,17 +1950,19 @@ final class RehearsalUITests: XCTestCase {
                     row.tap()
                     sleep(2)
                     saveScreenshot(shotName)
-                    return
+                    return true
                 }
                 saveScreenshot(shotName + ".missing_row.png")
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
                 sleep(1)
+                return false
             } else {
                 saveScreenshot(shotName + ".missing_pill.png")
+                return false
             }
         }
-        jumpToCueAndShoot("Welcome back to this extraordinary", "08_subtitle_1line.png")
-        jumpToCueAndShoot("Every sentence locks cleanly", "09_subtitle_3line.png")
+        result["subtitle_1line_captured"] = jumpToCueAndShoot("Welcome back to this extraordinary", "08_subtitle_1line.png")
+        result["subtitle_3line_captured"] = jumpToCueAndShoot("Every sentence locks cleanly", "09_subtitle_3line.png")
 
         // Pause playback after cue jumps so position is stable for the clip.
         let postCuePause = pauseIfAdvancing(app, expectedDurationSec: expectedDurationSec, ticks: 2)
@@ -2200,15 +2255,28 @@ final class RehearsalUITests: XCTestCase {
         }
 
         // Clip still present in series detail "切片 (n)" tab after restart.
-        let libTab = findElement(app, labelContains: "资料库")
-        if libTab.exists && libTab.isHittable {
-            libTab.tap()
-            sleep(2)
+        // Returning from player may land on MediaDetailView (still inside SeriesDetail stack);
+        // pop until `切片 (` is directly visible, otherwise re-open RehearsalShow from 资料库.
+        if !findElement(app, labelContains: "切片 (").waitForExistence(timeout: 2.0) {
+            let backBtn2 = findElement(app, labelContains: "返回")
+            if backBtn2.exists && backBtn2.isHittable {
+                backBtn2.tap()
+                sleep(2)
+            }
         }
-        let showCard2 = findElement(app, labelContains: "RehearsalShow")
-        if showCard2.waitForExistence(timeout: 8.0) && showCard2.isHittable {
-            showCard2.tap()
-            sleep(2)
+        if !findElement(app, labelContains: "切片 (").exists {
+            let libTab = findElement(app, labelContains: "资料库")
+            if libTab.exists && libTab.isHittable {
+                libTab.tap()
+                sleep(2)
+            }
+            let showCard2 = findElement(app, labelContains: "RehearsalShow")
+            if showCard2.waitForExistence(timeout: 8.0) && showCard2.isHittable {
+                showCard2.tap()
+                sleep(2)
+            }
+        }
+        if findElement(app, labelContains: "切片 (").waitForExistence(timeout: 6.0) {
             result["clip_tab_checked"] = true
             if tapContaining(app, "切片 (", timeout: 6.0) {
                 sleep(2)
@@ -2218,31 +2286,40 @@ final class RehearsalUITests: XCTestCase {
             }
         }
 
-        // Flashcard category 片段 holds the clip card and plays its audio.
+        // Flashcard category 片段 holds the clip card:
+        // Front face displays `连续片段 · 点击翻转看全文` + 60x60 icon-only play control (`Other` in XCTest);
+        // Back face (after flip) reveals `clipName` (`rehearsalclip`).
         let fcTab = findElement(app, labelContains: "闪卡")
         if fcTab.waitForExistence(timeout: 8.0) && fcTab.isHittable {
             fcTab.tap()
             sleep(2)
         }
         saveScreenshot("19_flashcards_open.png")
+        result["flashcard_clip_flipped"] = false
         if tapContaining(app, "片段", timeout: 6.0) {
             sleep(2)
             result["flashcard_clip_checked"] = true
-            let cardTitle = findElement(app, labelContains: clipName)
-            if cardTitle.waitForExistence(timeout: 8.0) {
-                result["flashcard_clip_visible"] = true
-                saveScreenshot("19a_flashcard_clip_card.png")
-                // Locate the 60pt circular icon-only play button via an atomic
-                // snapshot (never fragile `allElementsBoundByIndex` proxies).
+            saveScreenshot("19a_flashcard_clip_card.png")
+            let frontMarker = findElement(app, labelContains: "连续片段")
+            let cardFrontVisible = frontMarker.waitForExistence(timeout: 8.0)
+            result["flashcard_clip_front_visible"] = cardFrontVisible
+            if cardFrontVisible {
+                // Locate the 60pt circular icon-only play button across BOTH `.button` and `.other`
+                // (verified as `Other {{165.0, 223.0}, {60.0, 60.0}}` in g5_after_restart_hierarchy.txt).
                 var tappedPlay = false
-                if let buttons = snapshotDescendants(app, matching: .button) {
-                    let appFrame = app.frame
-                    for node in buttons {
+                let appFrame = app.frame
+                for (kindName, elemType) in [("button", XCUIElement.ElementType.button), ("other", XCUIElement.ElementType.other)] {
+                    if tappedPlay { break }
+                    guard let nodes = snapshotDescendants(app, matching: elemType) else { continue }
+                    for node in nodes {
                         let f = node.frame
                         if isValidRect(f) && node.isEnabled &&
-                            f.width >= 48 && f.width <= 74 && f.height >= 48 && f.height <= 74 {
-                            writeText("play_button_frame=\(f)", name: "debug_flashcard_play_frame.txt")
-                            if !node.label.isEmpty {
+                            f.width >= 48 && f.width <= 74 && f.height >= 48 && f.height <= 74 &&
+                            f.minY > 120 && f.maxY < 430 {
+                            writeText("kind=\(kindName) label=\(node.label) frame=\(f)", name: "debug_flashcard_play_frame.txt")
+                            result["flashcard_play_element_type"] = kindName
+                            result["flashcard_play_frame"] = "\(f)"
+                            if !node.label.isEmpty && elemType == .button {
                                 let matched = app.buttons.matching(NSPredicate(format: "label == %@", node.label)).firstMatch
                                 if matched.exists && matched.isHittable {
                                     matched.tap()
@@ -2260,14 +2337,6 @@ final class RehearsalUITests: XCTestCase {
                         }
                     }
                 }
-                if !tappedPlay {
-                    // Fallback: tap the caption `连续片段 · 点击翻转看全文` area.
-                    let caption = findElement(app, labelContains: "连续片段")
-                    if caption.exists && caption.isHittable {
-                        caption.tap()
-                        tappedPlay = true
-                    }
-                }
                 result["flashcard_play_tapped"] = tappedPlay
                 if tappedPlay {
                     usleep(250_000)
@@ -2275,10 +2344,38 @@ final class RehearsalUITests: XCTestCase {
                     usleep(700_000)
                     saveScreenshot("19c_flashcard_after_play.png")
                 }
+
+                // Flip card to verify actual clip title (`clipName`) on the back face.
+                let flipTarget = findElement(app, labelContains: "点击翻转看全文")
+                let flipElem = flipTarget.exists ? flipTarget : frontMarker
+                if flipElem.exists && isValidRect(flipElem.frame) {
+                    let ff = flipElem.frame
+                    let originX = isValidRect(appFrame) ? appFrame.minX : 0
+                    let originY = isValidRect(appFrame) ? appFrame.minY : 0
+                    // Tap lower third of the card (below the 60pt play button) to trigger flip.
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                        .withOffset(CGVector(dx: ff.midX - originX, dy: min(ff.maxY - 24, ff.midY + 80) - originY))
+                        .tap()
+                    sleep(1)
+                    let flippedTitle = findElement(app, labelContains: clipName)
+                    let foundAfterFlip = flippedTitle.waitForExistence(timeout: 6.0)
+                    result["flashcard_clip_flipped"] = true
+                    result["flashcard_clip_visible"] = foundAfterFlip
+                    saveScreenshot("19d_flashcard_flipped.png")
+                }
+            } else {
+                // Fallback in case the card started already flipped.
+                result["flashcard_clip_visible"] = findElement(app, labelContains: clipName).exists
             }
         }
 
-        result["status"] = (reopened && (result["resumed_ok"] as? Bool == true)) ? "PASS" : "FAIL"
+        result["status"] = (reopened &&
+            (result["resumed_ok"] as? Bool == true) &&
+            (result["clip_in_series_tab_after_restart"] as? Bool == true) &&
+            (result["flashcard_clip_visible"] as? Bool == true) &&
+            (result["flashcard_play_tapped"] as? Bool == true))
+            ? "PASS"
+            : "FAIL"
         writeText(app.debugDescription, name: "g5_after_restart_hierarchy.txt")
         writeJSON(result, name: "step_04_g5_after_restart.json")
     }
