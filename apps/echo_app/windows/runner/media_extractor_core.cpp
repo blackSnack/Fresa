@@ -289,6 +289,7 @@ struct MpvDecodeParams {
   int64_t channels = 1;
   int64_t start_ms = 0;
   int64_t end_ms = 0;  // 0 = decode until EOF
+  bool coarse_seek = false;
   std::string audio_track_id;
   std::vector<std::pair<std::string, std::string>> http_headers;
   std::wstring libmpv_path;
@@ -299,7 +300,8 @@ bool DecodeRangeToRawPcmWithLibmpv(
     const std::shared_ptr<std::atomic<bool>>& alive,
     int64_t* out_byte_length,
     std::string* error_code,
-    std::string* error_message) {
+    std::string* error_message,
+    int64_t* out_actual_start_ms = nullptr) {
   LibmpvApi api;
   if (!LoadLibmpv(params.libmpv_path, &api, error_code, error_message)) {
     return false;
@@ -332,8 +334,15 @@ bool DecodeRangeToRawPcmWithLibmpv(
   api.set_option_string(handle, "ao-pcm-waveheader", "no");
   api.set_option_string(handle, "ao-pcm-append", "no");
   api.set_option_string(handle, "untimed", "yes");
+  api.set_option_string(handle, "cache", "no");
   api.set_option_string(handle, "cache-on-disk", "no");
-  api.set_option_string(handle, "hr-seek", "yes");
+  if (params.end_ms > 0) {
+    // Bound demuxer packet readahead on windowed/clip decodes so libmpv does
+    // not over-fetch 150+ MiB past end_ms over SMB/HTTP loopback (#263/#131).
+    api.set_option_string(handle, "demuxer-max-bytes", "4MiB");
+    api.set_option_string(handle, "demuxer-readahead-secs", "2");
+  }
+  api.set_option_string(handle, "hr-seek", params.coarse_seek ? "no" : "yes");
   api.set_option_string(handle, "audio-samplerate", sr_str.c_str());
   api.set_option_string(handle, "audio-channels", ch_str.c_str());
   api.set_option_string(handle, "audio-format", "s16");
@@ -342,6 +351,12 @@ bool DecodeRangeToRawPcmWithLibmpv(
   const std::string safe_aid = SanitizeTrackId(params.audio_track_id);
   if (!safe_aid.empty()) {
     api.set_option_string(handle, "aid", safe_aid.c_str());
+  }
+
+  if (params.start_ms > 0) {
+    const std::string start_str =
+        std::to_string(static_cast<double>(params.start_ms) / 1000.0);
+    api.set_option_string(handle, "start", start_str.c_str());
   }
 
   if (params.end_ms > 0) {
@@ -385,23 +400,14 @@ bool DecodeRangeToRawPcmWithLibmpv(
       params.source_path.rfind("https://", 0) == 0;
   const int64_t open_timeout_ms = is_remote ? 20000 : 15000;
   const int64_t stall_timeout_ms = 25000;
-  // #131: bound the seek-pending phase independently of PCM output growth -
-  // mirrors the iOS Swift fix so a seek that never lands fails loud instead
-  // of decoding the whole file while the stall detector sees "progress".
-  const int64_t seek_timeout_ms = 30000;
   const ULONGLONG decode_start_tick = GetTickCount64();
   ULONGLONG file_loaded_tick = decode_start_tick;
   ULONGLONG last_progress_tick = decode_start_tick;
   ULONGLONG last_check_tick = decode_start_tick;
+  double first_time_pos = -1.0;
   double last_time_pos = -1.0;
   int64_t last_observed_bytes = 0;
-  const double seek_target_sec = static_cast<double>(params.start_ms) / 1000.0;
-  const double seek_lower_bound_sec =
-      std::max(0.001, seek_target_sec - 0.005);
-  bool seek_pending = params.start_ms > 0;
-  bool seek_command_issued = false;
-  bool seek_command_failed = false;
-  bool timed_out_seek = false;
+  bool post_load_command_failed = false;
   const std::wstring w_out_progress = Utf8ToWide(params.pcm_output_path);
 
   while (alive->load()) {
@@ -412,23 +418,14 @@ bool DecodeRangeToRawPcmWithLibmpv(
         const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
         if (prop->format == kMpvFormatDouble && prop->data != nullptr) {
           const double cur_pos = *static_cast<const double*>(prop->data);
-          if (seek_pending) {
-            if (seek_command_issued && cur_pos >= seek_lower_bound_sec) {
-              const int video_status = SendMpvCommand(
-                  api, handle, {"set", "vid", "no"});
-              const int pause_status = SendMpvCommand(
-                  api, handle, {"set", "pause", "no"});
-              if (video_status < 0 || pause_status < 0) {
-                seek_command_failed = true;
-                break;
-              }
-              seek_pending = false;
+          if (std::isfinite(cur_pos) && cur_pos >= 0.0) {
+            if (first_time_pos < 0.0) {
+              first_time_pos = cur_pos;
+            }
+            if (cur_pos > last_time_pos + 0.001) {
               last_time_pos = cur_pos;
               last_progress_tick = GetTickCount64();
             }
-          } else if (cur_pos > last_time_pos + 0.001) {
-            last_time_pos = cur_pos;
-            last_progress_tick = GetTickCount64();
           }
         }
       } else if (ev->event_id == kMpvEventPropertyChange &&
@@ -483,20 +480,13 @@ bool DecodeRangeToRawPcmWithLibmpv(
         file_loaded = true;
         file_loaded_tick = GetTickCount64();
         last_progress_tick = file_loaded_tick;
-        if (seek_pending) {
-          const std::string seek_target =
-              std::to_string(seek_target_sec);
-          const int seek_status = SendMpvCommand(
-              api, handle, {"seek", seek_target, "absolute+exact"});
-          seek_command_issued = seek_status >= 0;
-          seek_command_failed = seek_status < 0;
-        } else {
-          const int video_status = SendMpvCommand(
-              api, handle, {"set", "vid", "no"});
-          const int pause_status = SendMpvCommand(
-              api, handle, {"set", "pause", "no"});
-          seek_command_failed = video_status < 0 || pause_status < 0;
-        }
+        // --start positions the demuxer via video Cues during open (vd=no),
+        // avoiding the post-load seek/vid=no race (#131/#263).
+        const int video_status = SendMpvCommand(
+            api, handle, {"set", "vid", "no"});
+        const int pause_status = SendMpvCommand(
+            api, handle, {"set", "pause", "no"});
+        post_load_command_failed = video_status < 0 || pause_status < 0;
       } else if (ev->event_id == kMpvEventEndFile) {
         if (ev->data != nullptr) {
           const auto* ef = static_cast<const MpvEventEndFile*>(ev->data);
@@ -511,7 +501,7 @@ bool DecodeRangeToRawPcmWithLibmpv(
       }
     }
 
-    if (seek_command_failed) {
+    if (post_load_command_failed) {
       break;
     }
 
@@ -520,13 +510,6 @@ bool DecodeRangeToRawPcmWithLibmpv(
       if (static_cast<int64_t>(now_tick - decode_start_tick) >=
           open_timeout_ms) {
         timed_out_open = true;
-        break;
-      }
-    } else if (seek_pending) {
-      // #131: bounded seek-pending deadline measured from FILE_LOADED.
-      if (static_cast<int64_t>(now_tick - file_loaded_tick) >=
-          seek_timeout_ms) {
-        timed_out_seek = true;
         break;
       }
     } else if (now_tick - last_check_tick >= 1000) {
@@ -567,16 +550,9 @@ bool DecodeRangeToRawPcmWithLibmpv(
     return false;
   }
 
-  if (seek_command_failed || (seek_pending && !seek_command_issued)) {
+  if (post_load_command_failed) {
     *error_code = "MPV_SEEK_FAILED";
     *error_message = "Failed to seek to the requested audio clip position";
-    return false;
-  }
-
-  if (timed_out_seek) {
-    *error_code = "MPV_SEEK_TIMEOUT";
-    *error_message =
-        "Timed out while seeking to the requested audio clip position";
     return false;
   }
 
@@ -630,6 +606,14 @@ bool DecodeRangeToRawPcmWithLibmpv(
   }
   if (decoded_bytes > 0) {
     *out_byte_length = decoded_bytes;
+    if (out_actual_start_ms != nullptr) {
+      if (params.coarse_seek && first_time_pos >= 0.0) {
+        *out_actual_start_ms =
+            static_cast<int64_t>(std::llround(first_time_pos * 1000.0));
+      } else {
+        *out_actual_start_ms = params.start_ms;
+      }
+    }
     return true;
   }
   if ((file_loaded || saw_non_empty_track_list) && audio_track_count == 0) {
@@ -1146,6 +1130,7 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
 
   const int64_t sample_rate =
       std::clamp<int64_t>(req.sample_rate_hz, 8000, 48000);
+  const int64_t clamped_start_ms = std::max<int64_t>(0, req.start_ms);
   const int64_t clamped_delay_ms =
       std::clamp<int64_t>(req.delay_ms, kMinDelayMs, kMaxDelayMs);
   const int64_t clamped_gain_db =
@@ -1159,14 +1144,16 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.pcm_output_path = req.output_path;
     decode_params.sample_rate_hz = sample_rate;
     decode_params.channels = 1;
-    decode_params.start_ms = 0;
-    decode_params.end_ms = req.max_duration_ms > 0 ? req.max_duration_ms : 0;
+    decode_params.start_ms = clamped_start_ms;
+    decode_params.end_ms =
+        req.max_duration_ms > 0 ? (clamped_start_ms + req.max_duration_ms) : 0;
+    decode_params.coarse_seek = req.coarse_seek;
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;
     result.ok = DecodeRangeToRawPcmWithLibmpv(
         decode_params, alive, &result.byte_length, &result.error_code,
-        &result.error_message);
+        &result.error_message, &result.actual_start_ms);
     return result;
   }
 
@@ -1178,24 +1165,27 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
   int64_t decode_start_ms = 0;
   int64_t decode_end_ms = 0;
   bool should_decode = true;
-  if (clamped_delay_ms > 0) {
-    leading_silence_ms = req.max_duration_ms > 0
-                             ? std::min(req.max_duration_ms, clamped_delay_ms)
-                             : clamped_delay_ms;
-    if (req.max_duration_ms > 0) {
-      if (req.max_duration_ms <= clamped_delay_ms) {
-        should_decode = false;
-      } else {
-        decode_end_ms = req.max_duration_ms - clamped_delay_ms;
-      }
-    }
+  const int64_t shifted_start_ms = clamped_start_ms - clamped_delay_ms;
+  const bool has_duration_cap = req.max_duration_ms > 0;
+  const int64_t shifted_end_ms = has_duration_cap
+                                     ? (clamped_start_ms + req.max_duration_ms -
+                                        clamped_delay_ms)
+                                     : 0;
+  if (has_duration_cap && shifted_end_ms <= 0) {
+    leading_silence_ms = req.max_duration_ms;
+    should_decode = false;
+  } else if (shifted_start_ms < 0) {
+    leading_silence_ms = has_duration_cap
+                             ? std::min(req.max_duration_ms, -shifted_start_ms)
+                             : -shifted_start_ms;
+    decode_start_ms = 0;
+    decode_end_ms = has_duration_cap ? shifted_end_ms : 0;
   } else {
-    decode_start_ms = -clamped_delay_ms;
-    if (req.max_duration_ms > 0) {
-      decode_end_ms = decode_start_ms + req.max_duration_ms;
-    }
+    decode_start_ms = shifted_start_ms;
+    decode_end_ms = has_duration_cap ? shifted_end_ms : 0;
   }
 
+  int64_t decoded_actual_start_ms = decode_start_ms;
   if (should_decode) {
     MpvDecodeParams decode_params;
     decode_params.source_path = req.source_path;
@@ -1204,26 +1194,35 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.channels = 1;
     decode_params.start_ms = decode_start_ms;
     decode_params.end_ms = decode_end_ms;
+    decode_params.coarse_seek = req.coarse_seek;
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;
     int64_t decoded_bytes = 0;
     if (!DecodeRangeToRawPcmWithLibmpv(decode_params, alive, &decoded_bytes,
                                        &result.error_code,
-                                       &result.error_message)) {
+                                       &result.error_message,
+                                       &decoded_actual_start_ms)) {
       return result;
     }
   }
 
   const int64_t leading_frames = (leading_silence_ms * sample_rate) / 1000LL;
   const int64_t max_frames =
-      req.max_duration_ms > 0 ? (req.max_duration_ms * sample_rate) / 1000LL
-                              : 0;
+      (has_duration_cap && !req.coarse_seek)
+          ? (req.max_duration_ms * sample_rate) / 1000LL
+          : 0;
   result.ok = RewritePcmFileWithDsp(
       should_decode ? w_temp_pcm : std::wstring(), w_dst, leading_frames,
       max_frames, clamped_gain_db, req.prevent_clipping, alive,
       &result.byte_length, &result.peak_limited, &result.error_code,
       &result.error_message);
+  if (result.ok) {
+    result.actual_start_ms =
+        leading_silence_ms > 0
+            ? clamped_start_ms
+            : std::max<int64_t>(0, decoded_actual_start_ms + clamped_delay_ms);
+  }
   return result;
 }
 

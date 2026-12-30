@@ -605,7 +605,108 @@ void main() {
         expect(resolvedAfterMany!.port, boundServers.last.port);
       },
     );
+
+    test(
+      'applies TCP backpressure via addStream and stops reading upstream promptly when HTTP client disconnects early (#263)',
+      () async {
+        // 64 MiB virtual file with 15ms read latency per chunk.
+        const totalSize = 64 * 1024 * 1024;
+        var readCalls = 0;
+        final adapter = _VirtualSlowRangeAdapter(
+          totalSize: totalSize,
+          onRead: () => readCalls++,
+        );
+        final proxy = LocalVfsStreamProxy(
+          chunkSizeBytes: 1024 * 1024,
+          firstChunkMaxBytes: 64 * 1024,
+        );
+        addTearDown(proxy.dispose);
+
+        final uri = await proxy.register(
+          adapter,
+          '/big_episode.mkv',
+          fileName: 'big_episode.mkv',
+          totalSize: totalSize,
+        );
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final req = await client.getUrl(uri);
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
+        final resp = await req.close();
+        expect(resp.statusCode, HttpStatus.partialContent);
+
+        // Read only the first chunk, then immediately abort the HTTP socket
+        // (matching libmpv probing an MKV header before seeking to EOF Cues).
+        final sub = resp.listen((_) {});
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await sub.cancel();
+        client.close(force: true);
+
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final readsAfterClose = readCalls;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+
+        // Upstream reading MUST have halted (not pumping all 64 MiB).
+        expect(readCalls, equals(readsAfterClose));
+        expect(readsAfterClose, lessThan(8));
+      },
+    );
   });
+}
+
+final class _VirtualSlowRangeAdapter implements VfsAdapter {
+  _VirtualSlowRangeAdapter({
+    required this.totalSize,
+    required this.onRead,
+  });
+
+  final int totalSize;
+  final void Function() onRead;
+
+  @override
+  VfsProtocol get protocol => VfsProtocol.smb;
+
+  @override
+  Map<String, String> buildPlaybackHeaders() => const <String, String>{};
+
+  @override
+  Future<Result<void, EchoError>> testConnection({CancelToken? cancelToken}) async =>
+      const Ok<void, EchoError>(null);
+
+  @override
+  Future<Result<List<VfsEntry>, EchoError>> listDirectory(
+    String remotePath, {
+    CancelToken? cancelToken,
+  }) async =>
+      const Ok<List<VfsEntry>, EchoError>(<VfsEntry>[]);
+
+  @override
+  Future<Result<Uint8List, EchoError>> readFileBytes(
+    String remotePath, {
+    int maxBytes = 10 * 1024 * 1024,
+    CancelToken? cancelToken,
+  }) async =>
+      Ok<Uint8List, EchoError>(Uint8List(0));
+
+  @override
+  Future<Result<VfsByteSlice, EchoError>> readRange(
+    String remotePath, {
+    required int offset,
+    required int length,
+    CancelToken? cancelToken,
+  }) async {
+    onRead();
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    final toRead = (offset + length > totalSize) ? (totalSize - offset) : length;
+    return Ok<VfsByteSlice, EchoError>(
+      VfsByteSlice(
+        offset: offset,
+        bytes: Uint8List(toRead > 0 ? toRead : 0),
+        totalSize: totalSize,
+      ),
+    );
+  }
 }
 
 final class _FailingAfterProbeAdapter implements VfsAdapter {

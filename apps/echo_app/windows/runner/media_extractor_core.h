@@ -113,7 +113,9 @@ struct PcmExtractionRequest {
   std::string source_path;
   std::string output_path;
   int64_t sample_rate_hz = 16000;
+  int64_t start_ms = 0;
   int64_t max_duration_ms = 0;
+  bool coarse_seek = false;
   std::string audio_track_id;
   int64_t delay_ms = 0;
   int64_t gain_db = 0;
@@ -125,6 +127,7 @@ struct PcmExtractionRequest {
 struct PcmExtractionResult {
   bool ok = false;
   int64_t byte_length = 0;
+  int64_t actual_start_ms = 0;
   bool peak_limited = false;
   std::string error_code;
   std::string error_message;

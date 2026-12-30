@@ -774,4 +774,129 @@ void main() {
       expect(dead.errorOrNull!.code, EchoErrorCode.networkError);
     },
   );
+
+  test(
+    'sparse multi-window pipeline extracts targeted windows with coarseSeek, emits monotonic real progress, triggers adaptive fallback when primary speech is sparse, and caches result (#263)',
+    () async {
+      final decodedStarts = <int>[];
+      final coarseFlags = <bool>[];
+      var callIdx = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          final coarse = (args['coarseSeek'] as bool?) ?? false;
+          decodedStarts.add(startMs);
+          coarseFlags.add(coarse);
+          // Write 25s of PCM bytes (16kHz * 2B = 32000 B/s => 800000 B).
+          await File(outPath).writeAsBytes(Uint8List(80000), flush: true);
+          callIdx++;
+          return <String, Object?>{
+            'byteLength': 800000,
+            'actualStartMs': startMs - 400, // simulate keyframe landing 400ms early
+          };
+        }
+        return null;
+      });
+
+      var vadCalls = 0;
+      final progressFractions = <double>[];
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async {
+          vadCalls++;
+          // Make first 2 primary windows silent/music so adaptive fallback fires!
+          final spans = vadCalls <= 2
+              ? const <AudioSpeechSpan>[]
+              : const <AudioSpeechSpan>[
+                  AudioSpeechSpan(startMs: 1000, endMs: 8000),
+                  AudioSpeechSpan(startMs: 10000, endMs: 19000),
+                ];
+          return AudioSpeechEnvelope.fromSpeechSpans(
+            spans,
+            durationMs: 25000,
+            frameMs: frameMs,
+            isNeuralVad: true,
+          );
+        },
+      );
+
+      const primary = <AudioProbeWindow>[
+        AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+      ];
+      const fallback = <AudioProbeWindow>[
+        AudioProbeWindow(targetStartMs: 1200000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 2300000, durationMs: 25000),
+      ];
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: primary,
+        fallbackProbeWindows: fallback,
+        onProgress: (p) => progressFractions.add(p.fraction),
+      );
+
+      expect(res.isOk, isTrue);
+      final env = res.valueOrNull!;
+      expect(env.isSparse, isTrue);
+      // 3 primary + 2 fallback = 5 windows because only 1 primary window had speech.
+      expect(decodedStarts, <int>[700000, 1800000, 2900000, 1200000, 2300000]);
+      expect(coarseFlags, everyElement(isFalse));
+      expect(env.probeWindows, hasLength(5));
+      expect(env.probeWindows.first.startMs, 700000 - 400);
+      // Monotonic real progress ticks (never moves backwards, ends at 1.0).
+      expect(progressFractions.length, greaterThanOrEqualTo(6));
+      for (var i = 1; i < progressFractions.length; i++) {
+        expect(progressFractions[i], greaterThanOrEqualTo(progressFractions[i - 1]));
+      }
+      expect(progressFractions.last, 1.0);
+
+      // Second invocation MUST hit local sparse disk cache (zero extra native calls).
+      final cachedRes = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: primary,
+        fallbackProbeWindows: fallback,
+      );
+      expect(cachedRes.isOk, isTrue);
+      expect(callIdx, 5);
+      expect(cachedRes.valueOrNull!.probeWindows, hasLength(5));
+    },
+  );
+
+  test('maps native BACKGROUND_EXPIRED cleanly to cancelled user-actionable error (#263)', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'extractPcm16ToFile') {
+        throw PlatformException(
+          code: 'BACKGROUND_EXPIRED',
+          message: 'expired',
+        );
+      }
+      return null;
+    });
+
+    final extractor = PlatformAudioEnvelopeExtractor(
+      channel: channel,
+      cacheDirectory: tempDir,
+    );
+    final res = await extractor.extractSpeechEnvelope(
+      sourceUri: fakeMedia.path,
+      probeWindows: const <AudioProbeWindow>[
+        AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+      ],
+    );
+    expect(res.isErr, isTrue);
+    expect(res.errorOrNull!.code, EchoErrorCode.cancelled);
+    expect(res.errorOrNull!.message, contains('锁屏或后台时间过长'));
+  });
 }

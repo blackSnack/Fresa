@@ -27,22 +27,186 @@ final class AudioSpeechSpan {
       );
 }
 
+/// Target short-window descriptor for subtitle-driven sparse multi-anchor
+/// audio extraction (#263).
+final class AudioProbeWindow {
+  const AudioProbeWindow({
+    required this.targetStartMs,
+    required this.durationMs,
+  });
+
+  final int targetStartMs;
+  final int durationMs;
+
+  int get targetEndMs => targetStartMs + durationMs;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        't': targetStartMs,
+        'd': durationMs,
+      };
+
+  factory AudioProbeWindow.fromJson(Map<String, dynamic> json) =>
+      AudioProbeWindow(
+        targetStartMs: (json['t'] as num?)?.toInt() ?? 0,
+        durationMs: (json['d'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Primary + adaptive fallback sparse probe window schedule.
+final class AudioProbePlan {
+  const AudioProbePlan({
+    required this.primary,
+    required this.fallback,
+  });
+
+  static const AudioProbePlan empty = AudioProbePlan(
+    primary: <AudioProbeWindow>[],
+    fallback: <AudioProbeWindow>[],
+  );
+
+  final List<AudioProbeWindow> primary;
+  final List<AudioProbeWindow> fallback;
+
+  bool get isEmpty => primary.isEmpty;
+}
+
+/// Extracted speech-activity spans for a single sparse audio window, anchored
+/// at its actual decoded timeline origin [startMs] (milliseconds).
+final class AudioSpeechWindow {
+  const AudioSpeechWindow({
+    required this.startMs,
+    required this.durationMs,
+    required this.speechSpans,
+    this.isNeuralVad = true,
+  });
+
+  final int startMs;
+  final int durationMs;
+
+  /// Absolute media-timeline speech spans inside `[startMs, startMs + durationMs]`.
+  final List<AudioSpeechSpan> speechSpans;
+  final bool isNeuralVad;
+
+  int get endMs => startMs + durationMs;
+
+  double get speechCoverageRatio {
+    if (durationMs <= 0 || speechSpans.isEmpty) return 0.0;
+    var sum = 0;
+    for (final s in speechSpans) {
+      final lo = math.max<int>(startMs, s.startMs);
+      final hi = math.min<int>(endMs, s.endMs);
+      if (hi > lo) sum += hi - lo;
+    }
+    return (sum / durationMs).clamp(0.0, 1.0);
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'startMs': startMs,
+        'durationMs': durationMs,
+        'isNeuralVad': isNeuralVad,
+        'spans': speechSpans.map((s) => s.toJson()).toList(growable: false),
+      };
+
+  factory AudioSpeechWindow.fromJson(Map<String, dynamic> json) {
+    final rawSpans = json['spans'];
+    return AudioSpeechWindow(
+      startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
+      isNeuralVad: (json['isNeuralVad'] as bool?) ?? true,
+      speechSpans: rawSpans is List
+          ? rawSpans
+              .whereType<Map<String, dynamic>>()
+              .map(AudioSpeechSpan.fromJson)
+              .toList(growable: false)
+          : const <AudioSpeechSpan>[],
+    );
+  }
+}
+
 /// Compact fixed-frame speech energy / VAD probability envelope (`0..255` per
-/// [frameMs] window), optionally accompanied by exact millisecond [speechSpans].
+/// [frameMs] window), optionally accompanied by exact millisecond [speechSpans]
+/// or sparse [probeWindows].
 final class AudioSpeechEnvelope {
   const AudioSpeechEnvelope({
     required this.frameMs,
     required this.levels,
     this.speechSpans = const <AudioSpeechSpan>[],
     this.isNeuralVad = false,
+    this.probeWindows = const <AudioSpeechWindow>[],
   });
 
   final int frameMs;
   final Uint8List levels;
   final List<AudioSpeechSpan> speechSpans;
   final bool isNeuralVad;
+  final List<AudioSpeechWindow> probeWindows;
 
-  int get durationMs => levels.length * frameMs;
+  bool get isSparse => probeWindows.isNotEmpty;
+
+  int get durationMs {
+    if (probeWindows.isNotEmpty) {
+      var maxEnd = 0;
+      for (final w in probeWindows) {
+        if (w.endMs > maxEnd) maxEnd = w.endMs;
+      }
+      return maxEnd;
+    }
+    return levels.length * frameMs;
+  }
+
+  /// Builds a sparse multi-window envelope from independently decoded short
+  /// anchor windows without allocating a dense full-episode frame buffer.
+  factory AudioSpeechEnvelope.fromProbeWindows(
+    List<AudioSpeechWindow> windows, {
+    int frameMs = 100,
+  }) {
+    final safeFrameMs = math.max<int>(10, frameMs);
+    final normalized = <AudioSpeechWindow>[];
+    final allSpans = <AudioSpeechSpan>[];
+    for (final w in windows) {
+      if (w.durationMs <= 0) continue;
+      final wStart = math.max<int>(0, w.startMs);
+      final wEnd = wStart + w.durationMs;
+      final valid = <AudioSpeechSpan>[];
+      for (final s in w.speechSpans) {
+        final lo = math.max<int>(wStart, s.startMs);
+        final hi = math.min<int>(wEnd, s.endMs);
+        if (hi > lo) {
+          valid.add(AudioSpeechSpan(startMs: lo, endMs: hi));
+        }
+      }
+      valid.sort((a, b) => a.startMs.compareTo(b.startMs));
+      final merged = <AudioSpeechSpan>[];
+      for (final s in valid) {
+        if (merged.isEmpty || s.startMs > merged.last.endMs) {
+          merged.add(s);
+        } else if (s.endMs > merged.last.endMs) {
+          merged[merged.length - 1] = AudioSpeechSpan(
+            startMs: merged.last.startMs,
+            endMs: s.endMs,
+          );
+        }
+      }
+      normalized.add(
+        AudioSpeechWindow(
+          startMs: wStart,
+          durationMs: w.durationMs,
+          speechSpans: merged,
+          isNeuralVad: w.isNeuralVad,
+        ),
+      );
+      allSpans.addAll(merged);
+    }
+    normalized.sort((a, b) => a.startMs.compareTo(b.startMs));
+    allSpans.sort((a, b) => a.startMs.compareTo(b.startMs));
+    return AudioSpeechEnvelope(
+      frameMs: safeFrameMs,
+      levels: Uint8List(0),
+      speechSpans: allSpans,
+      isNeuralVad: normalized.any((w) => w.isNeuralVad),
+      probeWindows: normalized,
+    );
+  }
 
   /// Builds a `[0..255]` binary speech envelope and preserves exact millisecond
   /// [speechSpans] for fine sub-frame segment locking.
@@ -237,7 +401,8 @@ final class AudioTimelineAlignResult {
   final bool isReliable;
 }
 
-/// Platform seam extracting a full-file speech-activity envelope from media.
+/// Platform seam extracting a full-file or sparse multi-anchor speech-activity
+/// envelope from media.
 abstract interface class MediaAudioEnvelopeExtractor {
   Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
     required String sourceUri,
@@ -247,6 +412,8 @@ abstract interface class MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   });
@@ -272,8 +439,154 @@ final class AudioSubtitleAligner {
   static const double _dbFloor = -60.0;
   static const double _silencePenaltyWeight = 0.70;
   static const int _maxCueDpFrames = 80; // cap 8s per cue for DP stability
+  static const int sparseMinMediaDurationMs = 180000; // 3 minutes
+  static const int sparseDefaultWindowDurationMs = 25000; // 25 seconds
   static final RegExp _cjkCharRegex =
       RegExp(r'[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]');
+  static final RegExp _sdhOnlyCueRegex =
+      RegExp(r'^[\s\[\]\(\)♪♫★☆\-\.,!\?:;…]+$');
+
+  static bool _isSdhOnlyCue(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return true;
+    final stripped = trimmed
+        .replaceAll(RegExp(r'\[[^\]]*\]'), '')
+        .replaceAll(RegExp(r'\([^\)]*\)'), '')
+        .replaceAll(RegExp(r'[♪♫]'), '')
+        .trim();
+    return stripped.isEmpty || _sdhOnlyCueRegex.hasMatch(stripped);
+  }
+
+  /// Plans subtitle-driven sparse multi-anchor probe windows for long media
+  /// (`>= 3 minutes`).
+  ///
+  /// Returns [AudioProbePlan.empty] for short clips so callers keep the fast
+  /// single-pass full decode path.
+  static AudioProbePlan planProbeWindows({
+    required List<ParsedSubtitleCue> cues,
+    int? mediaDurationMs,
+    int windowDurationMs = sparseDefaultWindowDurationMs,
+  }) {
+    if (cues.length < 15 || windowDurationMs < 5000) {
+      return AudioProbePlan.empty;
+    }
+    final scoring = _prepareCuesForScoring(cues);
+    if (scoring.isEmpty) return AudioProbePlan.empty;
+    final lastCueEnd = scoring.last.endMs;
+    final effectiveDurationMs = (mediaDurationMs != null && mediaDurationMs > 0)
+        ? math.min<int>(mediaDurationMs, math.max<int>(lastCueEnd, mediaDurationMs))
+        : lastCueEnd;
+    final anchorSpanMs = (mediaDurationMs != null && mediaDurationMs > 0)
+        ? math.min<int>(mediaDurationMs, lastCueEnd)
+        : lastCueEnd;
+    if (effectiveDurationMs < sparseMinMediaDurationMs ||
+        anchorSpanMs < sparseMinMediaDurationMs) {
+      return AudioProbePlan.empty;
+    }
+
+    final dialogueCues = scoring
+        .where((c) => !_isSdhOnlyCue(c.text))
+        .toList(growable: false);
+    final activeCues = dialogueCues.length >= 12 ? dialogueCues : scoring;
+
+    final safeMinStart = math.max<int>(
+      15000,
+      (anchorSpanMs * 0.08).round(),
+    );
+    final safeMaxStart = math.min<int>(
+      anchorSpanMs - windowDurationMs - 10000,
+      (anchorSpanMs * 0.92).round() - windowDurationMs,
+    );
+    if (safeMaxStart <= safeMinStart) {
+      return AudioProbePlan.empty;
+    }
+
+    AudioProbeWindow pickBestInZone(
+      double zoneStartFrac,
+      double zoneEndFrac,
+      List<AudioProbeWindow> alreadyPicked,
+    ) {
+      final rawLo = (anchorSpanMs * zoneStartFrac).round();
+      final rawHi = (anchorSpanMs * zoneEndFrac).round() - windowDurationMs;
+      final lo = rawLo.clamp(safeMinStart, safeMaxStart);
+      final hi = rawHi.clamp(lo, safeMaxStart);
+      const step = 5000;
+      var bestStart = ((lo + hi) ~/ 2).clamp(safeMinStart, safeMaxStart);
+      var bestScore = -double.infinity;
+
+      for (var start = lo; start <= hi; start += step) {
+        final end = start + windowDurationMs;
+        var overlapsExisting = false;
+        for (final prev in alreadyPicked) {
+          if ((start - prev.targetStartMs).abs() < windowDurationMs + 15000) {
+            overlapsExisting = true;
+            break;
+          }
+        }
+        if (overlapsExisting) continue;
+
+        var activeMs = 0;
+        var cueCount = 0;
+        final gaps = <int>[];
+        var prevEnd = -1;
+        for (final c in activeCues) {
+          if (c.endMs <= start) continue;
+          if (c.startMs >= end) break;
+          final cs = math.max<int>(start, c.startMs);
+          final ce = math.min<int>(end, c.endMs);
+          if (ce <= cs) continue;
+          activeMs += ce - cs;
+          cueCount++;
+          if (prevEnd >= 0 && cs > prevEnd) {
+            gaps.add(cs - prevEnd);
+          }
+          if (ce > prevEnd) prevEnd = ce;
+        }
+        final ratio = activeMs / windowDurationMs;
+        // Ideal speech ratio ~0.50: maximizes autocorrelation contrast.
+        final ratioScore = ratio < 0.15
+            ? -2.0 + ratio
+            : (1.0 - (ratio - 0.50).abs() * 1.8);
+        final transitionScore = math.min<double>(cueCount / 8.0, 1.5);
+        var gapVarietyScore = 0.0;
+        if (gaps.length >= 2) {
+          final meanGap =
+              gaps.reduce((a, b) => a + b) / gaps.length;
+          var variance = 0.0;
+          for (final g in gaps) {
+            final d = g - meanGap;
+            variance += d * d;
+          }
+          gapVarietyScore = math.min<double>(
+            math.sqrt(variance / gaps.length) / 1500.0,
+            1.0,
+          );
+        }
+        final score = ratioScore * 2.0 + transitionScore + gapVarietyScore;
+        if (score > bestScore) {
+          bestScore = score;
+          bestStart = start;
+        }
+      }
+      return AudioProbeWindow(
+        targetStartMs: bestStart,
+        durationMs: windowDurationMs,
+      );
+    }
+
+    final primary = <AudioProbeWindow>[];
+    primary.add(pickBestInZone(0.12, 0.28, primary));
+    primary.add(pickBestInZone(0.42, 0.58, primary));
+    primary.add(pickBestInZone(0.72, 0.88, primary));
+    primary.sort((a, b) => a.targetStartMs.compareTo(b.targetStartMs));
+
+    final fallback = <AudioProbeWindow>[];
+    fallback.add(pickBestInZone(0.28, 0.42, <AudioProbeWindow>[...primary, ...fallback]));
+    fallback.add(pickBestInZone(0.58, 0.72, <AudioProbeWindow>[...primary, ...fallback]));
+    fallback.sort((a, b) => a.targetStartMs.compareTo(b.targetStartMs));
+
+    return AudioProbePlan(primary: primary, fallback: fallback);
+  }
 
   /// Script-aware speech duration upper estimate (in ms) used solely during
   /// alignment scoring to trim trailing display hold on rolling auto-captions
@@ -437,6 +750,14 @@ final class AudioSubtitleAligner {
     double splitPenaltySec = 22.0,
   }) {
     const emptyMap = SubtitleTimelineMap(segments: <SubtitleTimelineSegment>[]);
+    if (envelope.probeWindows.isNotEmpty) {
+      return _alignSparseWindows(
+        envelope: envelope,
+        cues: cues,
+        maxShiftMs: maxShiftMs,
+        allowFramerateScaling: allowFramerateScaling,
+      );
+    }
     final frameMs = envelope.frameMs;
     final n = envelope.levels.length;
     if (n < 10 || cues.isEmpty || frameMs <= 0) {
@@ -1376,4 +1697,546 @@ final class AudioSubtitleAligner {
     }
     return totalF > 0 ? activeF / totalF : 0.0;
   }
+
+  /// Sparse multi-anchor alignment (Audio-Fixed, Subtitle-Sliding + Joint FFT
+  /// Cross-Correlation + Multi-Window Consensus + Onset-Anchored Refinement).
+  static AudioTimelineAlignResult _alignSparseWindows({
+    required AudioSpeechEnvelope envelope,
+    required List<ParsedSubtitleCue> cues,
+    required int maxShiftMs,
+    required bool allowFramerateScaling,
+  }) {
+    const emptyMap = SubtitleTimelineMap(segments: <SubtitleTimelineSegment>[]);
+    const unreliable = AudioTimelineAlignResult(
+      timelineMap: emptyMap,
+      globalOffsetMs: 0,
+      scale: 1.0,
+      segmentCount: 0,
+      confidence: 0,
+      speechOverlapRatio: 0,
+      isReliable: false,
+    );
+
+    final frameMs = math.max<int>(10, envelope.frameMs);
+    final maxLag = (maxShiftMs / frameMs).round();
+    if (cues.isEmpty || maxLag <= 0) return unreliable;
+
+    final scoringCues = _prepareCuesForScoring(cues);
+    if (scoringCues.isEmpty) return unreliable;
+    final orderedCues = List<ParsedSubtitleCue>.of(scoringCues)
+      ..sort((a, b) => a.index.compareTo(b.index));
+
+    // Prepare informative audio probe windows (skip silent/pure-music windows).
+    final preparedWindows = <_PreparedSparseWindow>[];
+    for (final w in envelope.probeWindows) {
+      final prep = _prepareSparseWindow(w, frameMs: frameMs, maxLag: maxLag);
+      if (prep != null) preparedWindows.add(prep);
+    }
+    if (preparedWindows.isEmpty) return unreliable;
+
+    final baseEval = _evaluateSparseScale(
+      windows: preparedWindows,
+      cues: orderedCues,
+      frameMs: frameMs,
+      maxLag: maxLag,
+      scale: 1.0,
+    );
+    var bestEval = baseEval;
+    var bestScale = 1.0;
+
+    final spanMs = preparedWindows.last.window.endMs -
+        preparedWindows.first.window.startMs;
+    final shouldTestFramerate = allowFramerateScaling &&
+        preparedWindows.length >= 2 &&
+        spanMs >= 180000 &&
+        orderedCues.length >= 20 &&
+        (baseEval == null ||
+            baseEval.hasStrongDisagreement ||
+            !baseEval.hasConsensus ||
+            baseEval.jointZ < 5.5);
+
+    if (shouldTestFramerate) {
+      for (final scale in _commonFramerateScales) {
+        final cand = _evaluateSparseScale(
+          windows: preparedWindows,
+          cues: orderedCues,
+          frameMs: frameMs,
+          maxLag: maxLag,
+          scale: scale,
+        );
+        if (cand == null || !cand.hasConsensus || cand.hasStrongDisagreement) {
+          continue;
+        }
+        final beatsBase = bestEval == null ||
+            bestEval.hasStrongDisagreement ||
+            !bestEval.hasConsensus ||
+            (cand.jointScore > bestEval.jointScore * 1.15 &&
+                cand.jointZ > bestEval.jointZ + 0.8);
+        if (beatsBase) {
+          bestEval = cand;
+          bestScale = scale;
+        }
+      }
+    }
+
+    if (bestEval == null) return unreliable;
+    // Fail-closed on mid-episode cut jumps / non-linear drifts when no standard
+    // framerate scale resolves strong per-window disagreement.
+    if (bestEval.hasStrongDisagreement || !bestEval.hasConsensus) {
+      return AudioTimelineAlignResult(
+        timelineMap: emptyMap,
+        globalOffsetMs: 0,
+        scale: 1.0,
+        segmentCount: 0,
+        confidence: bestEval.jointZ,
+        speechOverlapRatio: 0,
+        isReliable: false,
+      );
+    }
+
+    final roughOffsetMs = bestEval.bestLag * frameMs;
+    final consensusWindows = bestEval.consensusIndices
+        .map((i) => preparedWindows[i].window)
+        .toList(growable: false);
+    final allConsensusSpans = <AudioSpeechSpan>[
+      for (final w in consensusWindows) ...w.speechSpans,
+    ]..sort((a, b) => a.startMs.compareTo(b.startMs));
+
+    // Collect only cues relevant to the consensus probe windows (within ±2.5s
+    // of the rough aligned window bounds) for onset-anchored fine refinement.
+    final windowCues = <ParsedSubtitleCue>[];
+    final seenCueIdx = <int>{};
+    for (final w in consensusWindows) {
+      final loAudio = w.startMs - 2500;
+      final hiAudio = w.endMs + 2500;
+      for (final c in orderedCues) {
+        final cs = (c.startMs * bestScale).round() + roughOffsetMs;
+        final ce = (c.endMs * bestScale).round() + roughOffsetMs;
+        if (ce < loAudio || cs > hiAudio) continue;
+        if (seenCueIdx.add(c.index)) {
+          windowCues.add(c);
+        }
+      }
+    }
+    if (windowCues.isEmpty) return unreliable;
+
+    var bestRefinedOffset = roughOffsetMs;
+    var bestRefinedScore = -double.infinity;
+    for (var delta = -1200; delta <= 1200; delta += 25) {
+      final candOffset = roughOffsetMs + delta;
+      final score = _scoreCuesAgainstSpans(
+        windowCues,
+        bestScale,
+        candOffset,
+        allConsensusSpans,
+      );
+      if (score > bestRefinedScore ||
+          (score == bestRefinedScore &&
+              candOffset.abs() < bestRefinedOffset.abs())) {
+        bestRefinedScore = score;
+        bestRefinedOffset = candOffset;
+      }
+    }
+
+    // Verify per-window refined offsets remain within <= 450ms spread when
+    // multiple consensus windows are available.
+    if (consensusWindows.length >= 2) {
+      final perWinRefined = <int>[];
+      for (final w in consensusWindows) {
+        final localCues = <ParsedSubtitleCue>[];
+        for (final c in orderedCues) {
+          final cs = (c.startMs * bestScale).round() + bestRefinedOffset;
+          final ce = (c.endMs * bestScale).round() + bestRefinedOffset;
+          if (ce >= w.startMs - 1500 && cs <= w.endMs + 1500) {
+            localCues.add(c);
+          }
+        }
+        if (localCues.length < 2) continue;
+        var localBestOff = bestRefinedOffset;
+        var localBestScore = -double.infinity;
+        for (var delta = -500; delta <= 500; delta += 25) {
+          final off = bestRefinedOffset + delta;
+          final sc = _scoreCuesAgainstSpans(
+            localCues,
+            bestScale,
+            off,
+            w.speechSpans,
+          );
+          if (sc > localBestScore) {
+            localBestScore = sc;
+            localBestOff = off;
+          }
+        }
+        perWinRefined.add(localBestOff);
+      }
+      if (perWinRefined.length >= 2) {
+        perWinRefined.sort();
+        if (perWinRefined.last - perWinRefined.first > 500) {
+          return AudioTimelineAlignResult(
+            timelineMap: emptyMap,
+            globalOffsetMs: 0,
+            scale: 1.0,
+            segmentCount: 0,
+            confidence: bestEval.jointZ,
+            speechOverlapRatio: 0,
+            isReliable: false,
+          );
+        }
+      }
+    }
+
+    // Compute speech overlap ratio restricted to cues inside consensus windows.
+    var totalCueDur = 0;
+    var totalOverlap = 0;
+    for (final w in consensusWindows) {
+      for (final c in orderedCues) {
+        final cs = (c.startMs * bestScale).round() + bestRefinedOffset;
+        final ce = math.max<int>(
+          cs + 1,
+          (c.endMs * bestScale).round() + bestRefinedOffset,
+        );
+        final clippedS = math.max<int>(w.startMs, cs);
+        final clippedE = math.min<int>(w.endMs, ce);
+        if (clippedE <= clippedS) continue;
+        totalCueDur += clippedE - clippedS;
+        for (final sp in w.speechSpans) {
+          if (sp.endMs <= clippedS) continue;
+          if (sp.startMs >= clippedE) break;
+          final lo = math.max<int>(clippedS, sp.startMs);
+          final hi = math.min<int>(clippedE, sp.endMs);
+          if (hi > lo) totalOverlap += hi - lo;
+        }
+      }
+    }
+    final overlapRatio = totalCueDur > 0 ? totalOverlap / totalCueDur : 0.0;
+
+    final peakRatioOk = bestEval.secondBestScore <= 0.0 ||
+        bestEval.jointScore >= bestEval.secondBestScore * 1.18 ||
+        (bestEval.jointScore - bestEval.secondBestScore) >= 0.10;
+    final reliable = peakRatioOk &&
+        ((bestEval.jointScore >= 0.35 && bestEval.jointZ >= 3.8) ||
+            (bestEval.jointScore >= 0.24 &&
+                bestEval.jointZ >= 4.5 &&
+                overlapRatio >= 0.32) ||
+            (bestEval.jointScore >= 0.18 &&
+                bestEval.jointZ >= 5.2 &&
+                overlapRatio >= 0.42));
+
+    final segment = SubtitleTimelineSegment(
+      startCueIndex: orderedCues.first.index,
+      endCueIndex: orderedCues.last.index,
+      offsetMs: bestRefinedOffset,
+    );
+    final timelineMap = SubtitleTimelineMap(
+      scale: bestScale,
+      segments: <SubtitleTimelineSegment>[segment],
+    );
+
+    return AudioTimelineAlignResult(
+      timelineMap: timelineMap,
+      globalOffsetMs: bestRefinedOffset,
+      scale: bestScale,
+      segmentCount: 1,
+      confidence: bestEval.jointZ,
+      speechOverlapRatio: overlapRatio,
+      isReliable: reliable,
+    );
+  }
+
+  static _PreparedSparseWindow? _prepareSparseWindow(
+    AudioSpeechWindow window, {
+    required int frameMs,
+    required int maxLag,
+  }) {
+    final len = (window.durationMs / frameMs).ceil();
+    if (len < 20 || window.speechSpans.isEmpty) return null;
+
+    final raw = Float64List(len);
+    var activeFrames = 0;
+    for (final s in window.speechSpans) {
+      final relStart = s.startMs - window.startMs;
+      final relEnd = s.endMs - window.startMs;
+      if (relEnd <= 0 || relStart >= window.durationMs) continue;
+      final sf = (relStart / frameMs).floor().clamp(0, len);
+      final ef = (relEnd / frameMs).ceil().clamp(0, len);
+      for (var i = sf; i < ef; i++) {
+        if (raw[i] == 0.0) {
+          raw[i] = 1.0;
+          activeFrames++;
+        }
+      }
+    }
+    final activeFrac = activeFrames / len;
+    if (activeFrac < 0.08 || activeFrac > 0.94) return null;
+
+    final mean = activeFrac;
+    var sumSq = 0.0;
+    final norm = Float64List(len);
+    for (var i = 0; i < len; i++) {
+      final c = raw[i] - mean;
+      norm[i] = c;
+      sumSq += c * c;
+    }
+    final rms = math.sqrt(sumSq / len);
+    if (rms < 1e-9) return null;
+    for (var i = 0; i < len; i++) {
+      norm[i] /= rms;
+    }
+
+    final sliceLen = len + 2 * maxLag;
+    var fftSize = 1;
+    while (fftSize < sliceLen + len) {
+      fftSize <<= 1;
+    }
+    final aRe = Float64List(fftSize);
+    final aIm = Float64List(fftSize);
+    for (var i = 0; i < len; i++) {
+      aRe[i] = norm[i];
+    }
+    _fftInPlace(aRe, aIm, false);
+
+    // Weight informative windows by sqrt(active * inactive) so sparse/quiet
+    // windows contribute less than rich dialogue windows.
+    final weight = math.sqrt(activeFrac * (1.0 - activeFrac)) * len;
+    return _PreparedSparseWindow(
+      window: window,
+      frameCount: len,
+      fftSize: fftSize,
+      audioFftRe: aRe,
+      audioFftIm: aIm,
+      weight: weight,
+    );
+  }
+
+  static _SparseScaleEval? _evaluateSparseScale({
+    required List<_PreparedSparseWindow> windows,
+    required List<ParsedSubtitleCue> cues,
+    required int frameMs,
+    required int maxLag,
+    required double scale,
+  }) {
+    final lagCount = maxLag * 2 + 1;
+    final jointCurve = Float64List(lagCount);
+    final perWindowCurves = <Float64List>[];
+    final perWindowBestLag = <int>[];
+    final perWindowBestScore = <double>[];
+    final perWindowZ = <double>[];
+    var totalWeight = 0.0;
+
+    for (final w in windows) {
+      final len = w.frameCount;
+      final sliceLen = len + 2 * maxLag;
+      final subOriginMs = w.window.startMs - maxLag * frameMs;
+      final subEndMs = subOriginMs + sliceLen * frameMs;
+
+      final sub = Float64List(sliceLen);
+      var subActiveTotal = 0;
+      for (final cue in cues) {
+        final cs = (cue.startMs * scale).round();
+        final ce = (cue.endMs * scale).round();
+        if (ce <= subOriginMs || cs >= subEndMs) continue;
+        final sf = ((cs - subOriginMs) / frameMs).floor().clamp(0, sliceLen);
+        final ef = ((ce - subOriginMs) / frameMs).ceil().clamp(0, sliceLen);
+        for (var i = sf; i < ef; i++) {
+          if (sub[i] == 0.0) {
+            sub[i] = 1.0;
+            subActiveTotal++;
+          }
+        }
+      }
+      if (subActiveTotal == 0) {
+        perWindowCurves.add(Float64List(lagCount));
+        perWindowBestLag.add(0);
+        perWindowBestScore.add(0.0);
+        perWindowZ.add(0.0);
+        continue;
+      }
+
+      final prefixS = _prefixSum(sub);
+      final sRe = Float64List(w.fftSize);
+      final sIm = Float64List(w.fftSize);
+      for (var i = 0; i < sliceLen; i++) {
+        sRe[i] = sub[i];
+      }
+      _fftInPlace(sRe, sIm, false);
+
+      // Cross-correlation dot[k] = sum_{u=0}^{len-1} sub[k + u] * audio[u]
+      // = IFFT(FFT(sub) * conj(FFT(audio)))[k].
+      for (var i = 0; i < w.fftSize; i++) {
+        final sr = sRe[i];
+        final si = sIm[i];
+        final ar = w.audioFftRe[i];
+        final ai = -w.audioFftIm[i];
+        sRe[i] = sr * ar - si * ai;
+        sIm[i] = sr * ai + si * ar;
+      }
+      _fftInPlace(sRe, sIm, true);
+
+      final curve = Float64List(lagCount);
+      var winBestIdx = 0;
+      var winBestScore = -double.infinity;
+      for (var lagIdx = 0; lagIdx < lagCount; lagIdx++) {
+        final lag = lagIdx - maxLag;
+        final k = maxLag - lag; // k in [0 .. 2*maxLag]
+        final subSum = prefixS[k + len] - prefixS[k];
+        if (subSum <= 0.0 || subSum >= len) {
+          curve[lagIdx] = 0.0;
+        } else {
+          final mu = subSum / len;
+          final varS = math.max<double>(mu * (1.0 - mu), 0.04);
+          final corr = (sRe[k] / (len * math.sqrt(varS))).clamp(-1.0, 1.0);
+          curve[lagIdx] = corr;
+        }
+        if (curve[lagIdx] > winBestScore) {
+          winBestScore = curve[lagIdx];
+          winBestIdx = lagIdx;
+        }
+        jointCurve[lagIdx] += curve[lagIdx] * w.weight;
+      }
+
+      // Per-window z-score excluding ±2s around peak.
+      final excludeR = math.max<int>(1, (2000 / frameMs).round());
+      var sum = 0.0;
+      var sumSq = 0.0;
+      var cnt = 0;
+      for (var i = 0; i < lagCount; i++) {
+        if ((i - winBestIdx).abs() <= excludeR) continue;
+        final v = curve[i];
+        sum += v;
+        sumSq += v * v;
+        cnt++;
+      }
+      final mean = cnt > 0 ? sum / cnt : 0.0;
+      final variance = cnt > 1 ? math.max<double>(0.0, sumSq / cnt - mean * mean) : 0.0;
+      final std = math.sqrt(variance);
+      final z = std > 1e-9 ? (winBestScore - mean) / std : 0.0;
+
+      perWindowCurves.add(curve);
+      perWindowBestLag.add(winBestIdx - maxLag);
+      perWindowBestScore.add(winBestScore);
+      perWindowZ.add(z);
+      totalWeight += w.weight;
+    }
+
+    if (totalWeight <= 0.0) return null;
+    var bestIdx = 0;
+    var bestScore = -double.infinity;
+    for (var i = 0; i < lagCount; i++) {
+      jointCurve[i] /= totalWeight;
+      if (jointCurve[i] > bestScore) {
+        bestScore = jointCurve[i];
+        bestIdx = i;
+      }
+    }
+
+    final excludeR = math.max<int>(1, (2000 / frameMs).round());
+    var bgSum = 0.0;
+    var bgSumSq = 0.0;
+    var bgCount = 0;
+    var secondBest = -double.infinity;
+    for (var i = 0; i < lagCount; i++) {
+      if ((i - bestIdx).abs() <= excludeR) continue;
+      final v = jointCurve[i];
+      if (v > secondBest) secondBest = v;
+      bgSum += v;
+      bgSumSq += v * v;
+      bgCount++;
+    }
+    final bgMean = bgCount > 0 ? bgSum / bgCount : 0.0;
+    final bgVar =
+        bgCount > 1 ? math.max<double>(0.0, bgSumSq / bgCount - bgMean * bgMean) : 0.0;
+    final bgStd = math.sqrt(bgVar);
+    final jointZ = bgStd > 1e-9 ? (bestScore - bgMean) / bgStd : 0.0;
+
+    // Multi-window consensus & cut-jump / drift disagreement check.
+    // On a 25s window searching ±120s (~2400 lags), random extreme-value peaks
+    // routinely reach z ≈ 3.8..4.1. Only flag a genuine structural disagreement
+    // (mid-episode cut jump or framerate drift) when a non-consensus window
+    // lacks support at bestJointLag AND has an unmistakable standalone lock
+    // elsewhere (z >= 4.6, corr >= 0.45).
+    final consensusTolFrames = math.max<int>(2, (450 / frameMs).round());
+    final consensusIndices = <int>[];
+    var dissentingStrongWindows = 0;
+    final strongIndependentLags = <int>[];
+    for (var i = 0; i < windows.length; i++) {
+      final curve = perWindowCurves[i];
+      final lo = math.max<int>(0, bestIdx - consensusTolFrames);
+      final hi = math.min<int>(lagCount - 1, bestIdx + consensusTolFrames);
+      var localMax = -double.infinity;
+      for (var k = lo; k <= hi; k++) {
+        if (curve[k] > localMax) localMax = curve[k];
+      }
+      final winMax = perWindowBestScore[i];
+      final inConsensus = localMax >= 0.16 && localMax >= winMax * 0.60;
+      if (inConsensus) {
+        consensusIndices.add(i);
+      }
+      if (perWindowZ[i] >= 3.5 && winMax >= 0.55) {
+        strongIndependentLags.add(perWindowBestLag[i]);
+        if (!inConsensus && localMax < 0.18) {
+          dissentingStrongWindows++;
+        }
+      }
+    }
+
+    var hasStrongDisagreement = false;
+    if (dissentingStrongWindows >= 1 && strongIndependentLags.length >= 2) {
+      strongIndependentLags.sort();
+      final spreadMs =
+          (strongIndependentLags.last - strongIndependentLags.first) * frameMs;
+      if (spreadMs > 500) {
+        hasStrongDisagreement = true;
+      }
+    }
+    final requiredConsensus = windows.length >= 2 ? 2 : 1;
+    final hasConsensus = consensusIndices.length >= requiredConsensus;
+
+    return _SparseScaleEval(
+      bestLag: bestIdx - maxLag,
+      jointScore: bestScore,
+      secondBestScore: secondBest.isFinite ? secondBest : 0.0,
+      jointZ: jointZ,
+      consensusIndices: consensusIndices,
+      hasConsensus: hasConsensus,
+      hasStrongDisagreement: hasStrongDisagreement,
+    );
+  }
+}
+
+final class _PreparedSparseWindow {
+  const _PreparedSparseWindow({
+    required this.window,
+    required this.frameCount,
+    required this.fftSize,
+    required this.audioFftRe,
+    required this.audioFftIm,
+    required this.weight,
+  });
+
+  final AudioSpeechWindow window;
+  final int frameCount;
+  final int fftSize;
+  final Float64List audioFftRe;
+  final Float64List audioFftIm;
+  final double weight;
+}
+
+final class _SparseScaleEval {
+  const _SparseScaleEval({
+    required this.bestLag,
+    required this.jointScore,
+    required this.secondBestScore,
+    required this.jointZ,
+    required this.consensusIndices,
+    required this.hasConsensus,
+    required this.hasStrongDisagreement,
+  });
+
+  final int bestLag;
+  final double jointScore;
+  final double secondBestScore;
+  final double jointZ;
+  final List<int> consensusIndices;
+  final bool hasConsensus;
+  final bool hasStrongDisagreement;
 }

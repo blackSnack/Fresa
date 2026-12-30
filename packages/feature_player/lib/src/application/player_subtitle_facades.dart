@@ -104,6 +104,44 @@ final class PlayerSubtitleTrackFacade {
         offsetMs: offsetMs,
       );
 
+  /// Plans subtitle-driven sparse multi-anchor probe windows for long media
+  /// (`>= 3 min`), subtracting the slot's current manual offset so probe
+  /// timestamps match raw subtitle coordinates persisted in storage (#263).
+  AudioProbePlan planAudioProbeWindows({
+    required AlignedSubtitleTrack? track,
+    required SubtitleSlot slot,
+    int? mediaDurationMs,
+  }) {
+    if (track == null || track.cues.isEmpty) return AudioProbePlan.empty;
+    final currentOffsetMs = slot == SubtitleSlot.primaryTarget
+        ? track.primaryOffsetMs
+        : track.secondaryOffsetMs;
+    final parsed = <ParsedSubtitleCue>[];
+    var idx = 1;
+    for (final cue in track.cues) {
+      final text = slot == SubtitleSlot.primaryTarget
+          ? (cue.text.trim().isNotEmpty ? cue.text : cue.translation)
+          : (cue.translation.trim().isNotEmpty ? cue.translation : cue.text);
+      if (text.trim().isEmpty) continue;
+      final rawStart = cue.startMs - currentOffsetMs;
+      final rawEnd = cue.endMs - currentOffsetMs;
+      if (rawEnd <= 0) continue;
+      parsed.add(
+        ParsedSubtitleCue(
+          index: idx++,
+          startMs: rawStart < 0 ? 0 : rawStart,
+          endMs: rawEnd,
+          text: text,
+        ),
+      );
+    }
+    if (parsed.isEmpty) return AudioProbePlan.empty;
+    return AudioSubtitleAligner.planProbeWindows(
+      cues: parsed,
+      mediaDurationMs: mediaDurationMs,
+    );
+  }
+
   Future<Result<PlayerSubtitleAlignmentOutcome, EchoError>>
       autoAlignTrackWithAudio({
     required String mediaId,

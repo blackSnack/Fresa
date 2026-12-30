@@ -21,6 +21,8 @@ final class _InstantEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
@@ -310,29 +312,35 @@ void main() {
       expect(activeToken, isNotNull);
       expect(activeToken!.isCancelled, isFalse);
 
-      // Backgrounding cancels active SMB alignment immediately and clears spinner.
+      // Screen lock / backgrounding must NOT kill active alignment at ms 0:
+      // allow iOS beginBackgroundTask grace period to finish or return
+      // BACKGROUND_EXPIRED, and defer toast display until AppLifecycleState.resumed
+      // so the user never misses feedback while the screen is locked (#263).
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump();
-      expect(activeToken!.isCancelled, isTrue);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
-      expect(find.textContaining('应用进入后台'), findsOneWidget);
+      expect(activeToken!.isCancelled, isFalse);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
-      // Late completion must be discarded cleanly.
+      // Simulate native BACKGROUND_EXPIRED while screen is locked:
+      // toast is held (not flashed to a dark screen) until resume.
       pendingEnv.complete(
-        Ok(
-          AudioSpeechEnvelope.fromSpeechSpans(
-            const <AudioSpeechSpan>[
-              AudioSpeechSpan(startMs: 1000, endMs: 3000),
-            ],
-            durationMs: 10000,
-            frameMs: 100,
-            isNeuralVad: true,
+        const Err(
+          EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '锁屏或后台时间过长，自动对齐已暂停，返回后可点击重试',
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      expect(find.textContaining('锁屏或后台时间过长'), findsNothing);
       expect(updatedCount, 0);
+
+      // Unlocking / returning to foreground clears spinner and surfaces the deferred notice.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.textContaining('锁屏或后台时间过长'), findsOneWidget);
 
       // Switch media while a new align is running: spinner clears immediately.
       final pendingEnv2 = Completer<Result<AudioSpeechEnvelope, EchoError>>();
@@ -461,6 +469,16 @@ void main() {
       await tester.pump();
       expect(find.text('延迟时间'), findsOneWidget);
       expect(find.textContaining('正在解码全片音轨'), findsNothing);
+      // Real determinate progress ring renders inside the existing 32x28 button.
+      final indicator = tester.widget<CircularProgressIndicator>(
+        find.descendant(
+          of: alignBtn,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+      );
+      expect(indicator.value, isNotNull);
+      expect(indicator.value!, closeTo(0.316, 0.05));
+      expect(tester.getRect(alignBtn), beforeAlignBtnRect);
 
       // Switching to Secondary while Primary aligns must NOT show Secondary as aligning.
       slotController.value = SubtitleSlot.secondaryNative;
@@ -528,6 +546,8 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) =>
@@ -549,6 +569,8 @@ final class _CallbackEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) =>

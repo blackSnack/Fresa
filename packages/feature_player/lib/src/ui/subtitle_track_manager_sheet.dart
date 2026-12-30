@@ -69,6 +69,9 @@ class _SubtitleTrackManagerSheetState
   bool _loading = true;
   bool _translating = false;
   SubtitleSlot? _aligningSlot;
+  double? _alignProgress;
+  bool _isAppBackgrounded = false;
+  ({String message, EchoToastTone tone})? _pendingResumeAlignToast;
   int _alignRunSeq = 0;
   VoidCallback? _dismissAlignToast;
   TaskProgress? _translateProgress;
@@ -92,35 +95,29 @@ class _SubtitleTrackManagerSheetState
     unawaited(_reload());
   }
 
-  bool get _isRemoteAutoAlignSource {
-    final uri = widget.sourceUri.trim().toLowerCase();
-    return widget.sourceScheme == 'smb' ||
-        widget.sourceScheme == 'webdav' ||
-        uri.startsWith('http://') ||
-        uri.startsWith('https://');
-  }
-
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused &&
-        _aligningSlot != null &&
-        _isRemoteAutoAlignSource) {
-      _alignRunSeq++;
-      _alignCancelToken?.cancel('app backgrounded');
-      _alignCancelToken = null;
-      if (mounted) {
-        setState(() {
-          _aligningSlot = null;
+    if (state == AppLifecycleState.resumed) {
+      _isAppBackgrounded = false;
+      final pending = _pendingResumeAlignToast;
+      _pendingResumeAlignToast = null;
+      if (pending != null && mounted) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _isAppBackgrounded) return;
+          _showAlignToast(pending.message, tone: pending.tone);
         });
-        _showAlignToast(
-          '应用进入后台，已中止自动对齐，返回后可点击重试',
-          tone: EchoToastTone.warning,
-        );
       }
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.inactive) {
+      _isAppBackgrounded = true;
     }
   }
 
   void _clearAlignToast() {
+    _pendingResumeAlignToast = null;
     final dismiss = _dismissAlignToast;
     _dismissAlignToast = null;
     dismiss?.call();
@@ -131,6 +128,12 @@ class _SubtitleTrackManagerSheetState
     EchoToastTone tone = EchoToastTone.success,
   }) {
     if (!mounted) return;
+    if (_isAppBackgrounded) {
+      // Never lose a 5s auto-dismiss toast while the screen is locked or app
+      // is backgrounded — surface it immediately upon AppLifecycleState.resumed.
+      _pendingResumeAlignToast = (message: message, tone: tone);
+      return;
+    }
     _dismissAlignToast = showEchoToast(context, message, tone: tone);
   }
 
@@ -206,6 +209,7 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken = null;
       _importCancelToken?.cancel('media or library changed');
       _aligningSlot = null;
+      _alignProgress = null;
       _clearAlignToast();
       _dismissActiveSelectionDialog();
       unawaited(_reload());
@@ -339,6 +343,7 @@ class _SubtitleTrackManagerSheetState
       _alignCancelToken = null;
       setState(() {
         _aligningSlot = null;
+        _alignProgress = null;
       });
       _showAlignToast('已取消自动对齐', tone: EchoToastTone.warning);
       return;
@@ -358,6 +363,7 @@ class _SubtitleTrackManagerSheetState
 
     setState(() {
       _aligningSlot = slot;
+      _alignProgress = null;
     });
     try {
       final extractor = ref.read(playerAudioEnvelopeExtractorProvider);
@@ -375,6 +381,23 @@ class _SubtitleTrackManagerSheetState
       }
 
       final activeAudio = _resolveActiveAudioParams();
+      int? mediaDurMs;
+      try {
+        final d = ref
+            .read(playerMediaEngineProvider)
+            .currentState
+            .duration
+            .inMilliseconds;
+        if (d > 0) mediaDurMs = d;
+      } catch (_) {
+        // Standalone sheet harnesses may not wire playerMediaEngineProvider;
+        // planAudioProbeWindows falls back cleanly to subtitle cue span.
+      }
+      final probePlan = widget.repository.planAudioProbeWindows(
+        track: _track,
+        slot: slot,
+        mediaDurationMs: mediaDurMs,
+      );
       final envRes = await extractor.extractSpeechEnvelope(
         sourceUri: widget.sourceUri,
         maxDurationMs: 0,
@@ -382,7 +405,23 @@ class _SubtitleTrackManagerSheetState
         audioTrackId: activeAudio.trackId,
         delayMs: activeAudio.delayMs,
         gainDb: activeAudio.gainDb,
+        probeWindows: probePlan.primary,
+        fallbackProbeWindows: probePlan.fallback,
         cancelToken: token,
+        onProgress: (progress) {
+          if (isStale()) return;
+          if (progress.total <= 0) return;
+          // Only display real determinate progress once actual units complete
+          // (never fabricate fake progress or turn 0/N into a frozen arc).
+          final frac = progress.isDone
+              ? 0.95
+              : (progress.completed > 0
+                  ? (progress.fraction * 0.95).clamp(0.05, 0.95)
+                  : 0.0);
+          if (frac > 0 && frac != _alignProgress) {
+            setState(() => _alignProgress = frac);
+          }
+        },
       );
       if (isStale()) return;
       if (envRes.isErr) {
@@ -444,6 +483,7 @@ class _SubtitleTrackManagerSheetState
         _alignCancelToken = null;
         setState(() {
           _aligningSlot = null;
+          _alignProgress = null;
         });
       }
     }
@@ -1002,6 +1042,7 @@ class _SubtitleTrackManagerSheetState
                 key: const ValueKey<String>('sub_auto_align_btn'),
                 enabled: hasActive,
                 aligning: _aligningSlot == slot,
+                progress: _aligningSlot == slot ? _alignProgress : null,
                 onTap: hasActive ? () => _autoAlignSlot(slot) : null,
               ),
             ],
@@ -1411,17 +1452,24 @@ class _AutoAlignIconButton extends StatelessWidget {
     super.key,
     required this.enabled,
     required this.aligning,
+    this.progress,
     required this.onTap,
   });
 
   final bool enabled;
   final bool aligning;
+  final double? progress;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
-    final label = aligning ? '取消自动对齐' : '自动对齐';
+    final determinate =
+        aligning && progress != null && progress! > 0.0 && progress! <= 1.0;
+    final pct = determinate ? (progress! * 100).round().clamp(1, 100) : null;
+    final label = aligning
+        ? (pct != null ? '取消自动对齐（$pct%）' : '取消自动对齐')
+        : '自动对齐';
     final fg = aligning
         ? tokens.accentAcoustic
         : (enabled ? tokens.textPrimary : tokens.textTertiary);
@@ -1458,10 +1506,14 @@ class _AutoAlignIconButton extends StatelessWidget {
               child: Center(
                 child: aligning
                     ? SizedBox.square(
-                        dimension: 13,
+                        dimension: 15,
                         child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
+                          value: determinate ? progress : null,
+                          strokeWidth: 2.0,
                           color: fg,
+                          backgroundColor: determinate
+                              ? tokens.accentAcoustic.withValues(alpha: 0.20)
+                              : null,
                         ),
                       )
                     : EchoV6Icon(

@@ -50,7 +50,7 @@ final class _RegisteredStreamEntry {
 /// `206 Partial Content` responses using a per-instance random secret token.
 final class LocalVfsStreamProxy {
   LocalVfsStreamProxy({
-    this.chunkSizeBytes = 256 * 1024,
+    this.chunkSizeBytes = 1024 * 1024,
     this.firstChunkMaxBytes = 64 * 1024,
     LoopbackHttpServerBinder? bindServer,
     this.onRequestError,
@@ -398,6 +398,7 @@ final class LocalVfsStreamProxy {
         return;
       }
 
+      req.response.bufferOutput = false;
       req.response.headers.set('Accept-Ranges', 'bytes');
       req.response.headers.contentType = _contentTypeFor(entry.fileName);
 
@@ -551,41 +552,43 @@ final class LocalVfsStreamProxy {
       }
       req.response.contentLength = contentLength;
 
-      var cursor = start;
-      req.response.add(firstBytes);
-      await req.response.flush();
-      cursor += firstBytes.length;
+      Stream<List<int>> bodyStream() async* {
+        var cursor = start;
+        yield firstBytes;
+        cursor += firstBytes.length;
 
-      while (cursor <= end) {
-        if (clientDisconnected ||
-            reqCancel.isCancelled ||
-            _disposed ||
-            !identical(_entries[entry.id], entry)) {
-          break;
+        while (cursor <= end) {
+          if (clientDisconnected ||
+              reqCancel.isCancelled ||
+              _disposed ||
+              !identical(_entries[entry.id], entry)) {
+            break;
+          }
+          final remaining = end - cursor + 1;
+          final toRead = remaining < chunkSizeBytes ? remaining : chunkSizeBytes;
+          final sliceRes = await entry.adapter.readRange(
+            entry.remotePath,
+            offset: cursor,
+            length: toRead,
+            cancelToken: reqCancel,
+          );
+          if (clientDisconnected ||
+              reqCancel.isCancelled ||
+              _disposed ||
+              !identical(_entries[entry.id], entry)) {
+            break;
+          }
+          if (sliceRes.isErr) {
+            break;
+          }
+          final bytes = sliceRes.valueOrNull!.bytes;
+          if (bytes.isEmpty) break;
+          yield bytes;
+          cursor += bytes.length;
         }
-        final remaining = end - cursor + 1;
-        final toRead = remaining < chunkSizeBytes ? remaining : chunkSizeBytes;
-        final sliceRes = await entry.adapter.readRange(
-          entry.remotePath,
-          offset: cursor,
-          length: toRead,
-          cancelToken: reqCancel,
-        );
-        if (clientDisconnected ||
-            reqCancel.isCancelled ||
-            _disposed ||
-            !identical(_entries[entry.id], entry)) {
-          break;
-        }
-        if (sliceRes.isErr) {
-          break;
-        }
-        final bytes = sliceRes.valueOrNull!.bytes;
-        if (bytes.isEmpty) break;
-        req.response.add(bytes);
-        await req.response.flush();
-        cursor += bytes.length;
       }
+
+      await req.response.addStream(bodyStream());
       await req.response.close();
     } catch (e, st) {
       final isClientDisconnect =

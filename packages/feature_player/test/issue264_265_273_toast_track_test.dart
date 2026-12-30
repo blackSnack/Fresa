@@ -29,6 +29,8 @@ final class _CompleterEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) {

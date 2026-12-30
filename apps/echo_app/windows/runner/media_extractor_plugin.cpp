@@ -127,10 +127,13 @@ void MediaExtractorPlugin::HandleMethodCall(
     req.http_headers = ReadHeadersArg(call.arguments(), "httpHeaders");
     req.prevent_clipping =
         ReadBoolArg(call.arguments(), "preventClipping", true);
+    req.coarse_seek = ReadBoolArg(call.arguments(), "coarseSeek", false);
     ReadInt64Arg(call.arguments(), "sampleRate", &req.sample_rate_hz);
+    ReadInt64Arg(call.arguments(), "startMs", &req.start_ms);
     ReadInt64Arg(call.arguments(), "maxDurationMs", &req.max_duration_ms);
     ReadInt64Arg(call.arguments(), "delayMs", &req.delay_ms);
     ReadInt64Arg(call.arguments(), "gainDb", &req.gain_db);
+    if (req.start_ms < 0) req.start_ms = 0;
     if (req.source_path.empty() || req.output_path.empty()) {
       result->Error("INVALID_ARGS", "Invalid PCM extraction arguments");
       return;
@@ -150,7 +153,8 @@ void MediaExtractorPlugin::HandleMethodCall(
           req.source_path.rfind("https://", 0) == 0;
       const bool requires_libmpv_opts = !req.http_headers.empty() ||
                                         !req.audio_track_id.empty() ||
-                                        req.delay_ms != 0 || req.gain_db != 0;
+                                        req.start_ms > 0 || req.delay_ms != 0 ||
+                                        req.gain_db != 0;
       const bool definitive_mpv_error =
           res.error_code == "CANCELLED" ||
           res.error_code == "NO_AUDIO_STREAM" ||
@@ -180,6 +184,8 @@ void MediaExtractorPlugin::HandleMethodCall(
               flutter::EncodableValue(sample_rate);
           payload[flutter::EncodableValue("byteLength")] =
               flutter::EncodableValue(res.byte_length);
+          payload[flutter::EncodableValue("actualStartMs")] =
+              flutter::EncodableValue(res.actual_start_ms);
           payload[flutter::EncodableValue("peakLimited")] =
               flutter::EncodableValue(res.peak_limited);
           shared_result->Success(flutter::EncodableValue(std::move(payload)));
