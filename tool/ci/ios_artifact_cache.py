@@ -924,6 +924,14 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common_fingerprint_args(p_write)
     p_write.add_argument("--artifact-path", required=True)
     p_write.add_argument("--manifest-out", required=True)
+    p_write.add_argument(
+        "--fingerprint-json",
+        default="",
+        help=(
+            "Optional pre-build fingerprint JSON produced by `compute-key --out-json` "
+            "(avoids build-time in-place mutations such as CocoaPods editing project.pbxproj)."
+        ),
+    )
 
     p_verify = sub.add_parser("verify")
     _add_common_fingerprint_args(p_verify)
@@ -988,20 +996,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if args.cmd == "write-manifest":
-        fp = compute_fingerprint(
-            repo_root=Path(args.repo_root),
-            artifact_kind=args.artifact_kind,
-            target=args.target,
-            platform=args.platform,
-            build_mode=args.build_mode,
-            arch=args.arch,
-            dart_defines=args.dart_define,
-            sdk_overrides=_sdk_overrides_from_args(args),
-            flutter_bin=args.flutter_bin,
-            dart_bin=args.dart_bin,
-            xcodebuild_bin=args.xcodebuild_bin,
-            xcrun_bin=args.xcrun_bin,
-        )
+        if args.fingerprint_json:
+            fp = json.loads(Path(args.fingerprint_json).read_text(encoding="utf-8"))
+            if fp.get("artifact_kind") != args.artifact_kind:
+                raise ValueError(
+                    f"fingerprint-json artifact_kind={fp.get('artifact_kind')!r} "
+                    f"does not match --artifact-kind={args.artifact_kind!r}"
+                )
+            if _norm_rel(str(fp.get("target", ""))) != _norm_rel(args.target):
+                raise ValueError(
+                    f"fingerprint-json target={fp.get('target')!r} "
+                    f"does not match --target={args.target!r}"
+                )
+        else:
+            fp = compute_fingerprint(
+                repo_root=Path(args.repo_root),
+                artifact_kind=args.artifact_kind,
+                target=args.target,
+                platform=args.platform,
+                build_mode=args.build_mode,
+                arch=args.arch,
+                dart_defines=args.dart_define,
+                sdk_overrides=_sdk_overrides_from_args(args),
+                flutter_bin=args.flutter_bin,
+                dart_bin=args.dart_bin,
+                xcodebuild_bin=args.xcodebuild_bin,
+                xcrun_bin=args.xcrun_bin,
+            )
         manifest = write_manifest(
             fingerprint=fp,
             artifact_path=Path(args.artifact_path),

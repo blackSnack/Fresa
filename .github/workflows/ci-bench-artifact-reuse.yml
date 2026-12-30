@@ -56,16 +56,7 @@ jobs:
             ~/.cache/echo-ffmpeg-venv
           key: macos-15-intel-imageio-ffmpeg-v1
 
-      - name: Bootstrap workspace
-        id: pub_get
-        shell: bash
-        run: |
-          set -euo pipefail
-          T0=$(date +%s)
-          flutter pub get
-          echo "PUB_GET_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
-
-      - name: Resolve SHA, Simulator, and content-addressed artifact keys
+      - name: Resolve SHA, Simulator, and pre-build content-addressed artifact keys
         id: keys
         shell: bash
         run: |
@@ -82,6 +73,7 @@ jobs:
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
 
+          mkdir -p "$GITHUB_WORKSPACE/dist/bench_cold/build"
           python3 "$GITHUB_WORKSPACE/tool/ci/ios_artifact_cache.py" compute-key \
             --repo-root "$GITHUB_WORKSPACE" \
             --artifact-kind sim-app \
@@ -92,6 +84,7 @@ jobs:
             --dart-define "ECHO_TEST_VIDEO_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_progress_40s.mkv" \
             --dart-define "ECHO_TEST_MULTITRACK_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_multitrack_bgm.mkv" \
             --dart-define "ECHO_SIM_SHOT_BASE_URL=http://127.0.0.1:${SHOT_PORT}" \
+            --out-json "$GITHUB_WORKSPACE/dist/bench_cold/build/sim_fingerprint.json" \
             --github-output "$GITHUB_OUTPUT" \
             --output-prefix "sim_"
 
@@ -103,6 +96,15 @@ jobs:
             --build-mode kernel \
             --github-output "$GITHUB_OUTPUT" \
             --output-prefix "drv_"
+
+      - name: Bootstrap workspace
+        id: pub_get
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          flutter pub get
+          echo "PUB_GET_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
 
       - name: Cold build Runner.app ONCE + precompile Dart driver.dill + write SHA-256 manifests
         id: build_once
@@ -146,10 +148,7 @@ jobs:
             --target "$UNIFIED_TARGET" \
             --platform iphonesimulator \
             --build-mode debug \
-            --dart-define "ECHO_TEST_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/active_test.mkv" \
-            --dart-define "ECHO_TEST_VIDEO_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_progress_40s.mkv" \
-            --dart-define "ECHO_TEST_MULTITRACK_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_multitrack_bgm.mkv" \
-            --dart-define "ECHO_SIM_SHOT_BASE_URL=http://127.0.0.1:${SHOT_PORT}" \
+            --fingerprint-json "$BUILD_OUT/sim_fingerprint.json" \
             --artifact-path build/ios/iphonesimulator/Runner.app \
             --manifest-out "$CACHE_DIR/runner_app.manifest.json" \
             > "$BUILD_OUT/runner_app_manifest_summary.json"

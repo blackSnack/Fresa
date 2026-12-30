@@ -280,6 +280,97 @@ class TestIosArtifactCache(unittest.TestCase):
         )
         extra.unlink()
 
+    def test_prebuild_fingerprint_json_survives_in_place_pod_install_mutations(self) -> None:
+        """Simulates `flutter build ios` mutating project.pbxproj & creating Podfile.lock."""
+        app_dir = _make_fake_sim_app(self.tmp / "Runner_pod.app")
+        fp_json = self.tmp / "prebuild_fp.json"
+        manifest_path = self.tmp / "Runner_pod.manifest.json"
+
+        # Step 1: Compute pre-build fingerprint on clean checkout.
+        rc = ios_artifact_cache.main(
+            [
+                "compute-key",
+                "--repo-root",
+                str(self.repo),
+                "--artifact-kind",
+                "sim-app",
+                "--target",
+                "integration_test/ci_suite_runner_test.dart",
+                "--platform",
+                "iphonesimulator",
+                "--build-mode",
+                "debug",
+                "--arch",
+                "x86_64",
+                "--flutter-version",
+                FIXED_SDK["flutter_version"],
+                "--flutter-engine",
+                FIXED_SDK["flutter_engine"],
+                "--dart-version",
+                FIXED_SDK["dart_version"],
+                "--xcode-version",
+                FIXED_SDK["xcode_version"],
+                "--ios-sdk-version",
+                FIXED_SDK["ios_sdk_version"],
+                "--out-json",
+                str(fp_json),
+            ]
+        )
+        self.assertEqual(rc, 0)
+        pre_fp = json.loads(fp_json.read_text(encoding="utf-8"))
+
+        # Step 2: Simulate CocoaPods mutating project.pbxproj & creating Podfile.lock.
+        _write_text(
+            self.repo / "apps/echo_app/ios/Runner.xcodeproj/project.pbxproj",
+            "// mutated by pod install\n",
+        )
+        _write_text(self.repo / "apps/echo_app/ios/Podfile.lock", "PODS: []\n")
+
+        # Step 3: write-manifest with --fingerprint-json preserves clean pre-build cache_key.
+        rc2 = ios_artifact_cache.main(
+            [
+                "write-manifest",
+                "--repo-root",
+                str(self.repo),
+                "--artifact-kind",
+                "sim-app",
+                "--target",
+                "integration_test/ci_suite_runner_test.dart",
+                "--platform",
+                "iphonesimulator",
+                "--build-mode",
+                "debug",
+                "--fingerprint-json",
+                str(fp_json),
+                "--artifact-path",
+                str(app_dir),
+                "--manifest-out",
+                str(manifest_path),
+            ]
+        )
+        self.assertEqual(rc2, 0)
+        written = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(written["cache_key"], pre_fp["cache_key"])
+
+        # Step 4: Restore on clean second runner (without pod mutations) verifies 100%.
+        _write_text(
+            self.repo / "apps/echo_app/ios/Runner.xcodeproj/project.pbxproj",
+            "// pbxproj\n",
+        )
+        (self.repo / "apps/echo_app/ios/Podfile.lock").unlink()
+        rep = ios_artifact_cache.verify_manifest(
+            manifest_path=manifest_path,
+            artifact_path=app_dir,
+            expected_fingerprint=self._fp(
+                target="integration_test/ci_suite_runner_test.dart",
+                dart_defines=[],
+            ),
+            expected_artifact_kind="sim-app",
+            expected_target="integration_test/ci_suite_runner_test.dart",
+            expected_cache_key=pre_fp["cache_key"],
+        )
+        self.assertTrue(rep["verified"], rep)
+
     def test_dart_driver_dill_magic_bytes_enforced(self) -> None:
         fp = ios_artifact_cache.compute_fingerprint(
             repo_root=self.repo,
