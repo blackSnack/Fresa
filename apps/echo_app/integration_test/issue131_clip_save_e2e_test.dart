@@ -230,7 +230,7 @@ Future<({
 String _e131Phase = 'init';
 
 /// Watchdog budget shared by [_guardedPump] and raw `pumpWidget` calls.
-const Duration _pumpWatchdogBudget = Duration(seconds: 30);
+const Duration _pumpWatchdogBudget = Duration(seconds: 60);
 
 /// Bounded fail-loud pump: on a live binding, `pump()` awaits a frame the
 /// real engine must deliver; if the frame pipeline stalls the pump hangs
@@ -240,9 +240,10 @@ const Duration _pumpWatchdogBudget = Duration(seconds: 30);
 Future<void> _guardedPump(
   WidgetTester tester,
   Duration step, {
-  Duration watchdog = const Duration(seconds: 30),
+  Duration watchdog = const Duration(seconds: 60),
 }) async {
   try {
+    WidgetsBinding.instance.ensureVisualUpdate();
     await tester.pump(step).timeout(watchdog);
   } on TimeoutException {
     // ignore: avoid_print

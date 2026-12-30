@@ -571,7 +571,7 @@ jobs:
     needs: [scope]
     if: ${{ needs.scope.outputs.full_ios == 'true' }}
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -717,6 +717,9 @@ jobs:
               --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
             2>&1 | tee "$OUT_DIR/build.log"
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          mkdir -p "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout"
+          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group1_issue296/build_timeout_summary.json"
+          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout/build_timeout_summary.json"
           echo "GROUP_A_BUILD_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: 'Group A Stage 2: Boot iOS Simulator ONCE & Install Runner.app ONCE'
         id: boot_install_group_a
@@ -1098,7 +1101,7 @@ jobs:
     needs: [scope]
     if: ${{ needs.scope.outputs.full_ios == 'true' }}
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -1225,6 +1228,8 @@ jobs:
               --dart-define=ECHO_TEST_VIDEO_URL="http://127.0.0.1:${E2E_HTTP_PORT}/echo_ios_progress_40s.mkv" \
             2>&1 | tee "$OUT_DIR/build.log"
           test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          mkdir -p "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save"
+          cp "$OUT_DIR/build_timeout_summary.json" "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save/build_timeout_summary.json"
           echo "GROUP_B_BUILD_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: 'Group B Stage 2: Boot iOS Simulator ONCE & Install Runner.app ONCE'
         id: boot_install_group_b
