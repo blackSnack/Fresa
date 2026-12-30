@@ -73,21 +73,28 @@ jobs:
       - name: Bootstrap workspace
         run: flutter pub get
 
-      - name: Build unsigned iOS release IPA and record SHA-256
-        run: |
-          set -euo pipefail
-          (cd apps/echo_app && flutter build ios --release --no-codesign)
-          mkdir -p dist/rehearsal apps/echo_app/build/ipa/Payload
-          cp -R apps/echo_app/build/ios/iphoneos/Runner.app apps/echo_app/build/ipa/Payload/Runner.app
-          (cd apps/echo_app/build/ipa && zip -r -y ../../../../dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa Payload)
-          shasum -a 256 dist/rehearsal/EchoSpeak-rehearsal-ios-unsigned.ipa | tee dist/rehearsal/ipa.sha256
+      # Release IPA is only hashed in the (skipped) aggregation step: not built in diag.
+      - name: Restore simulator build cache
+        id: simcache
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/echo_app/build/ios/iphonesimulator
+          key: diag-r-simapp-${{ hashFiles('apps/echo_app/lib/**', 'apps/echo_app/pubspec.yaml', 'apps/echo_app/ios/**', 'packages/**/lib/**', 'packages/**/pubspec.yaml', 'pubspec.lock') }}
 
       - name: Build real EchoApp for iOS Simulator
+        id: simbuild
+        if: steps.simcache.outputs.cache-hit != 'true'
         working-directory: apps/echo_app
         run: |
           set -euo pipefail
           flutter build ios --simulator --debug
 
+      - name: Save simulator build cache
+        if: always() && steps.simbuild.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/echo_app/build/ios/iphonesimulator
+          key: diag-r-simapp-${{ hashFiles('apps/echo_app/lib/**', 'apps/echo_app/pubspec.yaml', 'apps/echo_app/ios/**', 'packages/**/lib/**', 'packages/**/pubspec.yaml', 'pubspec.lock') }}
       - name: Run R test01-03 only (diag)
         timeout-minutes: 55
         env:

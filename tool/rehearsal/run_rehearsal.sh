@@ -99,7 +99,10 @@ echo "ConnectHardwareKeyboard=$HW_KB_SETTING"
 ci_e2e_run_bounded 60 10 "rehearsal_simctl_boot" -- \
   xcrun simctl boot "$SIM_UDID" || true
 open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
-if ! ci_e2e_run_bounded 240 10 "rehearsal_simctl_bootstatus" -- \
+# Cold first boot of a fresh device runs iOS data migration. Measured cold bootstatus:
+# 179s/202s (passing A.1/B.1) and >292s still migrating in diag run 52715012947
+# (killed by the old 240s bound). 480s bound = 5c07507's 300s + migration tail margin.
+if ! ci_e2e_run_bounded "${REHEARSAL_BOOTSTATUS_TIMEOUT_SEC:-480}" 10 "rehearsal_simctl_bootstatus" -- \
   xcrun simctl bootstatus "$SIM_UDID" -b; then
   ci_e2e_run_bounded 20 5 "rehearsal_simctl_shutdown" -- \
     xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
