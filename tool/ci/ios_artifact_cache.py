@@ -42,6 +42,13 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 SCHEMA_VERSION = 1
 DART_KERNEL_MAGIC = b"\x90\xab\xcd\xef"
+EXECUTABLE_MAGIC_PREFIXES = (
+    b"\xcf\xfa\xed\xfe",  # Mach-O 64-bit little-endian (macOS x86_64/arm64)
+    b"\xfe\xed\xfa\xcf",  # Mach-O 64-bit big-endian
+    b"\xca\xfe\xba\xbe",  # Mach-O universal binary
+    b"\x7fELF",           # Linux ELF
+    b"MZ",                # Windows PE
+)
 VALID_ARTIFACT_KINDS = frozenset(
     {"sim-app", "release-ipa", "dart-driver", "xctest-products"}
 )
@@ -192,15 +199,21 @@ def detect_sdk_fingerprint(
     xcodebuild_bin: str = "xcodebuild",
     xcrun_bin: str = "xcrun",
     overrides: Optional[Dict[str, str]] = None,
+    pinned_flutter_sdk: bool = False,
 ) -> Dict[str, str]:
     ov = {k: str(v).strip() for k, v in (overrides or {}).items() if v is not None and str(v).strip()}
-    flutter_root = _resolve_flutter_root(flutter_bin)
+    flutter_root = None if pinned_flutter_sdk else _resolve_flutter_root(flutter_bin)
 
     flutter_version = ov.get("flutter_version", "")
     flutter_engine = ov.get("flutter_engine", "")
     dart_version = ov.get("dart_version", "")
 
-    if artifact_kind in ("sim-app", "release-ipa", "dart-driver"):
+    if pinned_flutter_sdk and artifact_kind in ("sim-app", "release-ipa", "dart-driver"):
+        if not flutter_version:
+            raise ValueError("--pinned-flutter-sdk requires --flutter-version (e.g. 3.50.3)")
+        flutter_engine = flutter_engine or f"pinned-{flutter_version}"
+        dart_version = dart_version or f"pinned-{flutter_version}"
+    elif artifact_kind in ("sim-app", "release-ipa", "dart-driver"):
         if flutter_root is not None:
             vj = flutter_root / "bin" / "cache" / "flutter.version.json"
             if vj.is_file():
@@ -397,6 +410,7 @@ def compute_fingerprint(
     arch: str = "",
     dart_defines: Sequence[str] = (),
     sdk_overrides: Optional[Dict[str, str]] = None,
+    pinned_flutter_sdk: bool = False,
     flutter_bin: str = "flutter",
     dart_bin: str = "dart",
     xcodebuild_bin: str = "xcodebuild",
@@ -417,6 +431,7 @@ def compute_fingerprint(
         xcodebuild_bin=xcodebuild_bin,
         xcrun_bin=xcrun_bin,
         overrides=sdk_overrides,
+        pinned_flutter_sdk=pinned_flutter_sdk,
     )
 
     source_files: List[Path] = []
@@ -579,13 +594,19 @@ def _check_required_artifact_markers(
                 errors.append("release-ipa file is empty or too small")
     elif artifact_kind == "dart-driver":
         if not artifact_path.is_file():
-            errors.append(f"dart-driver artifact must be a .dill file: {artifact_path}")
+            errors.append(f"dart-driver artifact must be a file: {artifact_path}")
         else:
             header = artifact_path.read_bytes()[:4]
-            if header != DART_KERNEL_MAGIC:
-                errors.append(
-                    f"dart-driver file does not start with Dart kernel magic bytes (got {header!r})"
-                )
+            if build_mode == "exe":
+                if not any(header.startswith(pref) for pref in EXECUTABLE_MAGIC_PREFIXES):
+                    errors.append(
+                        f"dart-driver exe does not start with a valid native executable header (got {header!r})"
+                    )
+            else:
+                if header != DART_KERNEL_MAGIC:
+                    errors.append(
+                        f"dart-driver file does not start with Dart kernel magic bytes (got {header!r})"
+                    )
     elif artifact_kind == "xctest-products":
         xctestruns = sorted(k for k in entries if k.endswith(".xctestrun"))
         if not xctestruns:
@@ -897,6 +918,14 @@ def _add_common_fingerprint_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dart-version", default="")
     p.add_argument("--xcode-version", default="")
     p.add_argument("--ios-sdk-version", default="")
+    p.add_argument(
+        "--pinned-flutter-sdk",
+        action="store_true",
+        help=(
+            "Derive Flutter/Dart SDK identity purely from --flutter-version so "
+            "SDK-less warm retry runners compute the exact same cache key as cold builders."
+        ),
+    )
 
 
 def _sdk_overrides_from_args(args: argparse.Namespace) -> Dict[str, str]:
@@ -943,7 +972,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_driver = sub.add_parser("build-driver")
     p_driver.add_argument("--repo-root", default=".")
     p_driver.add_argument("--target", default="test_driver/integration_test.dart")
-    p_driver.add_argument("--out-dill", required=True)
+    p_driver.add_argument("--driver-format", choices=("kernel", "exe"), default="kernel")
+    p_driver.add_argument("--out-dill", default="", help="Output path (kernel .dill or AOT exe).")
+    p_driver.add_argument("--out-path", default="", help="Alias for --out-dill.")
     p_driver.add_argument("--manifest-out", required=True)
     p_driver.add_argument("--arch", default="")
     p_driver.add_argument("--flutter-bin", default="flutter")
@@ -951,6 +982,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_driver.add_argument("--flutter-version", default="")
     p_driver.add_argument("--flutter-engine", default="")
     p_driver.add_argument("--dart-version", default="")
+    p_driver.add_argument("--pinned-flutter-sdk", action="store_true")
 
     p_xc = sub.add_parser("prepare-xctestrun")
     _add_common_fingerprint_args(p_xc)
@@ -975,6 +1007,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             arch=args.arch,
             dart_defines=args.dart_define,
             sdk_overrides=_sdk_overrides_from_args(args),
+            pinned_flutter_sdk=args.pinned_flutter_sdk,
             flutter_bin=args.flutter_bin,
             dart_bin=args.dart_bin,
             xcodebuild_bin=args.xcodebuild_bin,
@@ -1018,6 +1051,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 arch=args.arch,
                 dart_defines=args.dart_define,
                 sdk_overrides=_sdk_overrides_from_args(args),
+                pinned_flutter_sdk=args.pinned_flutter_sdk,
                 flutter_bin=args.flutter_bin,
                 dart_bin=args.dart_bin,
                 xcodebuild_bin=args.xcodebuild_bin,
@@ -1042,6 +1076,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             arch=args.arch,
             dart_defines=args.dart_define,
             sdk_overrides=_sdk_overrides_from_args(args),
+            pinned_flutter_sdk=args.pinned_flutter_sdk,
             flutter_bin=args.flutter_bin,
             dart_bin=args.dart_bin,
             xcodebuild_bin=args.xcodebuild_bin,
@@ -1067,10 +1102,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.cmd == "build-driver":
         repo_root = Path(args.repo_root).resolve()
         app_dir = repo_root / "apps" / "echo_app"
-        out_dill = Path(args.out_dill).resolve()
-        out_dill.parent.mkdir(parents=True, exist_ok=True)
+        raw_out = (args.out_path or args.out_dill).strip()
+        if not raw_out:
+            sys.stderr.write("[DRIVER_BUILD] ERROR: pass --out-path or --out-dill\n")
+            return 2
+        out_path = Path(raw_out).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         norm_target = _norm_rel(args.target)
-        # Resolve relative to apps/echo_app when passed as `test_driver/integration_test.dart`.
         src_driver = (
             (app_dir / norm_target)
             if (app_dir / norm_target).is_file()
@@ -1080,7 +1118,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             sys.stderr.write(f"[DRIVER_BUILD] ERROR: driver source not found: {src_driver}\n")
             return 2
 
-        cmd = [_resolve_exe(args.dart_bin), "compile", "kernel", str(src_driver), "-o", str(out_dill)]
+        driver_fmt = args.driver_format
+        cmd = [_resolve_exe(args.dart_bin), "compile", driver_fmt, str(src_driver), "-o", str(out_path)]
         res = subprocess.run(cmd, cwd=str(app_dir))
         if res.returncode != 0:
             return res.returncode
@@ -1090,7 +1129,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             artifact_kind="dart-driver",
             target=norm_target,
             platform="host-dart",
-            build_mode="kernel",
+            build_mode=driver_fmt,
             arch=args.arch,
             sdk_overrides={
                 "flutter_version": args.flutter_version,
@@ -1099,12 +1138,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "xcode_version": "none",
                 "ios_sdk_version": "none",
             },
+            pinned_flutter_sdk=args.pinned_flutter_sdk,
             flutter_bin=args.flutter_bin,
             dart_bin=args.dart_bin,
         )
         manifest = write_manifest(
             fingerprint=fp,
-            artifact_path=out_dill,
+            artifact_path=out_path,
             manifest_out=Path(args.manifest_out),
         )
         summary = {k: v for k, v in manifest.items() if k != "files"}

@@ -407,6 +407,61 @@ class TestIosArtifactCache(unittest.TestCase):
         )
         self.assertTrue(rep["verified"], rep)
 
+        # Standalone AOT executable mode (`dart compile exe`) + pinned Flutter SDK parity.
+        fp_exe_cold = ios_artifact_cache.compute_fingerprint(
+            repo_root=self.repo,
+            artifact_kind="dart-driver",
+            target="test_driver/integration_test.dart",
+            platform="host-dart",
+            build_mode="exe",
+            arch="x86_64",
+            sdk_overrides={"flutter_version": "3.50.3"},
+            pinned_flutter_sdk=True,
+        )
+        fp_exe_warm = ios_artifact_cache.compute_fingerprint(
+            repo_root=self.repo,
+            artifact_kind="dart-driver",
+            target="test_driver/integration_test.dart",
+            platform="host-dart",
+            build_mode="exe",
+            arch="x86_64",
+            sdk_overrides={"flutter_version": "3.50.3"},
+            pinned_flutter_sdk=True,
+            flutter_bin="nonexistent-flutter-bin",
+            dart_bin="nonexistent-dart-bin",
+        )
+        self.assertEqual(fp_exe_cold["cache_key"], fp_exe_warm["cache_key"])
+
+        bad_exe = self.tmp / "bad_driver_exe"
+        bad_exe.write_bytes(b"PLAIN_TEXT_NOT_EXE")
+        with self.assertRaises(ValueError):
+            ios_artifact_cache.write_manifest(
+                fingerprint=fp_exe_cold,
+                artifact_path=bad_exe,
+                manifest_out=self.tmp / "bad_exe.manifest.json",
+            )
+
+        good_exe = self.tmp / "driver_exe"
+        good_exe.write_bytes(b"\xcf\xfa\xed\xfe" + b"\x00" * 2048)
+        exe_manifest = self.tmp / "driver_exe.manifest.json"
+        ios_artifact_cache.write_manifest(
+            fingerprint=fp_exe_cold,
+            artifact_path=good_exe,
+            manifest_out=exe_manifest,
+        )
+        rep_exe = ios_artifact_cache.verify_manifest(
+            manifest_path=exe_manifest,
+            artifact_path=good_exe,
+            expected_fingerprint=fp_exe_warm,
+            expected_artifact_kind="dart-driver",
+            expected_target="test_driver/integration_test.dart",
+        )
+        self.assertTrue(rep_exe["verified"], rep_exe)
+        self.assertEqual(
+            ios_sim_drive.build_direct_driver_command(str(good_exe), dart_bin="dart"),
+            [str(good_exe)],
+        )
+
     def test_xctest_products_manifest_and_relocation_for_test_without_building(self) -> None:
         fp = ios_artifact_cache.compute_fingerprint(
             repo_root=self.repo,

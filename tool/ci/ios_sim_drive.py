@@ -303,7 +303,12 @@ def build_direct_driver_command(
     driver: str = DEFAULT_DRIVER,
     dart_bin: str = "dart",
 ) -> List[str]:
-    """Run the host driver directly with `dart` and `VM_SERVICE_URL` in env.
+    """Run the host driver directly with `VM_SERVICE_URL` in env.
+
+    Supports three driver artifacts:
+    - Standalone AOT native binary (`dart compile exe`, zero Dart/Flutter SDK required)
+    - Precompiled Dart kernel snapshot (`.dill`)
+    - Source `.dart` file
 
     Avoids Flutter 3.50.3 `flutter drive --use-existing-app`, whose
     `reuseApplication()` leaves `_applicationPackage == null`, spawns an
@@ -312,7 +317,10 @@ def build_direct_driver_command(
     process group even after `Leaving the application running.` (observed in
     CI 52677738638 Group B.1: `All tests passed!` at 00:54, timed out at 148.5s).
     """
-    return [dart_bin, driver]
+    low = str(driver).lower()
+    if low.endswith(".dart") or low.endswith(".dill"):
+        return [dart_bin, driver]
+    return [driver]
 
 
 def check_tcp_reachable(uri: str, timeout_sec: float = 1.5) -> bool:
@@ -535,23 +543,27 @@ class SimOps:
         udid: str,
         bundle_id: str,
         xcrun_bin: str = "xcrun",
-        timeout_sec: float = 15.0,
+        timeout_sec: float = 30.0,
     ) -> Optional[str]:
-        try:
-            res = subprocess.run(
-                [xcrun_bin, "simctl", "get_app_container", udid, bundle_id, "data"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=max(0.5, min(20.0, timeout_sec)),
-            )
-            if res.returncode == 0:
-                path = (res.stdout or "").strip()
-                if path and os.path.isdir(path):
-                    return path
-            return None
-        except Exception:
-            return None
+        per_try = max(1.0, min(30.0, timeout_sec))
+        for attempt in range(2):
+            try:
+                res = subprocess.run(
+                    [xcrun_bin, "simctl", "get_app_container", udid, bundle_id, "data"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=per_try,
+                )
+                if res.returncode == 0:
+                    path = (res.stdout or "").strip()
+                    if path and os.path.isdir(path):
+                        return path
+            except Exception:
+                pass
+            if attempt == 0:
+                time.sleep(2.0)
+        return None
 
     def write_suite_selector_files(
         self,
@@ -1292,11 +1304,13 @@ def execute_ios_sim_drive(
     def _remaining() -> float:
         return max(0.0, total_deadline - time.monotonic())
 
-    driver_mode = (
-        "precompiled_dart_kernel"
-        if str(driver).lower().endswith(".dill")
-        else "direct_dart_driver"
-    )
+    driver_low = str(driver).lower()
+    if driver_low.endswith(".dill"):
+        driver_mode = "precompiled_dart_kernel"
+    elif driver_low.endswith(".dart"):
+        driver_mode = "direct_dart_driver"
+    else:
+        driver_mode = "precompiled_aot_exe"
     summary: Dict[str, Any] = {
         "schema_version": 1,
         "udid": udid,
@@ -1388,15 +1402,21 @@ def execute_ios_sim_drive(
     summary["pre_reap_sec"] = round(time.monotonic() - t_pre_reap, 3)
     summary["stale_log_streams_reaped"] = reaped
     t_pre_inst = time.monotonic()
-    pre_installed = active_ops.is_app_installed(
-        udid,
-        bundle_id,
-        xcrun_bin=xcrun_bin,
-        timeout_sec=min(5.0, max(0.5, _remaining())),
-    )
+    requested_suite_early = (sim_env.get("ECHO_CI_SUITE") or "").strip() if sim_env else ""
+    if skip_install and requested_suite_early:
+        # Avoid a redundant `simctl get_app_container` RPC right after cold install;
+        # Step 2.5 calls `get_app_container ... data` to write the suite selector.
+        pre_installed = True
+    else:
+        pre_installed = active_ops.is_app_installed(
+            udid,
+            bundle_id,
+            xcrun_bin=xcrun_bin,
+            timeout_sec=min(15.0, max(0.5, _remaining())),
+        )
     summary["pre_check_installed_sec"] = round(time.monotonic() - t_pre_inst, 3)
     summary["pre_installed"] = pre_installed
-    if pre_installed:
+    if pre_installed and not (skip_install and requested_suite_early):
         pre_term_budget = min(5.0, max(0.5, _remaining()))
         active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin, timeout_sec=pre_term_budget)
         pre_stale = active_ops.query_log_show(
@@ -1487,7 +1507,7 @@ def execute_ios_sim_drive(
                     bundle_id,
                     requested_suite,
                     xcrun_bin=xcrun_bin,
-                    timeout_sec=min(15.0, max(1.0, _remaining())),
+                    timeout_sec=min(30.0, max(1.0, _remaining())),
                 )
             )
         summary["suite_selector_files"] = suite_selector_files

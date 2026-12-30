@@ -3,17 +3,19 @@ name: CI Efficiency Benchmark (Cold Build-Once vs Warm Retry Reuse)
 # Small, controlled real macOS A/B benchmark on our independent branch:
 #   Job 1 (cold-build-once-dual-suite):
 #     Builds ONE content-hashed `Runner.app` (unified selectable entrypoint
-#     `ci_suite_runner_test.dart`) + ONE precompiled Dart driver `.dill`, saves
-#     both to actions/cache BEFORE running tests (supporting failed-run retry
-#     reuse), boots iOS Simulator ONCE, installs `Runner.app` ONCE, and runs TWO
-#     real business E2E suites (`smb_align` + `playback_progress`) with full
-#     marker & `e2e_evidence.py verify-suite` fail-closed verification.
+#     `ci_suite_runner_test.dart`) + ONE standalone AOT native driver binary
+#     (`driver_exe` via `dart compile exe`), saves both + SHA-256 manifests to
+#     actions/cache BEFORE running tests (supporting failed-run retry reuse),
+#     boots iOS Simulator ONCE, installs `Runner.app` ONCE, and runs TWO real
+#     business E2E suites (`smb_align` + `playback_progress`) with full marker
+#     & `e2e_evidence.py verify-suite` fail-closed verification.
 #   Job 2 (warm-retry-single-suite):
-#     Starts on a brand-new fresh `macos-15-intel` runner, overlaps early
-#     Simulator boot with Flutter setup + cache restore, skips `flutter pub get`
-#     and `flutter build ios`, verifies cryptographic SHA-256 manifests (plus
-#     a negative entrypoint-mismatch fail-closed proof), and runs real
-#     `playback_progress` with precompiled `driver.dill` + full `verify-suite`
+#     Starts on a brand-new fresh `macos-15-intel` runner WITHOUT installing
+#     Flutter SDK (`0s flutter-action`, `0s pub get`, `0s flutter build ios`!),
+#     restores `Runner.app` + standalone `driver_exe` BEFORE booting Simulator
+#     (zero disk I/O contention), verifies full SHA-256 manifests + runs a live
+#     negative wrong-entrypoint fail-closed proof, then boots + installs + runs
+#     real `playback_progress` via `./driver_exe` + full `verify-suite`
 #     (target: <= 10 min single-suite retry wall-clock).
 on:
   push:
@@ -29,6 +31,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  FLUTTER_VERSION: '3.50.3'
   UNIFIED_TARGET: integration_test/ci_suite_runner_test.dart
   DRIVER_TARGET: test_driver/integration_test.dart
   FIXTURE_PORT: '18765'
@@ -83,6 +86,8 @@ jobs:
             --target "$UNIFIED_TARGET" \
             --platform iphonesimulator \
             --build-mode debug \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
             --dart-define "ECHO_TEST_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/active_test.mkv" \
             --dart-define "ECHO_TEST_VIDEO_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_progress_40s.mkv" \
             --dart-define "ECHO_TEST_MULTITRACK_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_multitrack_bgm.mkv" \
@@ -96,7 +101,9 @@ jobs:
             --artifact-kind dart-driver \
             --target "$DRIVER_TARGET" \
             --platform host-dart \
-            --build-mode kernel \
+            --build-mode exe \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
             --github-output "$GITHUB_OUTPUT" \
             --output-prefix "drv_"
 
@@ -109,7 +116,7 @@ jobs:
           flutter pub get
           echo "PUB_GET_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
 
-      - name: Cold build Runner.app ONCE + precompile Dart driver.dill + write SHA-256 manifests
+      - name: Cold build Runner.app ONCE + AOT native driver_exe + write SHA-256 manifests
         id: build_once
         timeout-minutes: 18
         working-directory: apps/echo_app
@@ -159,9 +166,13 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tool/ci/ios_artifact_cache.py" build-driver \
             --repo-root "$GITHUB_WORKSPACE" \
             --target "$DRIVER_TARGET" \
-            --out-dill "$CACHE_DIR/driver.dill" \
-            --manifest-out "$CACHE_DIR/driver.dill.manifest.json" \
+            --driver-format exe \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
+            --out-path "$CACHE_DIR/driver_exe" \
+            --manifest-out "$CACHE_DIR/driver_exe.manifest.json" \
             > "$BUILD_OUT/driver_manifest_summary.json"
+          chmod +x "$CACHE_DIR/driver_exe"
           BUILD_DRV_SEC=$(( $(date +%s) - T1 ))
           echo "BUILD_DRV_SEC=$BUILD_DRV_SEC" >> "$GITHUB_ENV"
 
@@ -170,7 +181,7 @@ jobs:
           PACK_SEC=$(( $(date +%s) - T2 ))
           echo "PACK_SEC=$PACK_SEC" >> "$GITHUB_ENV"
           cp "$CACHE_DIR/runner_app.manifest.json" "$BUILD_OUT/runner_app.manifest.json"
-          cp "$CACHE_DIR/driver.dill.manifest.json" "$BUILD_OUT/driver.dill.manifest.json"
+          cp "$CACHE_DIR/driver_exe.manifest.json" "$BUILD_OUT/driver_exe.manifest.json"
           echo "CACHE_DIR=$CACHE_DIR" >> "$GITHUB_ENV"
           ls -lh "$CACHE_DIR"
 
@@ -275,7 +286,7 @@ jobs:
           echo "INSTALL_SEC=$INSTALL_SEC" >> "$GITHUB_ENV"
           echo "[COLD_BOOT_INSTALL] boot=${BOOT_SEC}s install=${INSTALL_SEC}s"
 
-      - name: Run Suite 1 (smb_align) + Suite 2 (playback_progress) reusing 1 build / 1 boot / 1 install / 1 driver.dill
+      - name: Run Suite 1 (smb_align) + Suite 2 (playback_progress) reusing 1 build / 1 boot / 1 install / 1 driver_exe
         id: run_dual_suites
         timeout-minutes: 15
         working-directory: apps/echo_app
@@ -318,7 +329,7 @@ jobs:
                 --udid "$SIM_UDID" \
                 --app-path build/ios/iphonesimulator/Runner.app \
                 --target "$UNIFIED_TARGET" \
-                --driver "$CACHE_DIR/driver.dill" \
+                --driver "$CACHE_DIR/driver_exe" \
                 --artifact-manifest "$CACHE_DIR/runner_app.manifest.json" \
                 --expected-cache-key "$SIM_KEY" \
                 --sim-env "ECHO_CI_SUITE=${suite}" \
@@ -407,12 +418,20 @@ jobs:
     needs: [cold-build-once-dual-suite]
     if: always() && needs.cold-build-once-dual-suite.outputs.cache_saved == 'true'
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Early Simulator boot in background (zero compile contention on warm retry)
-        id: early_boot
+      - name: Restore imageio-ffmpeg cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+
+      - name: Compute content-addressed keys (ZERO Flutter SDK / ZERO pub get!)
+        id: keys
         shell: bash
         run: |
           set -euo pipefail
@@ -428,34 +447,15 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
           defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
-          xcrun simctl boot "$SIM_UDID" || true
-          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
-
-      - name: Restore imageio-ffmpeg cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/Library/Caches/pip
-            ~/.cache/echo-ffmpeg-venv
-          key: macos-15-intel-imageio-ffmpeg-v1
-
-      - name: Compute content-addressed keys (no flutter pub get needed on warm hit)
-        id: keys
-        shell: bash
-        run: |
-          set -euo pipefail
           python3 "$GITHUB_WORKSPACE/tool/ci/ios_artifact_cache.py" compute-key \
             --repo-root "$GITHUB_WORKSPACE" \
             --artifact-kind sim-app \
             --target "$UNIFIED_TARGET" \
             --platform iphonesimulator \
             --build-mode debug \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
             --dart-define "ECHO_TEST_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/active_test.mkv" \
             --dart-define "ECHO_TEST_VIDEO_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_progress_40s.mkv" \
             --dart-define "ECHO_TEST_MULTITRACK_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_multitrack_bgm.mkv" \
@@ -463,14 +463,14 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --output-prefix "sim_"
 
-      - name: Restore verified Runner.app + driver.dill bundle from actions/cache
+      - name: Restore verified Runner.app + AOT driver_exe bundle from actions/cache
         id: restore_bundle
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/echo-ci-artifacts/${{ steps.keys.outputs.sim_cache_key }}
           key: ${{ steps.keys.outputs.sim_cache_key }}-bench-${{ github.run_id }}
 
-      - name: Verify content SHA-256 + fail-closed entry-mismatch guard (0s build!)
+      - name: Unpack + verify SHA-256 + negative wrong-entry guard + prep fixture (BEFORE Simulator boot)
         id: verify_cache
         timeout-minutes: 5
         working-directory: apps/echo_app
@@ -481,11 +481,13 @@ jobs:
           SIM_KEY="${{ steps.keys.outputs.sim_cache_key }}"
           CACHE_DIR="$HOME/.cache/echo-ci-artifacts/$SIM_KEY"
           OUT_DIR="$GITHUB_WORKSPACE/dist/bench_warm/playback_progress"
-          mkdir -p "$OUT_DIR" build/ios/iphonesimulator
+          FIX_DIR="$RUNNER_TEMP/echo_warm_fixtures"
+          mkdir -p "$OUT_DIR" "$FIX_DIR" build/ios/iphonesimulator
 
           T0=$(date +%s)
           rm -rf build/ios/iphonesimulator/Runner.app
           tar -xf "$CACHE_DIR/runner_app.tar" -C build/ios/iphonesimulator
+          chmod +x "$CACHE_DIR/driver_exe"
           UNPACK_SEC=$(( $(date +%s) - T0 ))
 
           T1=$(date +%s)
@@ -495,6 +497,8 @@ jobs:
             --target "$UNIFIED_TARGET" \
             --platform iphonesimulator \
             --build-mode debug \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
             --dart-define "ECHO_TEST_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/active_test.mkv" \
             --dart-define "ECHO_TEST_VIDEO_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_progress_40s.mkv" \
             --dart-define "ECHO_TEST_MULTITRACK_MKV_URL=http://127.0.0.1:${FIXTURE_PORT}/echo_ios_multitrack_bgm.mkv" \
@@ -509,9 +513,11 @@ jobs:
             --artifact-kind dart-driver \
             --target "$DRIVER_TARGET" \
             --platform host-dart \
-            --build-mode kernel \
-            --artifact-path "$CACHE_DIR/driver.dill" \
-            --manifest-path "$CACHE_DIR/driver.dill.manifest.json" \
+            --build-mode exe \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
+            --artifact-path "$CACHE_DIR/driver_exe" \
+            --manifest-path "$CACHE_DIR/driver_exe.manifest.json" \
             --report-out "$OUT_DIR/driver_cache_verify.json"
 
           # Negative control: different Dart entrypoint MUST be rejected fail-closed!
@@ -522,6 +528,8 @@ jobs:
             --target "integration_test/smb_align_and_proxy_e2e_test.dart" \
             --platform iphonesimulator \
             --build-mode debug \
+            --flutter-version "$FLUTTER_VERSION" \
+            --pinned-flutter-sdk \
             --artifact-path build/ios/iphonesimulator/Runner.app \
             --manifest-path "$CACHE_DIR/runner_app.manifest.json" \
             --report-out "$OUT_DIR/negative_wrong_entry_verify.json"
@@ -529,37 +537,9 @@ jobs:
           set -e
           echo "[NEG_GUARD] wrong_entry_rc=$NEG_RC"
           test "$NEG_RC" != "0"
-
           VERIFY_SEC=$(( $(date +%s) - T1 ))
-          echo "CACHE_DIR=$CACHE_DIR" >> "$GITHUB_ENV"
-          echo "UNPACK_SEC=$UNPACK_SEC" >> "$GITHUB_ENV"
-          echo "VERIFY_SEC=$VERIFY_SEC" >> "$GITHUB_ENV"
-          echo "[WARM_VERIFY] unpack=${UNPACK_SEC}s verify=${VERIFY_SEC}s wrong_entry_rejected=true"
 
-      - name: Wait for overlapped Simulator boot + install + run real playback_progress (0s build)
-        id: warm_run
-        timeout-minutes: 12
-        working-directory: apps/echo_app
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
-          SIM_KEY="${{ steps.keys.outputs.sim_cache_key }}"
-          OUT_DIR="$GITHUB_WORKSPACE/dist/bench_warm/playback_progress"
-          FIX_DIR="$RUNNER_TEMP/echo_warm_fixtures"
-          TMP_WORK=$(mktemp -d /tmp/echo_warm_drive.XXXXXX)
-          STATE_DIR="$TMP_WORK/state"
-          mkdir -p "$OUT_DIR" "$FIX_DIR" "$STATE_DIR"
-          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
-          cleanup() {
-            local rc=$?
-            ci_e2e_cleanup "$rc"
-            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
-            rm -rf "$TMP_WORK"
-          }
-          trap cleanup EXIT
-
-          T_FIX0=$(date +%s)
+          T2=$(date +%s)
           if command -v ffmpeg >/dev/null 2>&1; then
             FFMPEG=$(command -v ffmpeg)
           else
@@ -571,12 +551,43 @@ jobs:
             -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
             "$FIX_DIR/echo_ios_progress_40s.mkv"
           test -s "$FIX_DIR/echo_ios_progress_40s.mkv"
-          FIX_SEC=$(( $(date +%s) - T_FIX0 ))
+          FIX_SEC=$(( $(date +%s) - T2 ))
+
+          echo "CACHE_DIR=$CACHE_DIR" >> "$GITHUB_ENV"
+          echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "UNPACK_SEC=$UNPACK_SEC" >> "$GITHUB_ENV"
+          echo "VERIFY_SEC=$VERIFY_SEC" >> "$GITHUB_ENV"
+          echo "FIX_SEC=$FIX_SEC" >> "$GITHUB_ENV"
+          echo "[WARM_PREP] unpack=${UNPACK_SEC}s verify=${VERIFY_SEC}s fixture=${FIX_SEC}s wrong_entry_rejected=true"
+
+      - name: Boot + install + run real playback_progress via standalone AOT driver_exe (0s SDK / 0s build)
+        id: warm_run
+        timeout-minutes: 12
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          SIM_KEY="${{ steps.keys.outputs.sim_cache_key }}"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/bench_warm/playback_progress"
+          TMP_WORK=$(mktemp -d /tmp/echo_warm_drive.XXXXXX)
+          STATE_DIR="$TMP_WORK/state"
+          mkdir -p "$OUT_DIR" "$STATE_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          cleanup() {
+            local rc=$?
+            ci_e2e_cleanup "$rc"
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+          }
+          trap cleanup EXIT
 
           T_BOOT0=$(date +%s)
+          ci_e2e_run_bounded 60 10 "simctl_boot_warm" -- xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
           ci_e2e_run_bounded 300 10 "simctl_bootstatus_warm" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
-          BOOT_WAIT_SEC=$(( $(date +%s) - T_BOOT0 ))
+          BOOT_SEC=$(( $(date +%s) - T_BOOT0 ))
 
           T_INST0=$(date +%s)
           ci_e2e_run_bounded 300 15 "simctl_install_warm" \
@@ -599,7 +610,7 @@ jobs:
               --udid "$SIM_UDID" \
               --app-path build/ios/iphonesimulator/Runner.app \
               --target "$UNIFIED_TARGET" \
-              --driver "$CACHE_DIR/driver.dill" \
+              --driver "$CACHE_DIR/driver_exe" \
               --artifact-manifest "$CACHE_DIR/runner_app.manifest.json" \
               --expected-cache-key "$SIM_KEY" \
               --sim-env "ECHO_CI_SUITE=playback_progress" \
@@ -614,7 +625,7 @@ jobs:
           DRIVE_RC=${PIPESTATUS[0]}
           set -e
           DRIVE_SEC=$(( $(date +%s) - T_DRV0 ))
-          echo "[WARM_RETRY] fixture=${FIX_SEC}s boot_wait=${BOOT_WAIT_SEC}s install=${INSTALL_SEC}s drive=${DRIVE_SEC}s rc=$DRIVE_RC"
+          echo "[WARM_RETRY] boot=${BOOT_SEC}s install=${INSTALL_SEC}s drive=${DRIVE_SEC}s rc=$DRIVE_RC"
           test "$DRIVE_RC" = "0"
           grep -q "\[CI_SUITE_SELECTOR\] selected=playback_progress" "$OUT_DIR/device.log" "$OUT_DIR/test.log"
 
@@ -640,29 +651,30 @@ jobs:
             --drive-outcome "success" \
             --verify-outcome "success" \
             --build-sec "0" \
-            --bootstatus-sec "$BOOT_WAIT_SEC" \
+            --bootstatus-sec "$BOOT_SEC" \
             --drive-sec "$DRIVE_SEC" >/dev/null
 
           WARM_TOTAL_SEC=$(( $(date +%s) - WARM_T0 ))
           python3 - "$GITHUB_WORKSPACE/dist/bench_warm/warm_timing_summary.json" \
-            "$SIM_KEY" "$UNPACK_SEC" "$VERIFY_SEC" "$FIX_SEC" "$BOOT_WAIT_SEC" \
+            "$SIM_KEY" "$UNPACK_SEC" "$VERIFY_SEC" "$FIX_SEC" "$BOOT_SEC" \
             "$INSTALL_SEC" "$DRIVE_SEC" "$WARM_TOTAL_SEC" <<'PY'
           import json, sys
           out, key, unp, ver, fx, bt, ins, drv, tot = sys.argv[1:10]
           payload = {
-              "mode": "warm_retry_single_suite",
+              "mode": "warm_retry_single_suite_sdkless_aot",
               "sim_cache_key": key,
+              "flutter_action_sec": 0,
+              "pub_get_sec": 0,
               "build_app_sec": 0,
               "build_driver_sec": 0,
-              "pub_get_sec": 0,
               "unpack_sec": int(unp),
               "verify_sec": int(ver),
               "negative_wrong_entry_rejected": True,
               "fixture_sec": int(fx),
-              "boot_wait_sec": int(bt),
+              "boot_sec": int(bt),
               "install_sec": int(ins),
               "suite_playback_progress_sec": int(drv),
-              "measured_from_step2_to_end_sec": int(tot),
+              "measured_job_body_sec": int(tot),
               "suites_verified": ["playback_progress"],
           }
           with open(out, "w", encoding="utf-8", newline="\n") as fh:
@@ -716,7 +728,7 @@ jobs:
               with open(step_summary, "a", encoding="utf-8") as sf:
                   sf.write("## CI Artifact Reuse Benchmark (Cold vs Warm)\n\n")
                   sf.write(f"- **Cold (1 build / 1 boot / 1 install / 2 real suites)**: `{cold_res}` — `{json.dumps(cold)}`\n")
-                  sf.write(f"- **Warm retry (0s build / 0s pub get / 1 real suite)**: `{warm_res}` — `{json.dumps(warm)}`\n")
+                  sf.write(f"- **Warm retry (0s Flutter SDK / 0s pub get / 0s build / 1 real suite)**: `{warm_res}` — `{json.dumps(warm)}`\n")
           if cold_res != "success" or warm_res != "success":
               sys.exit(1)
           PY
