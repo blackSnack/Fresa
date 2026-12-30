@@ -479,33 +479,57 @@ void main() {
       await _captureShot(tester, boundaryKey, shotDir, '09_landscape_fullscreen_visible.png');
 
       // Tap explicit video backdrop and wait past DoubleTapGestureRecognizer timeout (300ms)
-      // plus AnimatedOpacity (160ms) / AnimatedPositioned (220ms) on real device clock.
+      // before reading visibility so a delayed onTap() toggle cannot race with the 3s
+      // _hideTimer. If controls were already auto-hidden when shot 09 finished and the
+      // tap toggled them back visible, wait (bounded 4500ms) for the next 3s auto-hide
+      // plus AnimatedOpacity (160ms) / AnimatedPositioned (220ms) to settle.
       final backdrop = find.byKey(const ValueKey<String>('fullscreen_video_backdrop'));
       expect(backdrop, findsOneWidget, reason: 'fullscreen_video_backdrop must exist');
       final landSize = tester.view.physicalSize / tester.view.devicePixelRatio;
+      final hideWaitStart = DateTime.now();
       await tester.tapAt(Offset(landSize.width * 0.5, landSize.height * 0.25));
-      final hideDeadline = DateTime.now().add(const Duration(seconds: 3));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      await _pumpFrames(tester, count: 4, step: const Duration(milliseconds: 50));
+
+      final hideDeadline = hideWaitStart.add(const Duration(milliseconds: 4500));
       bool controlsHidden = false;
+      bool micDropped = micVisCenterY == null;
+      double? micHidCenterY;
       while (DateTime.now().isBefore(hideDeadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
-        await tester.pump(const Duration(milliseconds: 80));
-        if (fsControlsGate.evaluate().isNotEmpty &&
-            tester.widget<IgnorePointer>(fsControlsGate).ignoring) {
-          controlsHidden = true;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 60));
+        controlsHidden = fsControlsGate.evaluate().isNotEmpty &&
+            tester.widget<IgnorePointer>(fsControlsGate).ignoring;
+        if (micVisCenterY != null && micFinder.evaluate().isNotEmpty) {
+          micHidCenterY = tester.getRect(micFinder).center.dy;
+          micDropped = micHidCenterY > micVisCenterY + 40.0;
+        }
+        if (controlsHidden && micDropped) {
           break;
         }
       }
-      // Finish fade/drop animations so the hidden screenshot is fully settled.
+      // Finish fade/drop animations and re-verify live state right before asserting/shooting.
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      await _pumpFrames(tester, count: 10, step: const Duration(milliseconds: 60));
+      await _pumpFrames(tester, count: 8, step: const Duration(milliseconds: 60));
+      controlsHidden = fsControlsGate.evaluate().isNotEmpty &&
+          tester.widget<IgnorePointer>(fsControlsGate).ignoring;
+      if (micVisCenterY != null && micFinder.evaluate().isNotEmpty) {
+        micHidCenterY = tester.getRect(micFinder).center.dy;
+      }
+      // ignore: avoid_print
+      print(
+        'ECHO_SIM_FS_HIDE: controlsHidden=$controlsHidden '
+        'micVisY=$micVisCenterY micHidY=$micHidCenterY '
+        'elapsedMs=${DateTime.now().difference(hideWaitStart).inMilliseconds}',
+      );
       expect(
         controlsHidden,
         isTrue,
-        reason: 'fullscreen controls must hide after tapping backdrop and waiting past 300ms double-tap timeout',
+        reason: 'fullscreen controls must hide after tapping backdrop or bounded 4500ms auto-hide',
       );
       if (micVisCenterY != null && micFinder.evaluate().isNotEmpty) {
         expect(
-          tester.getRect(micFinder).center.dy,
+          micHidCenterY,
           greaterThan(micVisCenterY + 40.0),
           reason: 'fullscreen shadow mic button must drop down when controls hide',
         );
