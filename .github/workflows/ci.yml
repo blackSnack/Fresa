@@ -1094,7 +1094,7 @@ jobs:
       - name: 'Run Group A.3: Subtitle layout E2E (#262/#269/#133/#290, #299 slot)'
         id: e2e_subtitle_layout
         if: ${{ !cancelled() && steps.e2e_issue296.outcome == 'success' && env.SIM_UDID != '' }}
-        timeout-minutes: 18
+        timeout-minutes: 25
         working-directory: apps/echo_app
         shell: bash
         env:
@@ -1428,7 +1428,7 @@ jobs:
           key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
-        timeout-minutes: 25
+        timeout-minutes: 30
         working-directory: apps/echo_app
         shell: bash
         run: |
@@ -1576,7 +1576,7 @@ jobs:
       - name: 'Run Group B.2: #131 clip save E2E (#301)'
         id: e2e_clip_save
         if: ${{ !cancelled() && steps.e2e_playback.outcome == 'success' && env.SIM_UDID != '' }}
-        timeout-minutes: 18
+        timeout-minutes: 25
         working-directory: apps/echo_app
         shell: bash
         run: |

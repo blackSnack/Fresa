@@ -39,6 +39,7 @@ import errno
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -594,7 +595,6 @@ class SimOps:
         if os.name != "posix":
             raise RuntimeError("PTY launch requires POSIX (macOS CI runner).")
         import pty
-        import select
 
         master_fd, slave_fd = pty.openpty()
         proc = subprocess.Popen(
@@ -1150,6 +1150,7 @@ def execute_ios_sim_drive(
     retry_min_sec: float = 15.0,
     grace_sec: float = 15.0,
     max_attempts: int = 2,
+    skip_install: bool = False,
     summary_json_path: Optional[str] = None,
     keep_app_running: bool = True,
     xcrun_bin: str = "xcrun",
@@ -1196,6 +1197,7 @@ def execute_ios_sim_drive(
         "pre_installed": None,
         "install_app_size_mb": None,
         "install_timeout_effective_sec": None,
+        "install_skipped": bool(skip_install),
         "install_sec": None,
         "install_exit_code": None,
         "discovery_sec": None,
@@ -1278,42 +1280,53 @@ def execute_ios_sim_drive(
         summary["install_app_size_mb"] = round(app_size_bytes / (1024 * 1024), 2)
 
     # Step 2: Bounded install of prebuilt Runner.app truncated to remaining non-drive budget.
-    effective_install_timeout = min(
-        install_timeout_sec,
-        max(0.0, _remaining() - min_drive_budget_sec),
-    )
-    if effective_install_timeout < 1.0:
-        summary["status"] = "timeout"
-        summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
-        summary["error"] = (
-            f"insufficient total budget ({_remaining():.1f}s left) to install while "
-            f"preserving min_drive_budget={min_drive_budget_sec:.1f}s"
+    # When the caller already ran a dedicated bounded `simctl install` phase (`--skip-install`),
+    # preserve 100% of `total_budget_sec` for launch discovery and real business execution.
+    if skip_install:
+        summary["install_timeout_effective_sec"] = 0.0
+        summary["install_sec"] = 0.0
+        summary["install_exit_code"] = 0
+        _log_stderr(
+            f"[IOS_SIM_DRIVE] skipping install (--skip-install set; total_left={_remaining():.1f}s)"
         )
-        _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
-        return _finalize(124)
+        _flush_progress(status_override="in_progress")
+    else:
+        effective_install_timeout = min(
+            install_timeout_sec,
+            max(0.0, _remaining() - min_drive_budget_sec),
+        )
+        if effective_install_timeout < 1.0:
+            summary["status"] = "timeout"
+            summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
+            summary["error"] = (
+                f"insufficient total budget ({_remaining():.1f}s left) to install while "
+                f"preserving min_drive_budget={min_drive_budget_sec:.1f}s"
+            )
+            _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+            return _finalize(124)
 
-    summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
-    size_label = (
-        f"{summary['install_app_size_mb']:.1f}MB"
-        if summary["install_app_size_mb"] is not None
-        else "unknown"
-    )
-    _log_stderr(
-        f"[IOS_SIM_DRIVE] installing {app_path} on {udid} "
-        f"(size={size_label}, pre_installed={pre_installed}, "
-        f"budget={effective_install_timeout:.1f}s, total_left={_remaining():.1f}s)"
-    )
-    inst_rc, inst_sec, inst_out = active_ops.install_app(
-        udid, app_path, timeout_sec=effective_install_timeout, xcrun_bin=xcrun_bin
-    )
-    summary["install_sec"] = round(inst_sec, 3)
-    summary["install_exit_code"] = inst_rc
-    if inst_rc != 0:
-        summary["status"] = "timeout" if inst_rc == 124 else "failed"
-        summary["error"] = f"simctl install failed (rc={inst_rc}): {inst_out[:500]}"
-        _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
-        return _finalize(inst_rc if inst_rc != 0 else 1)
-    _flush_progress(status_override="in_progress")
+        summary["install_timeout_effective_sec"] = round(effective_install_timeout, 3)
+        size_label = (
+            f"{summary['install_app_size_mb']:.1f}MB"
+            if summary["install_app_size_mb"] is not None
+            else "unknown"
+        )
+        _log_stderr(
+            f"[IOS_SIM_DRIVE] installing {app_path} on {udid} "
+            f"(size={size_label}, pre_installed={pre_installed}, "
+            f"budget={effective_install_timeout:.1f}s, total_left={_remaining():.1f}s)"
+        )
+        inst_rc, inst_sec, inst_out = active_ops.install_app(
+            udid, app_path, timeout_sec=effective_install_timeout, xcrun_bin=xcrun_bin
+        )
+        summary["install_sec"] = round(inst_sec, 3)
+        summary["install_exit_code"] = inst_rc
+        if inst_rc != 0:
+            summary["status"] = "timeout" if inst_rc == 124 else "failed"
+            summary["error"] = f"simctl install failed (rc={inst_rc}): {inst_out[:500]}"
+            _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+            return _finalize(inst_rc if inst_rc != 0 else 1)
+        _flush_progress(status_override="in_progress")
 
     # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`,
     # strictly never dipping into `min_drive_budget_sec`.
@@ -1501,6 +1514,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--drive-timeout", type=float, default=290.0)
     p.add_argument("--grace", type=float, default=15.0)
     p.add_argument("--max-attempts", type=int, default=2, choices=[1, MAX_ALLOWED_ATTEMPTS])
+    p.add_argument("--skip-install", action="store_true")
     p.add_argument("--summary-json", default="")
     p.add_argument("--no-keep-app-running", action="store_true")
     p.add_argument("--xcrun-bin", default="xcrun")
@@ -1526,6 +1540,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         retry_min_sec=args.retry_min_sec,
         grace_sec=args.grace,
         max_attempts=args.max_attempts,
+        skip_install=args.skip_install,
         summary_json_path=args.summary_json or None,
         keep_app_running=not args.no_keep_app_running,
         xcrun_bin=args.xcrun_bin,

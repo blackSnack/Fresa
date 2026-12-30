@@ -755,6 +755,7 @@ class TestIosSimDrive(unittest.TestCase):
     def test_direct_driver_subprocess_exit_zero_fail_and_timeout(self) -> None:
         import stat
 
+        import time as _time
         if os.name != "posix":
             self.skipTest("POSIX process group reaping test")
         secret = "SUBPROC_TOK_77="
@@ -868,6 +869,108 @@ class TestIosSimDrive(unittest.TestCase):
             # Screenshot & ps collected BEFORE close_fn() / terminate_app().
             self.assertEqual(ops.closed, 1)
             self.assertEqual(ops.terminated, 1)
+
+    def test_skip_install_preserves_full_budget_for_launch_and_drive(self) -> None:
+        ops = _FakeSimOps(
+            pre_installed=True,
+            launch_scripts=[["The Dart VM service is listening on http://127.0.0.1:55571/tok_skip/"]],
+        )
+        install_calls = 0
+
+        def fail_if_called(*args: Any, **kwargs: Any) -> Tuple[int, float, str]:
+            nonlocal install_calls
+            install_calls += 1
+            return 0, 100.0, ""
+
+        ops.install_app = fail_if_called  # type: ignore[method-assign]
+        rc, summary = drv.execute_ios_sim_drive(
+            udid="UDID-SKIP",
+            app_path="Runner.app",
+            target="integration_test/playback_progress_e2e_test.dart",
+            total_budget_sec=200.0,
+            launch_timeout_sec=60.0,
+            min_drive_budget_sec=120.0,
+            skip_install=True,
+            ops=ops,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(install_calls, 0)
+        self.assertTrue(summary["install_skipped"])
+        self.assertEqual(summary["install_sec"], 0.0)
+        self.assertEqual(summary["install_exit_code"], 0)
+        self.assertGreater(summary["drive_timeout_effective_sec"], 190.0)
+
+    def test_attempt_launch_discovers_via_log_stream_and_closes_stream(self) -> None:
+        stream_state = {"drained": False, "closed": False}
+
+        class _LogStreamOps(_FakeSimOps):
+            def start_log_stream_session(
+                self,
+                udid: str,
+                app_name: str = "Runner",
+                xcrun_bin: str = "xcrun",
+            ) -> Any:
+                def drain_stream() -> List[str]:
+                    if not stream_state["drained"]:
+                        stream_state["drained"] = True
+                        return [
+                            "2026-12-30 08:00:01 Runner[123:456] The Dart VM service is listening on http://127.0.0.1:55572/tok_ls/"
+                        ]
+                    return []
+
+                def close_stream() -> None:
+                    stream_state["closed"] = True
+
+                return None, drain_stream, close_stream
+
+        ops = _LogStreamOps(pre_installed=True, launch_scripts=[[]])
+        res, close_fn = drv.discover_vm_service_attempt(
+            ops=ops,
+            udid="UDID-LS",
+            bundle_id="app.echospeak.echoApp",
+            app_name="Runner",
+            attempt=1,
+            launch_timeout_sec=5.0,
+        )
+        self.assertEqual(res.status, "ok")
+        self.assertEqual(res.discovery_source, "log_stream")
+        self.assertTrue(res.tcp_reachable)
+        self.assertTrue(stream_state["closed"])
+        if close_fn is not None:
+            close_fn()
+
+    def test_start_log_stream_session_real_pipe_uses_select_without_name_error(self) -> None:
+        import time as _time
+        if os.name != "posix":
+            self.skipTest("POSIX real pipe + select test runs on Linux/macOS/WSL")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_xcrun = os.path.join(tmp, "fake_xcrun")
+            with open(fake_xcrun, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(
+                    "#!/usr/bin/env python3\n"
+                    "import sys, time\n"
+                    "print('2026-12-30 08:00:02 Runner[999:1] The Dart VM service is listening on http://127.0.0.1:55573/tok_pipe/', flush=True)\n"
+                    "time.sleep(2.0)\n"
+                )
+            os.chmod(fake_xcrun, 0o755)
+            ops = drv.SimOps()
+            session = ops.start_log_stream_session("UDID-PIPE", app_name="Runner", xcrun_bin=fake_xcrun)
+            self.assertIsNotNone(session)
+            assert session is not None
+            _proc, drain_stream, close_stream = session
+            try:
+                found: Optional[str] = None
+                deadline = _time.monotonic() + 3.0
+                while _time.monotonic() < deadline and found is None:
+                    for line in drain_stream():
+                        uri = drv.parse_vm_service_uri(line)
+                        if uri:
+                            found = uri
+                            break
+                    _time.sleep(0.05)
+                self.assertEqual(found, "http://127.0.0.1:55573/tok_pipe/")
+            finally:
+                close_stream()
 
 
 if __name__ == "__main__":
