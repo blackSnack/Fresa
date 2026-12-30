@@ -443,6 +443,15 @@ xcodebuild build-for-testing \
     UITEST_BUILD_FAILED=1
   }
 
+# Evidence-driven per-step xcodebuild budgets (macOS-15-intel, step #11 cap=75m/4500s).
+# Measured passing durations in R 52665211296: test01=299.265s, test02=484.554s.
+# Worst-case 4 steps (420+660+840+480=2400s) + max 1 test01 retry (420s) +
+# group2 (780s) + setup/builds (~360s) + bounded failure cleanup (~225s) = 4185s < 4500s.
+UITEST_TIMEOUT_TEST01=420
+UITEST_TIMEOUT_TEST02=660
+UITEST_TIMEOUT_TEST03=840
+UITEST_TIMEOUT_TEST04=480
+
 run_uitest_method() {
   local method="$1"
   local log_name="$2"
@@ -513,9 +522,19 @@ run_positive_control_with_retry() {
     ci_e2e_run_bounded 60 10 "rehearsal_pctl_bootstatus" -- \
       xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1 || true
     local attempt_log="uitest_01_positive_control_attempt${attempt}.log"
-    run_uitest_method "test01PositiveControlKeyboard" "$attempt_log" 0 240
+    local attempt_stem="${attempt_log%.log}"
+    run_uitest_method "test01PositiveControlKeyboard" "$attempt_log" 0 "$UITEST_TIMEOUT_TEST01"
     if [ -f "$OUT_DIR/$attempt_log" ]; then
       cp -f "$OUT_DIR/$attempt_log" "$OUT_DIR/uitest_01_positive_control.log"
+    fi
+    if [ -f "$OUT_DIR/${attempt_stem}_rc.txt" ]; then
+      cp -f "$OUT_DIR/${attempt_stem}_rc.txt" "$OUT_DIR/uitest_01_positive_control_rc.txt"
+    fi
+    if [ -f "$OUT_DIR/${attempt_stem}_timeout_summary.json" ]; then
+      cp -f "$OUT_DIR/${attempt_stem}_timeout_summary.json" "$OUT_DIR/uitest_01_positive_control_timeout_summary.json"
+    fi
+    if [ -f "$OUT_DIR/${attempt_stem}_final_host.png" ]; then
+      cp -f "$OUT_DIR/${attempt_stem}_final_host.png" "$OUT_DIR/uitest_01_positive_control_final_host.png"
     fi
     if [ -f "$OUT_DIR/step_01_positive_control.json" ]; then
       json_written=1
@@ -547,7 +566,7 @@ PY
 run_positive_control_with_retry
 
 echo "Step 2: Real SMB connection modal keyboard & save (#296)..."
-run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log" 0 300
+run_uitest_method "test02SmbModalKeyboardAndSave" "uitest_02_g2_smb_modal.log" 0 "$UITEST_TIMEOUT_TEST02"
 
 USED_ANON_SEED=0
 G2_STATUS="$(python3 -c '
@@ -573,7 +592,7 @@ if [ "$G2_STATUS" != "PASS" ] && [ "$SMB2_READY" = "1" ]; then
 fi
 
 echo "Step 3: Real SMB browse -> import series -> align -> subtitles -> play..."
-run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log" 0 480
+run_uitest_method "test03BrowseImportAlignSubtitlesPlay" "uitest_03_g3_g5_pre_kill.log" 0 "$UITEST_TIMEOUT_TEST03"
 
 # 9. REAL process kill (NO uninstall, NO data clear!) + DB readback BEFORE restart.
 echo "Terminating $BUNDLE_ID (real process kill, preserving data)..."
@@ -599,7 +618,7 @@ echo "DB_BEFORE_POS_MS=$DB_BEFORE_POS_MS"
 
 # 10. Restart fresh process WITHOUT clearing data -> tap 继续学习!
 echo "Step 4: Fresh restart -> 继续学习..."
-run_uitest_method "test04VerifyContinueLearningAfterRestart" "uitest_04_g5_after_restart.log" "$DB_BEFORE_POS_MS" 300
+run_uitest_method "test04VerifyContinueLearningAfterRestart" "uitest_04_g5_after_restart.log" "$DB_BEFORE_POS_MS" "$UITEST_TIMEOUT_TEST04"
 sleep 2
 python3 "$REPO_ROOT/tool/rehearsal/inspect_app_db.py" \
   --udid "$SIM_UDID" \
@@ -1078,7 +1097,77 @@ required_gates = [
 ]
 assert len(required_gates) == 13
 assert set(required_gates) == set(coverage.keys())
-overall_pass = all(coverage[k]["status"] == "PASS" for k in required_gates)
+
+# Fail-closed XCUITest execution verification: run_uitest_method returns 0 solely
+# so independent steps can still run; non-zero rc, timeout, missing rc/summary,
+# or missing step JSON MUST fail final aggregation and downgrade owning PASS gates.
+uitest_specs = [
+    ("test01PositiveControlKeyboard", "uitest_01_positive_control", "step_01_positive_control.json", [
+        "software_keyboard_positive_control",
+    ]),
+    ("test02SmbModalKeyboardAndSave", "uitest_02_g2_smb_modal", "step_02_g2_smb_modal.json", [
+        "ui_real_keyboard_input_smb_modal",
+    ]),
+    ("test03BrowseImportAlignSubtitlesPlay", "uitest_03_g3_g5_pre_kill", "step_03_g3_g5_pre_kill.json", [
+        "real_smb_authenticated_import",
+        "known_offset_auto_align",
+        "clip_save_real_ui_keyboard",
+        "clip_disk_persistence",
+        "clip_failure_cancel_cleanup",
+    ]),
+    ("test04VerifyContinueLearningAfterRestart", "uitest_04_g5_after_restart", "step_04_g5_after_restart.json", [
+        "progress_persistence_kill_restart_continue",
+        "clip_list_and_flashcard_playback",
+        "clip_persists_after_restart",
+    ]),
+]
+uitest_step_execution = {}
+uitest_execution_failures = []
+for method, stem, step_json_name, owned_gates in uitest_specs:
+    rc_file = os.path.join(out_dir, f"{stem}_rc.txt")
+    if os.path.exists(rc_file):
+        with open(rc_file, encoding="utf-8") as fh:
+            rc_text = fh.read().strip() or "empty"
+    else:
+        rc_text = "missing"
+    exit_code = int(rc_text) if rc_text.lstrip("-").isdigit() else None
+    summary_obj = load_json(f"{stem}_timeout_summary.json")
+    summary_status = summary_obj.get("status", "missing") if isinstance(summary_obj, dict) else "missing"
+    elapsed_sec = summary_obj.get("elapsed_sec") if isinstance(summary_obj, dict) else None
+    timeout_sec = summary_obj.get("timeout_sec") if isinstance(summary_obj, dict) else None
+    step_json_exists = os.path.exists(os.path.join(out_dir, step_json_name))
+    step_ok = (rc_text == "0") and (summary_status == "ok") and step_json_exists
+    failure_reason = None
+    if not step_ok:
+        failure_reason = (
+            f"uitest_exec_failed(rc={rc_text}, summary_status={summary_status}, "
+            f"step_json_exists={step_json_exists})"
+        )
+        uitest_execution_failures.append(f"{method}: {failure_reason}")
+        for gk in owned_gates:
+            if coverage[gk]["status"] == "PASS":
+                prev_detail = coverage[gk].get("detail", "")
+                coverage[gk]["status"] = "FAIL"
+                coverage[gk]["detail"] = (
+                    f"{failure_reason}; downgraded from step PASS ({prev_detail})"
+                )
+    uitest_step_execution[method] = {
+        "ok": step_ok,
+        "rc_text": rc_text,
+        "exit_code": exit_code,
+        "summary_status": summary_status,
+        "elapsed_sec": elapsed_sec,
+        "timeout_sec": timeout_sec,
+        "step_json": step_json_name,
+        "step_json_exists": step_json_exists,
+        "failure_reason": failure_reason,
+    }
+
+uitest_exec_ok = all(v["ok"] for v in uitest_step_execution.values())
+overall_pass = (
+    all(coverage[k]["status"] == "PASS" for k in required_gates)
+    and uitest_exec_ok
+)
 
 evidence_files = []
 for name in sorted(os.listdir(out_dir)):
@@ -1114,6 +1203,8 @@ result = {
     ),
     "coverage": coverage,
     "required_gates": required_gates,
+    "uitest_step_execution": uitest_step_execution,
+    "uitest_execution_failures": uitest_execution_failures,
     "steps": {
         "step_01_positive_control": s1,
         "step_02_g2_smb_modal": s2,
@@ -1159,6 +1250,7 @@ print(json.dumps({
     "enforce": enforce,
     "coverage_summary": {k: v["status"] for k, v in coverage.items()},
     "required_gates": required_gates,
+    "uitest_execution_failures": uitest_execution_failures,
     "ipa_sha256": ipa_sha256,
     "commit_sha": commit_sha,
     "tree_sha": tree_sha,
