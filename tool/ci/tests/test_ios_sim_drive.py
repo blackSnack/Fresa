@@ -62,7 +62,13 @@ class _FakeSimOps(drv.SimOps):
         self.reaped_calls += 1
         return self.reaped_count
 
-    def terminate_app(self, udid: str, bundle_id: str, xcrun_bin: str = "xcrun") -> int:
+    def terminate_app(
+        self,
+        udid: str,
+        bundle_id: str,
+        xcrun_bin: str = "xcrun",
+        timeout_sec: float = 5.0,
+    ) -> int:
         self.terminated += 1
         return 0
 
@@ -94,13 +100,25 @@ class _FakeSimOps(drv.SimOps):
         return proc, drain, close_fn
 
     def query_log_show(
-        self, udid: str, app_name: str, timeout_sec: float = 10.0, xcrun_bin: str = "xcrun"
+        self,
+        udid: str,
+        app_name: str,
+        since_epoch: Optional[float] = None,
+        rejected_uris: Optional[set[str]] = None,
+        timeout_sec: float = 10.0,
+        xcrun_bin: str = "xcrun",
     ) -> Optional[str]:
+        self.last_log_show_since = since_epoch
+        self.last_log_show_rejected = set(rejected_uris or set())
         if not self.log_show_results:
             return None
-        return self.log_show_results.pop(0)
+        val = self.log_show_results.pop(0)
+        if val and rejected_uris and val in rejected_uris:
+            return None
+        return val
 
-    def tcp_reachable(self, uri: str) -> bool:
+    def tcp_reachable(self, uri: str, timeout_sec: float = 1.0) -> bool:
+        self.tcp_calls = getattr(self, "tcp_calls", 0) + 1
         if len(self.tcp_results) > 1:
             return self.tcp_results.pop(0)
         return self.tcp_results[0] if self.tcp_results else False
@@ -124,16 +142,53 @@ class TestIosSimDrive(unittest.TestCase):
         self.assertIsNone(drv.parse_vm_service_uri("nothing here"))
 
     def test_parse_log_show_json(self) -> None:
-        payload = json.dumps(
+        cutoff = 1798599970.0  # 2026-12-30T03:06:10Z
+        stale_payload = json.dumps(
             [
-                {"eventMessage": "unrelated"},
-                {"eventMessage": "The Dart VM service is listening on http://127.0.0.1:51234/abcXYZ=/"},
+                {
+                    "timestamp": "2026-12-30 03:06:05.000000+0000",
+                    "eventMessage": "The Dart VM service is listening on http://127.0.0.1:51230/oldTok=/",
+                },
+                {
+                    "eventMessage": "The Dart VM service is listening on http://127.0.0.1:51231/noTs=/",
+                },
+            ]
+        )
+        self.assertIsNone(
+            drv.parse_log_show_vm_service_uri(stale_payload, min_timestamp_epoch=cutoff)
+        )
+        self.assertIsNone(
+            drv.parse_log_show_vm_service_uri(
+                "The Dart VM service is listening on http://127.0.0.1:51232/plain=/",
+                min_timestamp_epoch=cutoff,
+            )
+        )
+        fresh_payload = json.dumps(
+            [
+                {
+                    "timestamp": "2026-12-30 03:06:05.000000+0000",
+                    "eventMessage": "The Dart VM service is listening on http://127.0.0.1:51230/oldTok=/",
+                },
+                {
+                    "timestamp": "2026-12-30 03:06:12.500000+0000",
+                    "eventMessage": "The Dart VM service is listening on http://127.0.0.1:51234/abcXYZ=/",
+                },
             ]
         )
         self.assertEqual(
-            drv.parse_log_show_vm_service_uri(payload),
+            drv.parse_log_show_vm_service_uri(fresh_payload, min_timestamp_epoch=cutoff),
             "http://127.0.0.1:51234/abcXYZ=/",
         )
+        self.assertIsNone(
+            drv.parse_log_show_vm_service_uri(
+                fresh_payload,
+                min_timestamp_epoch=cutoff,
+                rejected_uris={"http://127.0.0.1:51234/abcXYZ=/"},
+            )
+        )
+        cmd = drv.build_log_show_command("UDID-X", since_epoch=cutoff)
+        self.assertIn("--start", cmd)
+        self.assertNotIn("--last", cmd)
 
     def test_matches_stale_sim_log_stream_scoped_to_udid(self) -> None:
         udid = "6F2491C0-1F29-44EB-B203-C9A596B0AEB9"
@@ -200,25 +255,127 @@ class TestIosSimDrive(unittest.TestCase):
         )
         self.assertEqual(res.status, "ok")
         self.assertEqual(res.discovery_source, "log_show")
+        self.assertIsNotNone(ops.last_log_show_since)
         self.assertIsNotNone(close_fn)
         close_fn()
 
-    def test_unreachable_port_retries_once_then_succeeds(self) -> None:
+    def test_redacts_vm_uri_tokens_in_public_summary_stdout_tail_and_driver_stream(self) -> None:
+        secret = "SUPER_SECRET_TOK_99="
+        raw_line = f"flutter: The Dart VM service is listening on http://127.0.0.1:55510/{secret}/"
+        ws_line = f"Connecting ws://127.0.0.1:55510/{secret}/ws"
+        redacted_http = drv.redact_text_vm_service_uris(raw_line)
+        redacted_ws = drv.redact_text_vm_service_uris(ws_line)
+        self.assertNotIn(secret, redacted_http)
+        self.assertIn("http://127.0.0.1:55510/<redacted>/", redacted_http)
+        self.assertNotIn(secret, redacted_ws)
+        self.assertIn("ws://127.0.0.1:55510/<redacted>/ws", redacted_ws)
+
+        ar = drv.AttemptResult(
+            attempt=1,
+            status="unreachable_port",
+            vm_service_uri=f"http://127.0.0.1:55510/{secret}/",
+            stdout_tail=[raw_line, ws_line],
+            error=f"failed connecting to http://127.0.0.1:55510/{secret}/",
+        )
+        pub = json.dumps(ar.to_public_dict())
+        self.assertNotIn(secret, pub)
+        self.assertIn("<redacted>", pub)
+
+        # Verify real `run_flutter_drive` stdout stream also redacts VM URI tokens.
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        real_ops = drv.SimOps()
+        with redirect_stdout(buf):
+            rc, timed_out, _sec = real_ops.run_flutter_drive(
+                [sys.executable, "-c", f"print({raw_line!r}); print({ws_line!r})"],
+                timeout_sec=5.0,
+                grace_sec=1.0,
+            )
+        self.assertEqual(rc, 0)
+        self.assertFalse(timed_out)
+        self.assertNotIn(secret, buf.getvalue())
+        self.assertIn("http://127.0.0.1:55510/<redacted>/", buf.getvalue())
+
+    def test_pre_launch_stale_uri_is_rejected_and_tcp_polls_boundedly(self) -> None:
+        stale_uri = "http://127.0.0.1:55520/stalePrevSuite=/"
+        fresh_uri = "http://127.0.0.1:55521/freshSuite=/"
         ops = _FakeSimOps(
-            launch_scripts=[
-                ["The Dart VM service is listening on http://127.0.0.1:55503/stale=/"],
-                ["The Dart VM service is listening on http://127.0.0.1:55504/fresh=/"],
-            ],
-            tcp_results=[False, True],
-            drive_result=(0, False, 7.2),
+            launch_scripts=[[f"The Dart VM service is listening on {stale_uri}"]],
+            # call 1: pre-launch log_show returns stale_uri -> added to rejected_uris
+            # call 2: in-attempt log_show returns fresh_uri -> accepted!
+            log_show_results=[stale_uri, fresh_uri],
+            # First two TCP probes return False (still binding), 3rd returns True.
+            tcp_results=[False, False, True],
+            drive_result=(0, False, 4.0),
         )
         rc, summary = drv.execute_ios_sim_drive(
-            udid="UDID-3",
+            udid="UDID-P",
             app_path="Runner.app",
-            target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
-            max_attempts=2,
+            target="integration_test/playback_progress_e2e_test.dart",
             ops=ops,
         )
+        self.assertEqual(rc, 0)
+        self.assertEqual(summary["discovery_source"], "log_show")
+        self.assertEqual(summary["vm_service_port"], 55521)
+        self.assertGreaterEqual(getattr(ops, "tcp_calls", 0), 3)
+        self.assertIn(f"--use-existing-app={fresh_uri}", ops.drive_cmds[0])
+
+    def test_max_attempts_hard_capped_at_two(self) -> None:
+        ops = _FakeSimOps()
+        with self.assertRaises(ValueError):
+            drv.execute_ios_sim_drive(
+                udid="UDID-CAP",
+                app_path="Runner.app",
+                target="integration_test/foo.dart",
+                max_attempts=3,
+                ops=ops,
+            )
+        with self.assertRaises(ValueError):
+            drv.execute_ios_sim_drive(
+                udid="UDID-CAP",
+                app_path="Runner.app",
+                target="integration_test/foo.dart",
+                max_attempts=0,
+                ops=ops,
+            )
+        with self.assertRaises(SystemExit) as ctx:
+            drv._build_parser().parse_args(
+                ["--udid", "U", "--app-path", "A", "--target", "T", "--max-attempts", "3"]
+            )
+        self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_unreachable_port_retries_once_then_succeeds(self) -> None:
+        stale_uri = "http://127.0.0.1:55503/stale=/"
+        fresh_uri = "http://127.0.0.1:55504/fresh=/"
+        ops = _FakeSimOps(
+            launch_scripts=[
+                [f"The Dart VM service is listening on {stale_uri}"],
+                [f"The Dart VM service is listening on {fresh_uri}"],
+            ],
+            # Ensure attempt 1 polls past tcp_wait_sec returning False; force test via
+            # monkeypatching tcp_wait_sec indirectly using a custom SimOps below.
+            drive_result=(0, False, 7.2),
+        )
+        orig_wait = drv.wait_for_tcp_reachable
+        calls = {"n": 0}
+
+        def _fake_wait(_ops: Any, uri: str, **_kw: Any) -> bool:
+            calls["n"] += 1
+            return uri == fresh_uri
+
+        drv.wait_for_tcp_reachable = _fake_wait
+        try:
+            rc, summary = drv.execute_ios_sim_drive(
+                udid="UDID-3",
+                app_path="Runner.app",
+                target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
+                max_attempts=2,
+                ops=ops,
+            )
+        finally:
+            drv.wait_for_tcp_reachable = orig_wait
         self.assertEqual(rc, 0)
         self.assertEqual(len(summary["attempts"]), 2)
         self.assertEqual(summary["attempts"][0]["status"], "unreachable_port")
@@ -282,16 +439,21 @@ class TestIosSimDrive(unittest.TestCase):
             tcp_results=[False, True],
         )
         # total=100, min_drive=90 => only 10s available for install+launch; retry_min=15 => retry skipped
-        rc, summary = drv.execute_ios_sim_drive(
-            udid="UDID-7",
-            app_path="Runner.app",
-            target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
-            total_budget_sec=100.0,
-            min_drive_budget_sec=90.0,
-            retry_min_sec=15.0,
-            max_attempts=2,
-            ops=ops,
-        )
+        orig_wait = drv.wait_for_tcp_reachable
+        drv.wait_for_tcp_reachable = lambda _ops, _uri, **_kw: False
+        try:
+            rc, summary = drv.execute_ios_sim_drive(
+                udid="UDID-7",
+                app_path="Runner.app",
+                target="integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart",
+                total_budget_sec=100.0,
+                min_drive_budget_sec=90.0,
+                retry_min_sec=15.0,
+                max_attempts=2,
+                ops=ops,
+            )
+        finally:
+            drv.wait_for_tcp_reachable = orig_wait
         self.assertEqual(rc, 124)
         self.assertEqual(summary["status"], "timeout")
         self.assertEqual(len(summary["attempts"]), 1)
