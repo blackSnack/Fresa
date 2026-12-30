@@ -22,7 +22,8 @@ on:
 jobs:
   rehearsal-ios:
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    # Pre-#11 measured ~17.1m (setup+IPA+sim build) + #11 cap 80m + ~2m upload <= 100m.
+    timeout-minutes: 100
     permissions:
       contents: read
       checks: read
@@ -97,7 +98,8 @@ jobs:
           flutter build ios --simulator --debug
 
       - name: Run P0 release-chain rehearsal (R)
-        timeout-minutes: 75
+        # Real measured pre-steps 528s + 4 UITest bounds/retry 2820s + group2 900s + cleanup 225s = 4473s (74.55m); 80m (4800s) gives 327s margin.
+        timeout-minutes: 80
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}

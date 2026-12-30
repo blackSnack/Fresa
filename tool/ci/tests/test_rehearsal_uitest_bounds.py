@@ -156,9 +156,12 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
         self.assertGreaterEqual(vals["UITEST_TIMEOUT_TEST03"], 720)
         # Prevent test04's 38-minute unbounded hang.
         self.assertLessEqual(vals["UITEST_TIMEOUT_TEST04"], 600)
-        # Worst-case 4 steps + 1 test01 retry + group2 (480 build + 60 boot + 360 drive = 900s) + setup (~360s) + cleanup (~225s) < 75m (4500s).
-        worst_case = sum(vals.values()) + vals["UITEST_TIMEOUT_TEST01"] + 900 + 360 + 225
-        self.assertLess(worst_case, 4500)
+        # Worst-case 4 steps + 1 test01 retry + group2 (900s) + measured pre-steps (528s) + cleanup (225s) = 4473s < 80m (4800s).
+        worst_case = sum(vals.values()) + vals["UITEST_TIMEOUT_TEST01"] + 900 + 528 + 225
+        self.assertLess(worst_case, 4800)
+        self.assertGreaterEqual(4800 - worst_case, 300)
+        # ENFORCE=1 must refuse REHEARSAL_GROUP2_SKIP_BUILD=1.
+        self.assertIn('REFUSED: REHEARSAL_GROUP2_SKIP_BUILD=1 is forbidden when REHEARSAL_ENFORCE=1', txt)
         # Group 2 uses direct-dart ios_sim_drive.py (never hanging `flutter test -d`).
         self.assertIn("tool/ci/ios_sim_drive.py", txt)
         self.assertNotIn("flutter test -r expanded integration_test/mobile_subtitle_layout_e2e_test.dart", txt)
@@ -259,7 +262,16 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
         end = txt.index("\nPY", start)
         eval_py = txt[start:end]
 
-        def _run_eval(tmp: str, build_rc: str, rc: str, dev_txt: str, stats: dict, launch: dict, log_txt: str = "") -> dict:
+        def _run_eval(
+            tmp: str,
+            build_rc: str,
+            rc: str,
+            dev_txt: str,
+            stats: dict,
+            launch: dict,
+            log_txt: str = "",
+            shots: dict | None = None,
+        ) -> dict:
             out_p = os.path.join(tmp, "group2_status.json")
             guard_p = os.path.join(tmp, "group2_guard.json")
             log_p = os.path.join(tmp, "group2.log")
@@ -267,7 +279,21 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
             stats_p = os.path.join(tmp, "group2_driver_log_stats.json")
             launch_p = os.path.join(tmp, "group2_launch_summary.json")
             shots_d = os.path.join(tmp, "group2_layout_shots")
+            if os.path.isdir(shots_d):
+                import shutil
+                shutil.rmtree(shots_d)
             os.makedirs(shots_d, exist_ok=True)
+            if shots is None:
+                png_hdr = b"\x89PNG\r\n\x1a\n"
+                shots = {
+                    "widget_01_portrait_3line_bilingual.png": png_hdr + b"1" * 300,
+                    "widget_04_portrait_1line_bilingual.png": png_hdr + b"4" * 300,
+                    "widget_09_landscape_fullscreen_visible.png": png_hdr + b"9" * 300,
+                    "widget_10_landscape_fullscreen_hidden.png": png_hdr + b"0" * 300,
+                }
+            for fname, content in shots.items():
+                with open(os.path.join(shots_d, fname), "wb") as fh:
+                    fh.write(content)
             _write_json(guard_p, {"baseline_has_group2": True, "baseline_ref": "base"})
             _write_json(stats_p, stats)
             _write_json(launch_p, launch)
@@ -284,23 +310,64 @@ class TestRehearsalAggregationFailClosed(unittest.TestCase):
 
         good_stats = {"ws_subscribed": True, "error": None, "stdout_lines": 12}
         good_launch = {"status": "ok", "complete": True, "driver_mode": "direct_dart_driver"}
-        good_dev = "flutter: 00:08 +1: All tests passed!\n"
+        good_dev = (
+            "flutter: ECHO_SIM_REC_START\n"
+            "flutter: ECHO_SIM_SEEDED\n"
+            "flutter: ECHO_SIM_SHOT: 01_portrait_3line_bilingual.png\n"
+            "flutter: ECHO_SIM_BASE_YS\n"
+            "flutter: ECHO_SIM_REC_STOP\n"
+            "flutter: ECHO_SIM_LAYOUT_E2E_COMPLETE shots=10\n"
+            "flutter: 00:08 +1: All tests passed!\n"
+        )
+        png_hdr = b"\x89PNG\r\n\x1a\n"
+        good_shots = {
+            "widget_01_portrait_3line_bilingual.png": png_hdr + b"1" * 300,
+            "widget_04_portrait_1line_bilingual.png": png_hdr + b"4" * 300,
+            "widget_09_landscape_fullscreen_visible.png": png_hdr + b"9" * 300,
+            "widget_10_landscape_fullscreen_hidden.png": png_hdr + b"0" * 300,
+        }
 
         with tempfile.TemporaryDirectory() as tmp:
             # Positive control
-            ok = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch)
+            ok = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch, shots=good_shots)
             self.assertEqual(ok["status"], "PASS")
             self.assertEqual(ok["driver_mode"], "direct_dart_driver")
+            self.assertTrue(ok["fullscreen_shots_distinct"])
+            self.assertEqual(ok["missing_markers"], [])
+            self.assertEqual(ok["missing_or_invalid_pngs"], [])
             # Negative control: missing terminal line in device.log (even if test.log had it!)
             bad_dev = _run_eval(tmp, "0", "0", "flutter: 00:01 +0: started\n", good_stats, good_launch, log_txt=good_dev)
             self.assertEqual(bad_dev["status"], "FAIL")
+            # Negative control: missing ECHO_SIM_REC_STOP / LAYOUT_E2E_COMPLETE markers
+            bad_markers = _run_eval(tmp, "0", "0", "flutter: ECHO_SIM_REC_START\nflutter: 00:08 +1: All tests passed!\n", good_stats, good_launch)
+            self.assertEqual(bad_markers["status"], "FAIL")
+            self.assertIn("ECHO_SIM_REC_STOP", bad_markers["missing_markers"])
+            self.assertIn("ECHO_SIM_LAYOUT_E2E_COMPLETE", bad_markers["missing_markers"])
+            # Negative control: missing 1-line bilingual PNG
+            miss_1line = dict(good_shots)
+            miss_1line.pop("widget_04_portrait_1line_bilingual.png")
+            bad_1line = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch, shots=miss_1line)
+            self.assertEqual(bad_1line["status"], "FAIL")
+            self.assertIn("widget_04_portrait_1line_bilingual.png:missing", bad_1line["missing_or_invalid_pngs"])
+            # Negative control: invalid PNG magic / empty bytes
+            corrupt_shots = dict(good_shots)
+            corrupt_shots["widget_01_portrait_3line_bilingual.png"] = b"NOTPNG" * 80
+            bad_png = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch, shots=corrupt_shots)
+            self.assertEqual(bad_png["status"], "FAIL")
+            self.assertIn("widget_01_portrait_3line_bilingual.png:invalid_png_magic", bad_png["missing_or_invalid_pngs"])
+            # Negative control: fullscreen visible and hidden byte-identical
+            same_fs = dict(good_shots)
+            same_fs["widget_10_landscape_fullscreen_hidden.png"] = same_fs["widget_09_landscape_fullscreen_visible.png"]
+            bad_fs = _run_eval(tmp, "0", "0", good_dev, good_stats, good_launch, shots=same_fs)
+            self.assertEqual(bad_fs["status"], "FAIL")
+            self.assertFalse(bad_fs["fullscreen_shots_distinct"])
             # Negative control: driver_log_stats missing/error
             bad_ws = _run_eval(tmp, "0", "0", good_dev, {"ws_subscribed": False, "error": "boom", "stdout_lines": 0}, good_launch)
             self.assertEqual(bad_ws["status"], "FAIL")
             # Negative control: launch_summary incomplete or non-ok
             bad_launch = _run_eval(tmp, "0", "0", good_dev, good_stats, {"status": "timeout", "complete": False})
             self.assertEqual(bad_launch["status"], "FAIL")
-            # Negative control: build failure
+            # Negative control: build failure (incl. ENFORCE=1 rejecting SKIP_BUILD=1)
             bad_build = _run_eval(tmp, "1", "1", good_dev, good_stats, good_launch)
             self.assertEqual(bad_build["status"], "FAIL")
             # Negative control: zero tests ran

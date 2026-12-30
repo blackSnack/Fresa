@@ -443,11 +443,12 @@ xcodebuild build-for-testing \
     UITEST_BUILD_FAILED=1
   }
 
-# Evidence-driven per-step xcodebuild budgets (macOS-15-intel, step #11 cap=75m/4500s).
+# Evidence-driven per-step xcodebuild budgets (macOS-15-intel, step #11 cap=80m/4800s).
 # Measured passing durations in R 52665211296: test01=299.265s, test02=484.554s.
+# Measured pre-steps in R 52677738644: 528s.
 # Worst-case 4 steps (420+660+840+480=2400s) + max 1 test01 retry (420s) +
 # group2 (480 build + 60 bootstatus + 360 ios_sim_drive = 900s) +
-# setup/builds (~360s) + bounded failure cleanup (~225s) = 4305s < 4500s.
+# real pre-steps (528s) + bounded failure cleanup (~225s) = 4473s < 4800s (327s margin).
 UITEST_TIMEOUT_TEST01=420
 UITEST_TIMEOUT_TEST02=660
 UITEST_TIMEOUT_TEST03=840
@@ -651,9 +652,14 @@ if bash "$REPO_ROOT/tool/rehearsal/check_group2_guard.sh" "$REPO_ROOT" "$BASE_SH
     xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
     GROUP2_BUILD_RC=0
     if [ "${REHEARSAL_GROUP2_SKIP_BUILD:-0}" = "1" ]; then
-      echo "Skipping Group 2 build because REHEARSAL_GROUP2_SKIP_BUILD=1 (app=$GROUP2_APP_PATH)" >"$GROUP2_BUILD_LOG"
-      if [ ! -f "$GROUP2_APP_PATH/Info.plist" ]; then
+      if [ "$ENFORCE" = "1" ]; then
+        echo "REFUSED: REHEARSAL_GROUP2_SKIP_BUILD=1 is forbidden when REHEARSAL_ENFORCE=1 (must build target mobile_subtitle_layout_e2e_test.dart freshly)" >"$GROUP2_BUILD_LOG"
         GROUP2_BUILD_RC=1
+      else
+        echo "Skipping Group 2 build because REHEARSAL_GROUP2_SKIP_BUILD=1 and ENFORCE=0 (app=$GROUP2_APP_PATH)" >"$GROUP2_BUILD_LOG"
+        if [ ! -f "$GROUP2_APP_PATH/Info.plist" ]; then
+          GROUP2_BUILD_RC=1
+        fi
       fi
     else
       set +e
@@ -734,11 +740,67 @@ passed_count = max(passed_counts) if passed_counts else 0
 zero_tests = ("No tests ran" in dev_txt) or ("0 tests" in dev_txt) or ("No tests ran" in log_txt)
 ws_ok = (stats.get("ws_subscribed") is True) and (stats.get("error") is None) and ((stats.get("stdout_lines") or 0) >= 1)
 launch_ok = (launch.get("status") == "ok") and (launch.get("complete") is True)
-shots_count = len([n for n in os.listdir(shots_dir) if n.endswith(".png")]) if os.path.isdir(shots_dir) else 0
 
-if build_rc == 0 and rc == 0 and launch_ok and ws_ok and has_terminal_line and passed_count >= 1 and not zero_tests:
+required_markers = [
+    "ECHO_SIM_REC_START",
+    "ECHO_SIM_SEEDED",
+    "ECHO_SIM_SHOT: ",
+    "ECHO_SIM_BASE_YS",
+    "ECHO_SIM_REC_STOP",
+    "ECHO_SIM_LAYOUT_E2E_COMPLETE",
+]
+missing_markers = [m for m in required_markers if m not in dev_txt]
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MIN_PNG_BYTES = 256
+required_pngs = [
+    "widget_01_portrait_3line_bilingual.png",
+    "widget_04_portrait_1line_bilingual.png",
+    "widget_09_landscape_fullscreen_visible.png",
+    "widget_10_landscape_fullscreen_hidden.png",
+]
+shots_count = len([n for n in os.listdir(shots_dir) if n.endswith(".png")]) if os.path.isdir(shots_dir) else 0
+missing_or_invalid_pngs = []
+png_bytes = {}
+for fname in required_pngs:
+    p = os.path.join(shots_dir, fname)
+    if not os.path.isfile(p):
+        missing_or_invalid_pngs.append(f"{fname}:missing")
+        continue
+    sz = os.path.getsize(p)
+    if sz < MIN_PNG_BYTES:
+        missing_or_invalid_pngs.append(f"{fname}:too_small({sz}B)")
+        continue
+    with open(p, "rb") as fh:
+        raw = fh.read()
+    if not raw.startswith(PNG_MAGIC):
+        missing_or_invalid_pngs.append(f"{fname}:invalid_png_magic")
+        continue
+    png_bytes[fname] = raw
+
+fs_shots_distinct = True
+if (
+    "widget_09_landscape_fullscreen_visible.png" in png_bytes
+    and "widget_10_landscape_fullscreen_hidden.png" in png_bytes
+    and png_bytes["widget_09_landscape_fullscreen_visible.png"]
+    == png_bytes["widget_10_landscape_fullscreen_hidden.png"]
+):
+    fs_shots_distinct = False
+
+if (
+    build_rc == 0
+    and rc == 0
+    and launch_ok
+    and ws_ok
+    and has_terminal_line
+    and passed_count >= 1
+    and not zero_tests
+    and not missing_markers
+    and not missing_or_invalid_pngs
+    and fs_shots_distinct
+):
     status = "PASS"
-    reason = f"group2_e2e_passed_count={passed_count},driver_mode={launch.get('driver_mode')}"
+    reason = f"group2_e2e_passed_count={passed_count},driver_mode={launch.get('driver_mode')},shots={shots_count}"
 else:
     status = "FAIL"
     missing = []
@@ -756,6 +818,12 @@ else:
         missing.append(f"passed_count={passed_count}<1")
     if zero_tests:
         missing.append("zero_tests_marker")
+    if missing_markers:
+        missing.append(f"missing_markers={missing_markers}")
+    if missing_or_invalid_pngs:
+        missing.append(f"invalid_pngs={missing_or_invalid_pngs}")
+    if not fs_shots_distinct:
+        missing.append("fullscreen_visible_and_hidden_identical")
     reason = f"group2_e2e_failed({','.join(missing)})"
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump({
@@ -771,11 +839,15 @@ with open(out_path, "w", encoding="utf-8") as fh:
         "has_terminal_line": has_terminal_line,
         "passed_count": passed_count,
         "zero_tests_marker": zero_tests,
+        "missing_markers": missing_markers,
+        "required_pngs": required_pngs,
+        "missing_or_invalid_pngs": missing_or_invalid_pngs,
+        "fullscreen_shots_distinct": fs_shots_distinct,
         "layout_shots_count": shots_count,
         "reason": reason,
         "baseline_has_group2": guard.get("baseline_has_group2", False),
         "baseline_ref": guard.get("baseline_ref", ""),
-        "evidence_basis": f"Direct-dart ios_sim_drive execution of mobile_subtitle_layout_e2e_test.dart (build_rc={build_rc}, rc={rc}, launch_status={launch.get('status')}, ws={stats.get('ws_subscribed')}, device_lines={stats.get('stdout_lines')}, passed_count={passed_count}, shots={shots_count}); baseline_has_group2={guard.get('baseline_has_group2', False)}",
+        "evidence_basis": f"Direct-dart ios_sim_drive execution of mobile_subtitle_layout_e2e_test.dart (build_rc={build_rc}, rc={rc}, launch_status={launch.get('status')}, ws={stats.get('ws_subscribed')}, device_lines={stats.get('stdout_lines')}, passed_count={passed_count}, shots={shots_count}, missing_markers={missing_markers}, invalid_pngs={missing_or_invalid_pngs}, fs_distinct={fs_shots_distinct}); baseline_has_group2={guard.get('baseline_has_group2', False)}",
     }, fh, ensure_ascii=False, indent=2)
 PY
   else
