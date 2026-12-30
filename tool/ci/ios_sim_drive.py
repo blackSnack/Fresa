@@ -587,6 +587,7 @@ class SimOps:
     def launch_console_session(
         self,
         cmd: List[str],
+        env: Optional[Dict[str, str]] = None,
     ) -> Tuple[Any, Callable[[float], List[str]], Callable[[], None]]:
         """Launch `simctl launch --console-pty` attached to a real POSIX PTY.
 
@@ -597,14 +598,16 @@ class SimOps:
         import pty
 
         master_fd, slave_fd = pty.openpty()
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            start_new_session=True,
-            close_fds=True,
-        )
+        popen_kwargs: Dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": slave_fd,
+            "stderr": slave_fd,
+            "start_new_session": True,
+            "close_fds": True,
+        }
+        if env is not None:
+            popen_kwargs["env"] = env
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         os.close(slave_fd)
         buf = bytearray()
 
@@ -902,6 +905,7 @@ def discover_vm_service_attempt(
     log_show_interval_sec: float = 2.0,
     log_show_initial_delay_sec: float = 3.0,
     xcrun_bin: str = "xcrun",
+    sim_env: Optional[Dict[str, str]] = None,
 ) -> Tuple[AttemptResult, Optional[Callable[[], None]]]:
     """Launch app via `--console-pty` and discover a fresh TCP-reachable VM Service URI.
 
@@ -914,8 +918,16 @@ def discover_vm_service_attempt(
     t0 = time.monotonic()
     wall_start = time.time()
     launch_cmd = build_sim_launch_command(udid, bundle_id, xcrun_bin=xcrun_bin)
+    launch_env: Optional[Dict[str, str]] = None
+    if sim_env:
+        launch_env = dict(os.environ)
+        for k, v in sim_env.items():
+            key = k.strip()
+            if key:
+                launch_env[f"SIMCTL_CHILD_{key}"] = str(v)
     _log_stderr(
         f"[IOS_SIM_DRIVE] attempt={attempt} launching {bundle_id} on {udid} via --console-pty"
+        + (f" sim_env_keys={sorted(sim_env.keys())}" if sim_env else "")
     )
     # Start a strictly-filtered real-time `log stream` BEFORE launching the app so
     # VM Service URIs are captured instantly without re-scanning the tracev3 archive.
@@ -933,7 +945,15 @@ def discover_vm_service_attempt(
         log_stream_session[2] if log_stream_session is not None else (lambda: None)
     )
     try:
-        proc, drain_lines, raw_close_fn = ops.launch_console_session(launch_cmd)
+        if launch_env is not None:
+            try:
+                proc, drain_lines, raw_close_fn = ops.launch_console_session(
+                    launch_cmd, env=launch_env
+                )
+            except TypeError:
+                proc, drain_lines, raw_close_fn = ops.launch_console_session(launch_cmd)
+        else:
+            proc, drain_lines, raw_close_fn = ops.launch_console_session(launch_cmd)
     except Exception as exc:
         close_stream()
         return (
@@ -1134,6 +1154,42 @@ def discover_vm_service_attempt(
         raise
 
 
+def _parse_sim_env_pairs(raw_pairs: Sequence[str]) -> Dict[str, str]:
+    parsed: Dict[str, str] = {}
+    for item in raw_pairs:
+        if "=" not in item:
+            raise ValueError(f"--sim-env must be KEY=VALUE (got {item!r})")
+        k, v = item.split("=", 1)
+        key = k.strip()
+        if not key:
+            raise ValueError(f"--sim-env key must be non-empty (got {item!r})")
+        parsed[key] = v
+    return parsed
+
+
+def _verify_app_artifact_manifest(
+    *,
+    manifest_path: str,
+    app_path: str,
+    expected_target: str,
+    expected_cache_key: str = "",
+) -> Dict[str, Any]:
+    from pathlib import Path
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import ios_artifact_cache  # type: ignore
+
+    return ios_artifact_cache.verify_manifest(
+        manifest_path=Path(manifest_path),
+        artifact_path=Path(app_path),
+        expected_artifact_kind="sim-app",
+        expected_target=expected_target,
+        expected_cache_key=expected_cache_key,
+    )
+
+
 def execute_ios_sim_drive(
     *,
     udid: str,
@@ -1156,6 +1212,9 @@ def execute_ios_sim_drive(
     xcrun_bin: str = "xcrun",
     flutter_bin: str = "flutter",
     dart_bin: str = "",
+    sim_env: Optional[Dict[str, str]] = None,
+    artifact_manifest: str = "",
+    expected_cache_key: str = "",
     ops: Optional[SimOps] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Run full install -> launch/discover -> direct `dart` driver -> cleanup flow.
@@ -1177,13 +1236,22 @@ def execute_ios_sim_drive(
     def _remaining() -> float:
         return max(0.0, total_deadline - time.monotonic())
 
+    driver_mode = (
+        "precompiled_dart_kernel"
+        if str(driver).lower().endswith(".dill")
+        else "direct_dart_driver"
+    )
     summary: Dict[str, Any] = {
         "schema_version": 1,
         "udid": udid,
         "bundle_id": bundle_id,
         "target": target,
         "driver": driver,
-        "driver_mode": "direct_dart_driver",
+        "driver_mode": driver_mode,
+        "sim_env_keys": sorted(sim_env.keys()) if sim_env else [],
+        "selected_suite": sim_env.get("ECHO_CI_SUITE") if sim_env else None,
+        "artifact_manifest": artifact_manifest or None,
+        "artifact_verified": None,
         "status": "in_progress",
         "complete": False,
         "total_budget_sec": round(total_budget_sec, 3),
@@ -1235,6 +1303,26 @@ def execute_ios_sim_drive(
         if summary_json_path:
             _atomic_write_json(summary_json_path, summary)
         return rc, summary
+
+    # Step 0: Fail-closed artifact manifest verification before install/launch.
+    if artifact_manifest:
+        verify_report = _verify_app_artifact_manifest(
+            manifest_path=artifact_manifest,
+            app_path=app_path,
+            expected_target=target,
+            expected_cache_key=expected_cache_key,
+        )
+        summary["artifact_verified"] = bool(verify_report.get("verified"))
+        summary["artifact_cache_key"] = verify_report.get("cache_key")
+        summary["artifact_bundle_sha256"] = verify_report.get("bundle_sha256")
+        if not verify_report.get("verified"):
+            summary["status"] = "failed"
+            summary["error"] = (
+                "artifact manifest verification failed: "
+                + "; ".join(verify_report.get("errors") or ["unknown error"])
+            )
+            _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+            return _finalize(2)
 
     # Step 1: Pre-clean stale app and per-UDID stale log streams (bounded by remaining budget).
     # On a freshly booted simulator where the app is not yet installed, skip `terminate_app`
@@ -1381,6 +1469,7 @@ def execute_ios_sim_drive(
             rejected_uris=rejected_uris,
             diag_dir=os.path.dirname(os.path.abspath(summary_json_path)) if summary_json_path else None,
             xcrun_bin=xcrun_bin,
+            sim_env=sim_env,
         )
         attempts_list.append(res)
         summary["attempts"] = [a.to_public_dict() for a in attempts_list]
@@ -1520,11 +1609,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--xcrun-bin", default="xcrun")
     p.add_argument("--flutter-bin", default="flutter")
     p.add_argument("--dart-bin", default="")
+    p.add_argument(
+        "--sim-env",
+        action="append",
+        default=[],
+        help="Environment variable KEY=VALUE injected into Simulator app via SIMCTL_CHILD_<KEY>.",
+    )
+    p.add_argument(
+        "--artifact-manifest",
+        default="",
+        help="Optional ios_artifact_cache.py manifest JSON to verify fail-closed before install/launch.",
+    )
+    p.add_argument(
+        "--expected-cache-key",
+        default="",
+        help="Optional expected cache_key enforced alongside --artifact-manifest.",
+    )
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
+    parsed_sim_env = _parse_sim_env_pairs(args.sim_env) if args.sim_env else None
     rc, _summary = execute_ios_sim_drive(
         udid=args.udid,
         app_path=args.app_path,
@@ -1546,6 +1652,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         xcrun_bin=args.xcrun_bin,
         flutter_bin=args.flutter_bin,
         dart_bin=args.dart_bin,
+        sim_env=parsed_sim_env,
+        artifact_manifest=args.artifact_manifest,
+        expected_cache_key=args.expected_cache_key,
     )
     return rc
 

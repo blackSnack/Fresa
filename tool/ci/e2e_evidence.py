@@ -221,10 +221,42 @@ def verify_suite(
     elif require_driver_stats:
         errors.append(f"missing driver_log_stats.json: {driver_stats_path}")
 
+    build_reuse_info: Optional[Dict[str, Any]] = None
     if check_timeout_summaries:
-        _check_timeout_summary(
-            os.path.join(out_dir, "build_timeout_summary.json"), errors, "build"
-        )
+        build_summary_path = os.path.join(out_dir, "build_timeout_summary.json")
+        cache_verify_path = os.path.join(out_dir, "build_cache_verify.json")
+        if os.path.exists(build_summary_path):
+            _check_timeout_summary(build_summary_path, errors, "build")
+        elif os.path.exists(cache_verify_path):
+            try:
+                cv = _load_json(cache_verify_path)
+            except Exception as exc:
+                errors.append(f"unreadable build_cache_verify.json: {exc}")
+                cv = None
+            if isinstance(cv, dict):
+                if (
+                    cv.get("status") != "verified"
+                    or cv.get("verified") is not True
+                    or not cv.get("cache_key")
+                    or not cv.get("bundle_sha256")
+                    or cv.get("errors")
+                ):
+                    errors.append(
+                        f"build_cache_verify.json not verified "
+                        f"(status={cv.get('status')!r}, verified={cv.get('verified')!r})"
+                    )
+                else:
+                    build_reuse_info = {
+                        "cache_hit": True,
+                        "cache_key": cv.get("cache_key"),
+                        "bundle_sha256": cv.get("bundle_sha256"),
+                        "target": cv.get("target"),
+                    }
+        else:
+            errors.append(
+                f"missing build timeout summary ({build_summary_path}) "
+                f"and build_cache_verify.json ({cache_verify_path})"
+            )
         _check_timeout_summary(
             os.path.join(out_dir, "timeout_summary.json"), errors, "drive"
         )
@@ -296,6 +328,7 @@ def verify_suite(
         "recorded_at": _utc_now(),
         "status": status,
         "phases": phases,
+        "build_reuse": build_reuse_info,
         "driver_log_stats": driver_stats,
         "marker_checks": marker_checks,
         "artifact_checks": artifact_checks,
