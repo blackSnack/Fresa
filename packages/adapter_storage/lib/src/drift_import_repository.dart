@@ -914,6 +914,13 @@ final class ImportRepository implements ImportDataPort {
     if (probe == null) {
       return _ResolvedLocalMetadata(durationMs: resolvedDuration);
     }
+    // Opaque managed references (phasset:// / local-bookmark://) cannot be
+    // opened directly by libmpv/MediaMetadataProbe; probing them stalls import
+    // for the full probe timeout (8s+) and always fails. Defer probing and
+    // cover capture to the bookmark-aware library metadata backfiller.
+    if (MediaSourceHandle.isManagedLocalReference(filePath)) {
+      return _ResolvedLocalMetadata(durationMs: resolvedDuration);
+    }
 
     try {
       final result = await probe.probe(
