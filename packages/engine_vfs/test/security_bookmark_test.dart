@@ -188,5 +188,41 @@ void main() {
         expect(stoppedPaths, <String>[path]);
       },
     );
+
+    test(
+      'delegates managed local-reference helpers to MediaSourceHandle and releases withAccess leases on error (#261, #308)',
+      () async {
+        const bookmarkRef =
+            '${MediaSourceHandle.localBookmarkSchemePrefix}TOK_308';
+        const photoRef =
+            '${MediaSourceHandle.photoAssetSchemePrefix}ASSET%2FL0%2F001/Clip.mov';
+
+        expect(SecurityBookmarkService.isManagedReference(bookmarkRef), isTrue);
+        expect(SecurityBookmarkService.isPhotoAssetReference(bookmarkRef), isFalse);
+        expect(SecurityBookmarkService.isManagedReference(photoRef), isTrue);
+        expect(SecurityBookmarkService.isPhotoAssetReference(photoRef), isTrue);
+        expect(SecurityBookmarkService.isManagedReference('/plain.mp4'), isFalse);
+
+        final stoppedPaths = <String>[];
+        const path = '/var/mobile/Containers/Shared/clip_308.mp4';
+        final service = DelegatedSecurityBookmarkService(
+          resolveNative: (_) async => <String, Object?>{
+            'status': 'resolved',
+            'path': path,
+          },
+          stopNative: (p) async => stoppedPaths.add(p),
+        );
+
+        await expectLater(
+          service.withAccess<void>(bookmarkRef, (_) async {
+            expect(service.activeAccessCountFor(path), 1);
+            throw StateError('consumer failure');
+          }),
+          throwsStateError,
+        );
+        expect(service.activeAccessCount, 0);
+        expect(stoppedPaths, <String>[path]);
+      },
+    );
   });
 }

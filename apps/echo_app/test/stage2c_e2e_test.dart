@@ -5,7 +5,6 @@ import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/echo_app.dart';
-import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
@@ -14,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/echo_app_test_bootstrap.dart';
 import 'support/test_dictionary_port.dart';
 
 Future<void> _openTrackManagerFromStage(WidgetTester tester) async {
@@ -173,7 +173,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: <Override>[
-              ...buildRootProviderOverrides(
+              ...buildEchoAppTestOverrides(
                   dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
                 database: db,
                 storageBundle: bundle,

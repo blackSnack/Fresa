@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -24,6 +25,7 @@ final class PlatformAudioExtractor implements AudioExtractor {
     Directory? tempDirectory,
     AssetBytesLoader? assetBytesLoader,
     SecurityBookmarkService? bookmarkService,
+    LoopbackUriRefresher? loopbackUriRefresher,
     bool? isSupportedPlatformOverride,
   }) : _delegate = PlatformAudioExtractionAdapter(
           channel: channel,
@@ -45,6 +47,7 @@ final class PlatformAudioExtractor implements AudioExtractor {
                     release: handle.release,
                   ));
                 },
+          loopbackUriRefresher: loopbackUriRefresher,
           supportsNative: isSupportedPlatformOverride ??
               (Platform.isWindows || Platform.isIOS),
         );
@@ -148,6 +151,62 @@ final class PlatformAudioEnvelopeExtractor
   final Duration _nativeCallTimeout;
   final Duration _cancelGraceTimeout;
   static int _seq = 0;
+
+  /// Bounded in-memory session cache for remote (SMB loopback / HTTP / WebDAV)
+  /// speech envelopes so aligning primary then secondary tracks (or re-aligning
+  /// after switching online subtitles) reuses the verified Silero VAD spans
+  /// without re-downloading multi-gigabyte media over SMB.
+  static const int _maxRemoteCacheEntries = 4;
+  final LinkedHashMap<String, AudioSpeechEnvelope> _remoteEnvelopeCache =
+      LinkedHashMap<String, AudioSpeechEnvelope>();
+
+  static String _remoteCacheKeyFor({
+    required String uri,
+    required int frameMs,
+    required int maxDurationMs,
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+  }) {
+    final parsed = Uri.tryParse(uri);
+    final String stableIdentity;
+    if (parsed != null &&
+        parsed.scheme == 'http' &&
+        parsed.host == '127.0.0.1' &&
+        parsed.pathSegments.length >= 2) {
+      // Strip ephemeral loopback port & rotated token while keeping the
+      // monotonically assigned proxy entry ID + file name.
+      stableIdentity = 'loopback/${parsed.pathSegments.skip(1).join('/')}';
+    } else {
+      stableIdentity = uri;
+    }
+    final headersDigest = (httpHeaders == null || httpHeaders.isEmpty)
+        ? 'none'
+        : MpvAudioFilterBuilder.canonicalHeadersDigest(httpHeaders);
+    final normalizedTrack =
+        MpvAudioFilterBuilder.sanitizeAudioTrackId(audioTrackId) ?? 'default';
+    final clampedDelay = AudioTrackConfig.clampDelayMs(delayMs);
+    final clampedGain = AudioTrackConfig.clampGainDb(gainDb);
+    return '$kCacheAlgoVersion|$stableIdentity|$frameMs|$maxDurationMs|'
+        '$headersDigest|$normalizedTrack|$clampedDelay|$clampedGain';
+  }
+
+  AudioSpeechEnvelope? _takeRemoteCachedEnvelope(String key) {
+    final hit = _remoteEnvelopeCache.remove(key);
+    if (hit != null) {
+      _remoteEnvelopeCache[key] = hit;
+    }
+    return hit;
+  }
+
+  void _storeRemoteCachedEnvelope(String key, AudioSpeechEnvelope envelope) {
+    _remoteEnvelopeCache.remove(key);
+    _remoteEnvelopeCache[key] = envelope;
+    while (_remoteEnvelopeCache.length > _maxRemoteCacheEntries) {
+      _remoteEnvelopeCache.remove(_remoteEnvelopeCache.keys.first);
+    }
+  }
 
   void _emitDiag(String event) {
     final cb = onDiagnostic;
@@ -365,6 +424,7 @@ final class PlatformAudioEnvelopeExtractor
     required String sourceUri,
     int frameMs = 100,
     int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,
@@ -477,6 +537,26 @@ final class PlatformAudioEnvelopeExtractor
       }
 
       final cacheDir = _resolveCacheDir();
+      final remoteCacheKey = isHttp
+          ? _remoteCacheKeyFor(
+              uri: effectivePath,
+              frameMs: frameMs,
+              maxDurationMs: maxDurationMs,
+              httpHeaders: httpHeaders,
+              audioTrackId: safeTrackId,
+              delayMs: delayMs,
+              gainDb: gainDb,
+            )
+          : null;
+      if (remoteCacheKey != null) {
+        final remoteCached = _takeRemoteCachedEnvelope(remoteCacheKey);
+        if (remoteCached != null) {
+          onProgress?.call(
+            const TaskProgress(completed: 3, total: 3, message: '已命中人声缓存，正在对齐…'),
+          );
+          return Ok(remoteCached);
+        }
+      }
       final cacheFile = (!isHttp && maxDurationMs == 0)
           ? File(
               '${cacheDir.path}${Platform.pathSeparator}'
@@ -526,6 +606,8 @@ final class PlatformAudioEnvelopeExtractor
                 'outputPath': tempPcm.path,
                 'sampleRate': 16000,
                 'maxDurationMs': maxDurationMs,
+                if (httpHeaders != null && httpHeaders.isNotEmpty)
+                  'httpHeaders': httpHeaders,
                 if (safeTrackId != null) 'audioTrackId': safeTrackId,
                 'delayMs': delayMs,
                 'gainDb': gainDb,
@@ -671,6 +753,9 @@ final class PlatformAudioEnvelopeExtractor
               );
             }
             if (cacheFile != null) _saveCachedEnvelope(cacheFile, env);
+            if (remoteCacheKey != null) {
+              _storeRemoteCachedEnvelope(remoteCacheKey, env);
+            }
             onProgress?.call(
               const TaskProgress(
                 completed: 3,

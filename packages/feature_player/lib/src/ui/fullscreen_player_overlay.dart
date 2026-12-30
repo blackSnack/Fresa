@@ -243,6 +243,8 @@ class _FullscreenPlayerOverlayState
     debugLabel: 'fullscreen_subtitle_box_anchor',
   );
   Rect? _wordAnchorRect;
+  int? _activeTokenIndex;
+  int? _activeTokenCueIndex;
   double? _measuredBottomControlsHeight;
   _FullscreenLayoutSpec? _measuredSpec;
   Timer? _hideTimer;
@@ -779,9 +781,15 @@ class _FullscreenPlayerOverlayState
     final isPhonePortrait =
         deviceClass.formFactor == DeviceFormFactor.phone &&
             deviceClass.orientation == ScreenOrientation.portrait;
+    // iPad landscape: the subtitle settings drawer is a pure overlay and
+    // must never push/reflow the main picture, subtitles or controls.
+    final isIpadLandscape = deviceClass.os == HostOperatingSystem.ios &&
+        deviceClass.formFactor == DeviceFormFactor.tablet &&
+        deviceClass.orientation == ScreenOrientation.landscape;
     final dockRightDrawer =
         _activePanel == FullscreenOverlayPanel.subtitleSettings &&
-            size.width >= 1024;
+            size.width >= 1024 &&
+            !isIpadLandscape;
     final rightDrawerWidth = dockRightDrawer ? 348.0 : 0.0;
     final bottomControlsHeight = _measuredBottomControlsHeight ??
         layoutSpec.fallbackBarHeight(safePadding);
@@ -861,29 +869,54 @@ class _FullscreenPlayerOverlayState
               // STRICT V4 INVARIANT: when cues are empty, render NOTHING here
               // (pure video frame — zero hint, zero 3-action guide, zero mic).
               if (hasCues && !uiState.isSubtitleHidden)
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 220),
-                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                  left: math.max(16.0, safePadding.left + 12.0),
-                  right: (deviceClass.formFactor == DeviceFormFactor.phone
-                          ? (math.max(
-                                20.0,
-                                safePadding.right + layoutSpec.micRightExtra,
-                              ) +
-                              layoutSpec.micSize +
-                              8.0)
-                          : math.max(16.0, safePadding.right + 12.0)) +
-                      rightDrawerWidth,
-                  bottom: contentBottomOffset,
-                  child: _buildSubtitleStage(
-                    tokens: tokens,
-                    uiState: uiState,
-                    controller: controller,
-                    prefs: prefs,
-                    isPhonePortrait: isPhonePortrait,
-                    layoutSpec: layoutSpec,
-                  ),
-                ),
+                () {
+                  final isPhone =
+                      deviceClass.formFactor == DeviceFormFactor.phone;
+                  final phoneMicClearance = math.max(
+                        20.0,
+                        safePadding.right + layoutSpec.micRightExtra,
+                      ) +
+                      layoutSpec.micSize +
+                      8.0;
+                  // Reserve right-edge mic clearance so widened subtitles never
+                  // collide with the mic button (including desktop where
+                  // micDropsOnHide == false, #325). Mirror the inset on the
+                  // left only when horizontal space is comfortable (>= 768pt)
+                  // and no right drawer is docked, so narrow Split View /
+                  // Slide Over viewports do not waste left-edge width.
+                  final nonPhoneMicClearance = math.max(
+                        16.0,
+                        safePadding.right + layoutSpec.micRightExtra,
+                      ) +
+                      layoutSpec.micSize +
+                      12.0;
+                  final mirrorLeftMicClearance =
+                      !dockRightDrawer && (size.width - rightDrawerWidth) >= 768.0;
+                  final leftInset = isPhone
+                      ? math.max(16.0, safePadding.left + 12.0)
+                      : math.max(
+                          math.max(16.0, safePadding.left + 12.0),
+                          mirrorLeftMicClearance ? nonPhoneMicClearance : 24.0,
+                        );
+                  final rightInset =
+                      (isPhone ? phoneMicClearance : nonPhoneMicClearance) +
+                          rightDrawerWidth;
+                  return AnimatedPositioned(
+                    duration: const Duration(milliseconds: 220),
+                    curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                    left: leftInset,
+                    right: rightInset,
+                    bottom: contentBottomOffset,
+                    child: _buildSubtitleStage(
+                      tokens: tokens,
+                      uiState: uiState,
+                      controller: controller,
+                      prefs: prefs,
+                      isPhonePortrait: isPhonePortrait,
+                      layoutSpec: layoutSpec,
+                    ),
+                  );
+                }(),
 
               // Compact hidden-subtitle indicator (only when cues exist AND hidden)
               if (hasCues && uiState.isSubtitleHidden && _controlsVisible)
@@ -1549,9 +1582,6 @@ class _FullscreenPlayerOverlayState
         width: prefs.backdropStyle == SubtitleBackdropStyle.band
             ? double.infinity
             : null,
-        constraints: prefs.backdropStyle == SubtitleBackdropStyle.band
-            ? null
-            : const BoxConstraints(maxWidth: 760),
         padding: EdgeInsets.symmetric(
           horizontal: layoutSpec.subtitlePadH,
           vertical: layoutSpec.subtitlePadV,
@@ -1574,44 +1604,76 @@ class _FullscreenPlayerOverlayState
               runAlignment: WrapAlignment.center,
               spacing: 4,
               runSpacing: isBlind ? 8 : 4,
-              children: <Widget>[
-                for (var i = 0; i < analyzed.length; i++)
-                  _buildSubtitleToken(
-                    tokens: tokens,
-                    token: analyzed[i],
-                    vocabPrefs: vocabPrefs,
-                    snapshotEntry: i < matchedGlossEntries.length
-                        ? matchedGlossEntries[i]
-                        : null,
-                    isBlind: isBlind,
-                    blindGlossAvailable: blindGlossAvailable,
-                    prefs: prefs,
-                    fontSize: primaryTextSize,
-                    cefrSlotHeight: math.max(
-                      layoutSpec.cefrBaseHeight,
-                      MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
-                    ),
-                    shadows: textShadows,
-                    isSelected: uiState.popoverWord?.toLowerCase() ==
-                        analyzed[i].surface.toLowerCase(),
-                    activeTokenKey: _activeWordKey,
-                    onTapWithAnchor: isRecording || !analyzed[i].isWord
-                        ? null
-                        : (anchorRect) {
-                            setState(() => _wordAnchorRect = anchorRect);
-                            // Silent lookup — zero toast/snackbar!
-                            unawaited(controller.selectWord(analyzed[i].surface));
-                            _hideTimer?.cancel();
-                          },
-                    onTap: isRecording || !analyzed[i].isWord
-                        ? null
-                        : () {
-                            // Silent lookup — zero toast/snackbar!
-                            unawaited(controller.selectWord(analyzed[i].surface));
-                            _hideTimer?.cancel();
-                          },
-                  ),
-              ],
+              children: () {
+                var anchorKeyAssigned = false;
+                final popoverLower = uiState.popoverWord?.toLowerCase();
+                final effectiveActiveIndex =
+                    _activeTokenCueIndex == cue.index ? _activeTokenIndex : null;
+                return <Widget>[
+                  for (var i = 0; i < analyzed.length; i++)
+                    () {
+                      final isTokenSelected = popoverLower != null &&
+                          (popoverLower == analyzed[i].surface.toLowerCase() ||
+                              (analyzed[i].normalized.isNotEmpty &&
+                                  popoverLower ==
+                                      analyzed[i].normalized.toLowerCase()));
+                      // Attach the single GlobalKey to at most one token
+                      // occurrence so repeated words never throw a duplicate
+                      // GlobalKey exception (#290).
+                      final attachAnchorKey = !anchorKeyAssigned &&
+                          isTokenSelected &&
+                          (effectiveActiveIndex == null ||
+                              i == effectiveActiveIndex);
+                      if (attachAnchorKey) anchorKeyAssigned = true;
+                      return _buildSubtitleToken(
+                        tokens: tokens,
+                        token: analyzed[i],
+                        vocabPrefs: vocabPrefs,
+                        snapshotEntry: i < matchedGlossEntries.length
+                            ? matchedGlossEntries[i]
+                            : null,
+                        isBlind: isBlind,
+                        blindGlossAvailable: blindGlossAvailable,
+                        prefs: prefs,
+                        fontSize: primaryTextSize,
+                        cefrSlotHeight: math.max(
+                          layoutSpec.cefrBaseHeight,
+                          MediaQuery.textScalerOf(context).scale(9.5) + 1.5,
+                        ),
+                        shadows: textShadows,
+                        isSelected: isTokenSelected,
+                        activeTokenKey: attachAnchorKey ? _activeWordKey : null,
+                        onTapWithAnchor: isRecording || !analyzed[i].isWord
+                            ? null
+                            : (anchorRect) {
+                                setState(() {
+                                  _wordAnchorRect = anchorRect;
+                                  _activeTokenIndex = i;
+                                  _activeTokenCueIndex = cue.index;
+                                });
+                                // Silent lookup — zero toast/snackbar!
+                                unawaited(
+                                  controller.selectWord(analyzed[i].surface),
+                                );
+                                _hideTimer?.cancel();
+                              },
+                        onTap: isRecording || !analyzed[i].isWord
+                            ? null
+                            : () {
+                                setState(() {
+                                  _activeTokenIndex = i;
+                                  _activeTokenCueIndex = cue.index;
+                                });
+                                // Silent lookup — zero toast/snackbar!
+                                unawaited(
+                                  controller.selectWord(analyzed[i].surface),
+                                );
+                                _hideTimer?.cancel();
+                              },
+                      );
+                    }(),
+                ];
+              }(),
             ),
             if (showTranslation) ...<Widget>[
               SizedBox(height: layoutSpec.translationGap),
@@ -1829,7 +1891,7 @@ class _FullscreenPlayerOverlayState
     if (onTap == null && onTapWithAnchor == null) return child;
     return Builder(
       builder: (tokenContext) => GestureDetector(
-        key: isSelected ? activeTokenKey : null,
+        key: activeTokenKey,
         behavior: HitTestBehavior.opaque,
         onTap: () {
           if (onTapWithAnchor != null) {
@@ -3012,6 +3074,7 @@ class _FullscreenPlayerOverlayState
                       title: uiState.launchRequest.title,
                       sourceScheme: uiState.launchRequest.sourceScheme,
                       sourceUri: uiState.launchRequest.sourceUri,
+                      httpHeaders: uiState.launchRequest.httpHeaders,
                       repository: repo,
                       pickLocalSubtitle: picker,
                       audioController: ref

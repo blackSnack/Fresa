@@ -25,6 +25,7 @@ final class _CompleterEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     required String sourceUri,
     int maxDurationMs = 0,
     int frameMs = 100,
+    Map<String, String>? httpHeaders,
     String? audioTrackId,
     int delayMs = 0,
     int gainDb = 0,

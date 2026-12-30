@@ -6,12 +6,12 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/echo_shell.dart';
-import 'package:echo_app/src/providers.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:feature_settings/feature_settings.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/echo_app_test_bootstrap.dart';
 import 'support/test_dictionary_port.dart';
 
 void main() {
@@ -35,7 +35,7 @@ void main() {
 
   Widget pumpApp({bool onboardingCompleted = true}) {
     return ProviderScope(
-      overrides: buildRootProviderOverrides(
+      overrides: buildEchoAppTestOverrides(
           dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
         database: db,
         storageBundle: storageBundle,

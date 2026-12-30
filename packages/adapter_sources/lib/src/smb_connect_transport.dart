@@ -118,6 +118,7 @@ final class _PooledSmbSession {
 final class SmbConnectTransport implements SmbTransport {
   SmbConnectTransport({
     this.connectTimeout = const Duration(seconds: 6),
+    this.sessionSetupTimeout = const Duration(seconds: 12),
     this.ioTimeout = const Duration(seconds: 12),
     this.closeTimeout = const Duration(seconds: 2),
     this.sessionIdleTimeout = const Duration(seconds: 25),
@@ -127,10 +128,14 @@ final class SmbConnectTransport implements SmbTransport {
   }) : _connectOverride = connectOverride;
 
   final Duration connectTimeout;
+  final Duration sessionSetupTimeout;
   final Duration ioTimeout;
   final Duration closeTimeout;
   final Duration sessionIdleTimeout;
   final int maxPooledSessions;
+
+  /// Total bounded handshake budget (TCP/negotiate + NTLMv2 session setup).
+  Duration get handshakeTimeout => connectTimeout + sessionSetupTimeout;
   final Future<SmbConnect> Function(SmbEndpoint, VfsCredentials?)?
       _connectOverride;
   final void Function(String event)? onDiagnostic;
@@ -406,10 +411,16 @@ final class SmbConnectTransport implements SmbTransport {
   ) async {
     final override = _connectOverride;
     if (override != null) {
-      return override(endpoint, credentials).timeout(connectTimeout);
+      return override(endpoint, credentials).timeout(handshakeTimeout);
     }
     final config = buildConnectConfiguration(credentials);
-    return SmbConnect.connect(config, endpoint.host).timeout(connectTimeout);
+    return SmbConnect.connect(
+      config,
+      endpoint.host,
+      port: endpoint.port,
+      connectTimeout: connectTimeout,
+      sessionSetupTimeout: sessionSetupTimeout,
+    );
   }
 
   String _shareRelativePath(SmbEndpoint endpoint, String remotePath) {
@@ -427,6 +438,29 @@ final class SmbConnectTransport implements SmbTransport {
 
   static EchoError _mapError(Object error, String fallback) {
     final msg = error.toString().toLowerCase();
+    // Check TimeoutException before generic substring matching so a
+    // session-setup/auth timeout never masquerades as wrong credentials.
+    if (error is TimeoutException) {
+      if (msg.contains('session setup/auth')) {
+        return const EchoError(
+          code: EchoErrorCode.networkError,
+          message: 'SMB 认证握手超时，请检查网络延迟或重试',
+          cause: 'TimeoutException',
+        );
+      }
+      if (msg.contains('connect/negotiate')) {
+        return const EchoError(
+          code: EchoErrorCode.networkError,
+          message: '连接 SMB 服务器超时，请检查网络或端口可达性',
+          cause: 'TimeoutException',
+        );
+      }
+      return EchoError(
+        code: EchoErrorCode.networkError,
+        message: '$fallback（超时）',
+        cause: 'TimeoutException',
+      );
+    }
     if (msg.contains('logon_failure') ||
         msg.contains('access_denied') ||
         msg.contains('wrong_password') ||

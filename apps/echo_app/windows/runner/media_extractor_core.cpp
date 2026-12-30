@@ -239,6 +239,18 @@ bool LoadLibmpv(const std::wstring& override_path,
   return true;
 }
 
+int SendMpvCommand(const LibmpvApi& api,
+                   void* handle,
+                   const std::vector<std::string>& arguments) {
+  std::vector<const char*> argv;
+  argv.reserve(arguments.size() + 1);
+  for (const auto& argument : arguments) {
+    argv.push_back(argument.c_str());
+  }
+  argv.push_back(nullptr);
+  return api.command(handle, argv.data());
+}
+
 void ApplyHttpHeaders(const LibmpvApi& api,
                       void* handle,
                       const std::vector<std::pair<std::string, std::string>>&
@@ -306,11 +318,13 @@ bool DecodeRangeToRawPcmWithLibmpv(
   api.set_option_string(handle, "load-scripts", "no");
   api.set_option_string(handle, "ytdl", "no");
   api.set_option_string(handle, "terminal", "no");
-  api.set_option_string(handle, "pause", "no");
+  api.set_option_string(handle, "pause", "yes");
   api.set_option_string(handle, "idle", "once");
   api.set_option_string(handle, "keep-open", "no");
   api.set_option_string(handle, "network-timeout", "15");
-  api.set_option_string(handle, "vid", "no");
+  api.set_option_string(handle, "vid", "auto");
+  api.set_option_string(handle, "vd", "no");
+  api.set_option_string(handle, "vo", "null");
   api.set_option_string(handle, "sub", "no");
   api.set_option_string(handle, "ao", "pcm");
   api.set_option_string(handle, "audio-fallback-to-null", "no");
@@ -330,11 +344,6 @@ bool DecodeRangeToRawPcmWithLibmpv(
     api.set_option_string(handle, "aid", safe_aid.c_str());
   }
 
-  if (params.start_ms > 0) {
-    const std::string start_str =
-        std::to_string(static_cast<double>(params.start_ms) / 1000.0);
-    api.set_option_string(handle, "start", start_str.c_str());
-  }
   if (params.end_ms > 0) {
     const std::string end_str =
         std::to_string(static_cast<double>(params.end_ms) / 1000.0);
@@ -376,11 +385,23 @@ bool DecodeRangeToRawPcmWithLibmpv(
       params.source_path.rfind("https://", 0) == 0;
   const int64_t open_timeout_ms = is_remote ? 20000 : 15000;
   const int64_t stall_timeout_ms = 25000;
+  // #131: bound the seek-pending phase independently of PCM output growth -
+  // mirrors the iOS Swift fix so a seek that never lands fails loud instead
+  // of decoding the whole file while the stall detector sees "progress".
+  const int64_t seek_timeout_ms = 30000;
   const ULONGLONG decode_start_tick = GetTickCount64();
+  ULONGLONG file_loaded_tick = decode_start_tick;
   ULONGLONG last_progress_tick = decode_start_tick;
   ULONGLONG last_check_tick = decode_start_tick;
   double last_time_pos = -1.0;
   int64_t last_observed_bytes = 0;
+  const double seek_target_sec = static_cast<double>(params.start_ms) / 1000.0;
+  const double seek_lower_bound_sec =
+      std::max(0.001, seek_target_sec - 0.005);
+  bool seek_pending = params.start_ms > 0;
+  bool seek_command_issued = false;
+  bool seek_command_failed = false;
+  bool timed_out_seek = false;
   const std::wstring w_out_progress = Utf8ToWide(params.pcm_output_path);
 
   while (alive->load()) {
@@ -391,7 +412,21 @@ bool DecodeRangeToRawPcmWithLibmpv(
         const auto* prop = static_cast<const MpvEventProperty*>(ev->data);
         if (prop->format == kMpvFormatDouble && prop->data != nullptr) {
           const double cur_pos = *static_cast<const double*>(prop->data);
-          if (cur_pos > last_time_pos + 0.001) {
+          if (seek_pending) {
+            if (seek_command_issued && cur_pos >= seek_lower_bound_sec) {
+              const int video_status = SendMpvCommand(
+                  api, handle, {"set", "vid", "no"});
+              const int pause_status = SendMpvCommand(
+                  api, handle, {"set", "pause", "no"});
+              if (video_status < 0 || pause_status < 0) {
+                seek_command_failed = true;
+                break;
+              }
+              seek_pending = false;
+              last_time_pos = cur_pos;
+              last_progress_tick = GetTickCount64();
+            }
+          } else if (cur_pos > last_time_pos + 0.001) {
             last_time_pos = cur_pos;
             last_progress_tick = GetTickCount64();
           }
@@ -446,7 +481,22 @@ bool DecodeRangeToRawPcmWithLibmpv(
         }
       } else if (ev->event_id == kMpvEventFileLoaded) {
         file_loaded = true;
-        last_progress_tick = GetTickCount64();
+        file_loaded_tick = GetTickCount64();
+        last_progress_tick = file_loaded_tick;
+        if (seek_pending) {
+          const std::string seek_target =
+              std::to_string(seek_target_sec);
+          const int seek_status = SendMpvCommand(
+              api, handle, {"seek", seek_target, "absolute+exact"});
+          seek_command_issued = seek_status >= 0;
+          seek_command_failed = seek_status < 0;
+        } else {
+          const int video_status = SendMpvCommand(
+              api, handle, {"set", "vid", "no"});
+          const int pause_status = SendMpvCommand(
+              api, handle, {"set", "pause", "no"});
+          seek_command_failed = video_status < 0 || pause_status < 0;
+        }
       } else if (ev->event_id == kMpvEventEndFile) {
         if (ev->data != nullptr) {
           const auto* ef = static_cast<const MpvEventEndFile*>(ev->data);
@@ -461,11 +511,22 @@ bool DecodeRangeToRawPcmWithLibmpv(
       }
     }
 
+    if (seek_command_failed) {
+      break;
+    }
+
     const ULONGLONG now_tick = GetTickCount64();
     if (!file_loaded) {
       if (static_cast<int64_t>(now_tick - decode_start_tick) >=
           open_timeout_ms) {
         timed_out_open = true;
+        break;
+      }
+    } else if (seek_pending) {
+      // #131: bounded seek-pending deadline measured from FILE_LOADED.
+      if (static_cast<int64_t>(now_tick - file_loaded_tick) >=
+          seek_timeout_ms) {
+        timed_out_seek = true;
         break;
       }
     } else if (now_tick - last_check_tick >= 1000) {
@@ -503,6 +564,19 @@ bool DecodeRangeToRawPcmWithLibmpv(
   if (timed_out_open) {
     *error_code = "OPEN_TIMEOUT";
     *error_message = "Timed out while opening media source for audio decode";
+    return false;
+  }
+
+  if (seek_command_failed || (seek_pending && !seek_command_issued)) {
+    *error_code = "MPV_SEEK_FAILED";
+    *error_message = "Failed to seek to the requested audio clip position";
+    return false;
+  }
+
+  if (timed_out_seek) {
+    *error_code = "MPV_SEEK_TIMEOUT";
+    *error_message =
+        "Timed out while seeking to the requested audio clip position";
     return false;
   }
 

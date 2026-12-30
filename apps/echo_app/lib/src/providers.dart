@@ -548,6 +548,9 @@ String _languageScopedPreAnalysisLemmatizer(
   return surface.trim().toLowerCase();
 }
 
+/// Diagnostic summary provider key for blind-gloss pre-analysis counters.
+const String kBlindGlossDiagnosticSummaryKey = 'blind_gloss';
+
 /// Composition-root two-tier background blind-gloss pre-analyzer (ADR-0009,
 /// ADR-0010).
 ///
@@ -557,6 +560,7 @@ String _languageScopedPreAnalysisLemmatizer(
 final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
   final cachePort = ref.watch(cueGlossCachePortProvider);
   final familiarityPort = ref.watch(personalFamiliarityStorePortProvider);
+  final logger = ref.read(echoLoggerProvider);
   final analyzer = BlindGlossPreAnalyzer(
     packPort: ref.watch(languageResourcePackPortProvider),
     executor: ref.watch(cueGlossBatchExecutorProvider),
@@ -617,7 +621,14 @@ final blindGlossPreAnalyzerProvider = Provider<BlindGlossPreAnalyzer>((ref) {
       unawaited(analyzer.invalidateRevision(purgeCache: false));
     }
   });
+  logger.registerDiagnosticSummaryProvider(
+    kBlindGlossDiagnosticSummaryKey,
+    () => analyzer.diagnosticSummary.toDiagnosticLine(),
+  );
   ref.onDispose(() {
+    logger.unregisterDiagnosticSummaryProvider(
+      kBlindGlossDiagnosticSummaryKey,
+    );
     unawaited(analyzer.dispose());
   });
   return analyzer;
@@ -1057,6 +1068,8 @@ List<Override> buildRootProviderOverrides({
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
+  void Function(PlaybackTransportPort adapter)? onOwnedPlaybackTransportCreated,
+  void Function(FrameThumbnailPort adapter)? onOwnedFrameThumbnailPortCreated,
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
@@ -1159,7 +1172,15 @@ List<Override> buildRootProviderOverrides({
     ),
     frameThumbnailPortProvider.overrideWith((ref) {
       if (frameThumbnailPort != null) return frameThumbnailPort;
-      final adapter = MediaKitFrameThumbnailAdapter();
+      // Keep iOS bounded to 1 pooled headless thumbnail worker (main player +
+      // 1 worker instead of 4 concurrent libmpv/TextureSW instances), preventing
+      // native memory/teardown contention during rapid source switches (#131).
+      final isIos = (hostOs ?? ref.watch(hostOperatingSystemProvider)) ==
+          HostOperatingSystem.ios;
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: isIos ? 1 : 3,
+      );
+      onOwnedFrameThumbnailPortCreated?.call(adapter);
       ref.onDispose(() {
         unawaited(adapter.dispose());
       });
@@ -1183,6 +1204,7 @@ List<Override> buildRootProviderOverrides({
             unawaited(logger.info('[SMB_DIAG] $event'));
           },
         );
+        onOwnedPlaybackTransportCreated?.call(adapter);
         ref.onDispose(() {
           unawaited(adapter.dispose());
         });
@@ -1191,11 +1213,32 @@ List<Override> buildRootProviderOverrides({
     audioExtractionPortProvider.overrideWith((ref) {
       if (audioExtractionPort != null) return audioExtractionPort;
       final root = ref.watch(appStorageRootProvider);
+      final streamProxy = ref.watch(localVfsStreamProxyProvider);
       return PlatformAudioExtractor(
         tempDirectory: root != null
             ? Directory('${root.path}${Platform.pathSeparator}TempCache')
             : null,
         bookmarkService: effectiveBookmarks,
+        loopbackUriRefresher: (rawUri, {bool forceRebind = false}) async {
+          final parsed = Uri.tryParse(rawUri);
+          if (parsed == null ||
+              parsed.scheme != 'http' ||
+              parsed.host != '127.0.0.1') {
+            return rawUri;
+          }
+          if (!streamProxy.isRegisteredUri(parsed)) {
+            final segs = parsed.pathSegments;
+            final looksLikeProxy = segs.length >= 2 &&
+                RegExp(r'^[0-9a-f]{32}$').hasMatch(segs[0]) &&
+                RegExp(r'^\d+$').hasMatch(segs[1]);
+            return looksLikeProxy ? null : rawUri;
+          }
+          final refreshed = await streamProxy.resolveOrRebindUri(
+            parsed,
+            forceRebind: forceRebind,
+          );
+          return refreshed?.toString();
+        },
       ).port;
     }),
     videoSurfaceWidgetBuilderProvider.overrideWithValue(
@@ -2079,6 +2122,11 @@ List<Override> buildRootProviderOverrides({
       (ref) => () {
         final root = ref.read(appStorageRootProvider);
         final logger = ref.read(echoLoggerProvider);
+        final analyzer = ref.read(blindGlossPreAnalyzerProvider);
+        logger.registerDiagnosticSummaryProvider(
+          kBlindGlossDiagnosticSummaryKey,
+          () => analyzer.diagnosticSummary.toDiagnosticLine(),
+        );
         final base = root ?? logger.logDirectory.parent;
         return logger.exportSanitizedArchive(
           Directory('${base.path}${Platform.pathSeparator}exported_logs'),

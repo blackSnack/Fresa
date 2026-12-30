@@ -1,0 +1,14 @@
+# Narrowly-scoped LF line-ending rules for Flutter generated plugin registrants,
+# GitHub Actions workflows, and POSIX shell scripts.
+# Prevents Windows core.autocrlf=true false dirty-tree churn without mass EOL rewrites.
+
+# Flutter generated plugin registrants
+GeneratedPluginRegistrant* text eol=lf
+generated_plugin* text eol=lf
+
+# GitHub Actions workflows
+.github/workflows/*.yml text eol=lf
+.github/workflows/*.yaml text eol=lf
+
+# POSIX shell scripts
+*.sh text eol=lf

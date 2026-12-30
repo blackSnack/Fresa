@@ -5,7 +5,6 @@ import 'package:core_database/core_database.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
-import 'package:echo_app/src/providers.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -15,6 +14,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+
+import '../test/support/echo_app_test_bootstrap.dart';
 
 const String _realMediaId = '01a28458-8daf-7904-a8ce-2d054830d962';
 
@@ -101,7 +102,10 @@ void main() {
       } catch (_) {}
     });
 
-    final overrides = buildRootProviderOverrides(
+    final hostIdentity = await resolveLiveHostDeviceIdentity();
+    final overrides = buildEchoAppTestOverrides(
+      hostOs: hostIdentity.hostOs,
+      hostFormFactor: hostIdentity.hostFormFactor,
       database: db,
       eventBus: bus,
       storageRoot: tempRoot,

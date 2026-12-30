@@ -3,7 +3,8 @@ import 'package:test/test.dart';
 
 void main() {
   group('ObjectiveCefrLevel & familiarity enums', () {
-    test('parses valid CEFR levels strictly and returns null on unknown input', () {
+    test('parses valid CEFR levels strictly and returns null on unknown input',
+        () {
       expect(ObjectiveCefrLevel.tryParse('a1'), ObjectiveCefrLevel.a1);
       expect(ObjectiveCefrLevel.tryParse(' B2 '), ObjectiveCefrLevel.b2);
       expect(ObjectiveCefrLevel.tryParse('C2'), ObjectiveCefrLevel.c2);
@@ -12,7 +13,9 @@ void main() {
       expect(ObjectiveCefrLevel.tryParse(null), isNull);
     });
 
-    test('PersonalFamiliarityState and FamiliaritySource forbid non-learning sources', () {
+    test(
+        'PersonalFamiliarityState and FamiliaritySource forbid non-learning sources',
+        () {
       expect(
         PersonalFamiliarityState.values.map((v) => v.dbValue).toList(),
         <String>['unknown', 'learning', 'mastered'],
@@ -30,7 +33,9 @@ void main() {
   });
 
   group('CoarseSense', () {
-    test('keeps objectiveLevel null by default and preserves headwordDisplay casing', () {
+    test(
+        'keeps objectiveLevel null by default and preserves headwordDisplay casing',
+        () {
       final res = CoarseSense.create(
         senseId: 'cs-v1:hmm:n:0123456789abcdef',
         lemma: 'HMM',
@@ -160,7 +165,9 @@ void main() {
   });
 
   group('CueGlossSnapshot indexing, multi-token span, and deduplication', () {
-    test('indexes same-spelling homographs by occurrenceIndex & utf16Span and deduplicates by (lemma, coarseSenseId)', () {
+    test(
+        'indexes same-spelling homographs by occurrenceIndex & utf16Span and deduplicates by (lemma, coarseSenseId)',
+        () {
       final rev = SubtitleRevision.create(
         studyLanguage: StudyLibraryId.en,
         mediaId: 'm-1',
@@ -320,7 +327,9 @@ void main() {
       expect(decoded.valueOrNull, equals(snapshot));
     });
 
-    test('deduplicates revealed null-sense entries by lemma without swallowing distinct sense', () {
+    test(
+        'deduplicates revealed null-sense entries by lemma without swallowing distinct sense',
+        () {
       final rev = SubtitleRevision.create(
         studyLanguage: StudyLibraryId.en,
         mediaId: 'm-1',
@@ -343,7 +352,8 @@ void main() {
               subtitleRevision: rev,
               cueId: 'cue-2',
               occurrenceIndex: occ,
-              utf16Span: Utf16Span.create(start: start, end: start + 3).valueOrNull!,
+              utf16Span:
+                  Utf16Span.create(start: start, end: start + 3).valueOrNull!,
             ).valueOrNull!,
             surface: 'run',
             lemma: 'run',
@@ -370,7 +380,9 @@ void main() {
       expect(dedup[1].coarseSense?.senseId, 'cs:run:v:1');
     });
 
-    test('rejects duplicate (occurrenceIndex, utf16Span) keys or mismatched cueId', () {
+    test(
+        'rejects duplicate (occurrenceIndex, utf16Span) keys or mismatched cueId',
+        () {
       final rev = SubtitleRevision.create(
         studyLanguage: StudyLibraryId.en,
         mediaId: 'm-1',
@@ -414,7 +426,8 @@ void main() {
       );
     });
 
-    test('rejects invalid (decision, familiarity, layer0Difficulty) pairings and out-of-bounds cue spans',
+    test(
+        'rejects invalid (decision, familiarity, layer0Difficulty) pairings and out-of-bounds cue spans',
         () {
       final rev = SubtitleRevision.create(
         studyLanguage: StudyLibraryId.en,
@@ -501,7 +514,8 @@ void main() {
     const validShaB =
         'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-    test('round-trips LanguageResourcePackManifest through JSON with schemaVersion 1',
+    test(
+        'round-trips LanguageResourcePackManifest through JSON with schemaVersion 1',
         () {
       final manifestRes = LanguageResourcePackManifest.create(
         studyLanguage: StudyLibraryId.en,
@@ -529,14 +543,17 @@ void main() {
 
       final missingSchema = Map<String, dynamic>.from(json)
         ..remove('schemaVersion');
-      expect(LanguageResourcePackManifest.fromJson(missingSchema).isErr, isTrue);
+      expect(
+          LanguageResourcePackManifest.fromJson(missingSchema).isErr, isTrue);
 
       final missingFields = Map<String, dynamic>.from(json)
         ..remove('noticeSha256');
-      expect(LanguageResourcePackManifest.fromJson(missingFields).isErr, isTrue);
+      expect(
+          LanguageResourcePackManifest.fromJson(missingFields).isErr, isTrue);
     });
 
-    test('rejects unsafe, traversal, backslash, reserved, and colliding manifest paths',
+    test(
+        'rejects unsafe, traversal, backslash, reserved, and colliding manifest paths',
         () {
       final badPaths = <String>[
         '',
@@ -598,7 +615,8 @@ void main() {
       expect(dup.isErr, isTrue);
     });
 
-    test('round-trips LanguageFilterPackData through JSON and rejects bad payloads',
+    test(
+        'round-trips LanguageFilterPackData through JSON and rejects bad payloads',
         () {
       final filterData = LanguageFilterPackData.create(
         studyLanguage: StudyLibraryId.en,
@@ -621,6 +639,67 @@ void main() {
       final badList = Map<String, dynamic>.from(json)
         ..['filterWords'] = <dynamic>['ok', 123];
       expect(LanguageFilterPackData.fromJson(badList).isErr, isTrue);
+    });
+  });
+
+  group('BlindGlossDiagnosticSummary (Ref #315)', () {
+    test('formats idle summary with explicit zero counters', () {
+      const summary = BlindGlossDiagnosticSummary.idle();
+      expect(summary.glossRevision, isNull);
+      expect(summary.status, BlindGlossRunStatus.idle);
+      expect(summary.hydrated, 0);
+      expect(summary.recomputed, 0);
+      expect(summary.failed, 0);
+      expect(summary.lastErrorCode, isNull);
+      expect(
+        summary.toDiagnosticLine(),
+        equals(
+          'blind_gloss glossRevision=none status=idle '
+          'hydrated=0 recomputed=0 failed=0',
+        ),
+      );
+    });
+
+    test('formats hydration and error summaries with value equality', () {
+      const completed = BlindGlossDiagnosticSummary(
+        glossRevision:
+            'v2|mode=enhanced|pack=en-pack-1.0|adapter=en-blind-v2|lvl=A1',
+        status: BlindGlossRunStatus.completed,
+        hydrated: 4,
+        recomputed: 2,
+        failed: 0,
+      );
+      expect(
+        completed.toDiagnosticLine(),
+        equals(
+          'blind_gloss glossRevision=v2|mode=enhanced|pack=en-pack-1.0|adapter=en-blind-v2|lvl=A1 '
+          'status=completed hydrated=4 recomputed=2 failed=0',
+        ),
+      );
+      expect(
+        completed,
+        equals(
+          const BlindGlossDiagnosticSummary(
+            glossRevision:
+                'v2|mode=enhanced|pack=en-pack-1.0|adapter=en-blind-v2|lvl=A1',
+            status: BlindGlossRunStatus.completed,
+            hydrated: 4,
+            recomputed: 2,
+            failed: 0,
+          ),
+        ),
+      );
+
+      const failed = BlindGlossDiagnosticSummary(
+        glossRevision: 'v2|mode=basic|adapter=en-blind-v2|lvl=A1',
+        status: BlindGlossRunStatus.failed,
+        recomputed: 1,
+        failed: 2,
+        lastErrorCode: EchoErrorCode.storageError,
+      );
+      expect(failed.toDiagnosticLine(), contains('status=failed'));
+      expect(failed.toDiagnosticLine(), contains('failed=2'));
+      expect(failed.toDiagnosticLine(), contains('lastError=storageError'));
     });
   });
 }

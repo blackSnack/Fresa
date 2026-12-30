@@ -512,6 +512,77 @@ void main() {
       },
     );
   });
+
+  group('Composition root owned media adapter disposal (#131)', () {
+    test('does not instantiate lazy media adapters when never read', () {
+      var playbackCreated = 0;
+      var thumbCreated = 0;
+      final bundle = SqliteStorageBundle.open(rootDir: tempDir);
+      addTearDown(bundle.closeAll);
+
+      final container = ProviderContainer(
+        overrides: <Override>[
+          ...buildRootProviderOverrides(
+            storageBundle: bundle,
+            storageRoot: tempDir,
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+            onOwnedPlaybackTransportCreated: (_) => playbackCreated++,
+            onOwnedFrameThumbnailPortCreated: (_) => thumbCreated++,
+          ),
+        ],
+      );
+      container.dispose();
+
+      expect(playbackCreated, 0);
+      expect(thumbCreated, 0);
+    });
+
+    test('never claims ownership of externally injected media adapters', () async {
+      var playbackCreated = 0;
+      var thumbCreated = 0;
+      final bundle = SqliteStorageBundle.open(rootDir: tempDir);
+      addTearDown(bundle.closeAll);
+      final injectedTransport = InMemoryPlaybackTransportPort();
+      final injectedThumb = InMemoryFrameThumbnailPort();
+
+      final container = ProviderContainer(
+        overrides: <Override>[
+          ...buildRootProviderOverrides(
+            storageBundle: bundle,
+            storageRoot: tempDir,
+            dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+            playbackTransport: injectedTransport,
+            frameThumbnailPort: injectedThumb,
+            hostOs: HostOperatingSystem.windows,
+            hostFormFactor: DeviceFormFactor.desktop,
+            onOwnedPlaybackTransportCreated: (_) => playbackCreated++,
+            onOwnedFrameThumbnailPortCreated: (_) => thumbCreated++,
+          ),
+        ],
+      );
+      expect(container.read(playbackTransportPortProvider), same(injectedTransport));
+      expect(container.read(frameThumbnailPortProvider), same(injectedThumb));
+      container.dispose();
+
+      expect(playbackCreated, 0);
+      expect(thumbCreated, 0);
+    });
+
+    test('bootstrapEchoCompositionRoot.dispose is idempotent with injected media ports', () async {
+      final root = await bootstrapEchoCompositionRoot(
+        dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
+        storageRoot: tempDir,
+        mediaEngine: FakeMediaEngine(),
+        playbackTransport: InMemoryPlaybackTransportPort(),
+        hostOs: HostOperatingSystem.windows,
+        hostFormFactor: DeviceFormFactor.desktop,
+      );
+      await root.dispose();
+      await root.dispose();
+    });
+  });
 }
 
 Future<PostFrameMaintenanceReport> _runDemoCleanupScenario({

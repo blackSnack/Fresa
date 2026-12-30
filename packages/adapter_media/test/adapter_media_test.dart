@@ -109,6 +109,58 @@ final class _DelayedFakeWorker implements HeadlessMediaWorkerBackend {
   }
 }
 
+final class _TrackingDisposeWorker implements HeadlessMediaWorkerBackend {
+  _TrackingDisposeWorker({
+    required this.id,
+    required this.onDisposeStart,
+    required this.onDisposeEnd,
+    this.openGate,
+  });
+
+  final int id;
+  final Future<void>? openGate;
+  final void Function() onDisposeStart;
+  final void Function() onDisposeEnd;
+
+  @override
+  String? get lastError => null;
+
+  @override
+  Future<void> open(
+    MediaSourceHandle source, {
+    bool preciseSeek = false,
+  }) async {
+    if (openGate != null) {
+      await openGate;
+    }
+  }
+
+  @override
+  Future<Duration> waitForDuration(Duration timeout) async =>
+      const Duration(seconds: 10);
+
+  @override
+  Future<void> seek(Duration position) async {}
+
+  @override
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) async =>
+      Uint8List.fromList(const <int>[0xFF, 0xD8, 0xFF, 0xD9]);
+
+  @override
+  Future<List<PlaybackAudioTrack>> listAudioTracks() async =>
+      const <PlaybackAudioTrack>[];
+
+  @override
+  Future<void> dispose() async {
+    onDisposeStart();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    onDisposeEnd();
+  }
+}
+
 Uint8List _validM4aBytes() {
   return Uint8List.fromList(<int>[
     0x00, 0x00, 0x00, 0x18, // size 24
@@ -297,6 +349,143 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(workers.first.disposed, isTrue);
       expect(workers.last.disposed, isFalse);
+    });
+
+    test('reuses pooled worker across same-header URI switches without disposing and isolates cache by URI', () async {
+      final openedUris = <String>[];
+      final workers = <_FakeHeadlessWorker>[];
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 2,
+        workerFactory: ({required int maxWidth}) {
+          final w = _FakeHeadlessWorker(
+            onOpen: (src) => openedUris.add(src.uri),
+            onScreenshot: (pos, src) => Uint8List.fromList(<int>[
+              0xFF,
+              0xD8,
+              0xFF,
+              0xE0,
+              src.uri.hashCode & 0xFF,
+              pos.inSeconds & 0xFF,
+            ]),
+          );
+          workers.add(w);
+          return w;
+        },
+      );
+      addTearDown(adapter.dispose);
+
+      final localSrc = MediaSourceHandle(
+        uri: r'C:\Videos\local_ep1.mkv',
+        scheme: MediaSourceScheme.local,
+      );
+      final smbSrc = MediaSourceHandle(
+        uri: 'http://127.0.0.1:45123/tok/1/ep1.mkv',
+        scheme: MediaSourceScheme.smb,
+      );
+
+      final localFrame = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: localSrc,
+          position: const Duration(seconds: 5),
+        ),
+      );
+      final smbFrame = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: smbSrc,
+          position: const Duration(seconds: 5),
+        ),
+      );
+      expect(localFrame.isOk, isTrue);
+      expect(smbFrame.isOk, isTrue);
+      expect(smbFrame.valueOrNull, isNot(equals(localFrame.valueOrNull)));
+      expect(workers, hasLength(1));
+      expect(workers.single.disposed, isFalse);
+      expect(openedUris, <String>[localSrc.uri, smbSrc.uri]);
+
+      // Switching back to the cached local URI returns the cached frame
+      // without re-opening or disposing the worker.
+      final cachedLocalFrame = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: localSrc,
+          position: const Duration(seconds: 5),
+        ),
+      );
+      expect(cachedLocalFrame.isOk, isTrue);
+      expect(cachedLocalFrame.valueOrNull, equals(localFrame.valueOrNull));
+      expect(openedUris, <String>[localSrc.uri, smbSrc.uri]);
+    });
+
+    test('serializes retired worker disposals on header digest change without overlapping native teardown', () async {
+      var activeDisposes = 0;
+      var maxConcurrentDisposes = 0;
+      final disposeOrder = <int>[];
+      final openGates = <Completer<void>>[Completer<void>(), Completer<void>()];
+      final workers = <HeadlessMediaWorkerBackend>[];
+
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 2,
+        workerFactory: ({required int maxWidth}) {
+          final id = workers.length;
+          final worker = _TrackingDisposeWorker(
+            id: id,
+            openGate: id < openGates.length ? openGates[id].future : null,
+            onDisposeStart: () {
+              activeDisposes++;
+              if (activeDisposes > maxConcurrentDisposes) {
+                maxConcurrentDisposes = activeDisposes;
+              }
+            },
+            onDisposeEnd: () {
+              activeDisposes--;
+              disposeOrder.add(id);
+            },
+          );
+          workers.add(worker);
+          return worker;
+        },
+      );
+
+      final srcA = MediaSourceHandle(
+        uri: 'http://127.0.0.1:45123/tok/1/ep1.mkv',
+        scheme: MediaSourceScheme.smb,
+      );
+      final srcB = MediaSourceHandle(
+        uri: 'https://dav.example.com/ep1.mkv',
+        scheme: MediaSourceScheme.webdav,
+        httpHeaders: const <String, String>{'Authorization': 'Bearer new-cred'},
+      );
+
+      // Spin up 2 workers concurrently on pool A, then release both into idle.
+      final f1 = adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: srcA,
+          position: const Duration(seconds: 1),
+        ),
+      );
+      final f2 = adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: srcA,
+          position: const Duration(seconds: 2),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      openGates[0].complete();
+      openGates[1].complete();
+      await Future.wait([f1, f2]);
+      expect(workers, hasLength(2));
+
+      // Switch to different auth headers -> retires both workers from pool A.
+      final f3 = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: srcB,
+          position: const Duration(seconds: 1),
+        ),
+      );
+      expect(f3.isOk, isTrue);
+
+      await adapter.dispose();
+      expect(maxConcurrentDisposes, 1);
+      expect(disposeOrder, containsAll(<int>[0, 1, 2]));
     });
 
     test('probeMedia uses preciseSeek, skips solid-black candidate frames, and returns diagnostic reason on failure', () async {
@@ -698,4 +887,71 @@ void main() {
       expect(bridge.currentState.position, const Duration(seconds: 2));
     });
   });
+
+  group('MediaKitFrameThumbnailAdapter idempotent dispose', () {
+    test('double dispose tears down each worker exactly once', () async {
+      var disposeCount = 0;
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 2,
+        workerFactory: ({required int maxWidth}) => _CountingDisposeWorker(
+          onDispose: () => disposeCount++,
+        ),
+      );
+      final src = MediaSourceHandle(
+        uri: '/tmp/idempotent.mkv',
+        scheme: MediaSourceScheme.local,
+      );
+      final res = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: src,
+          position: const Duration(seconds: 1),
+          maxWidth: 160,
+        ),
+      );
+      expect(res.isOk, isTrue);
+
+      await Future.wait<void>(<Future<void>>[
+        adapter.dispose(),
+        adapter.dispose(),
+      ]);
+      await adapter.dispose();
+      expect(disposeCount, 1);
+    });
+  });
+}
+
+final class _CountingDisposeWorker implements HeadlessMediaWorkerBackend {
+  _CountingDisposeWorker({required this.onDispose});
+
+  final VoidCallback onDispose;
+
+  @override
+  String? get lastError => null;
+
+  @override
+  Future<void> open(MediaSourceHandle source, {bool preciseSeek = false}) async {}
+
+  @override
+  Future<Duration> waitForDuration(Duration timeout) async =>
+      const Duration(seconds: 10);
+
+  @override
+  Future<void> seek(Duration position) async {}
+
+  @override
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) async =>
+      Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xD9]);
+
+  @override
+  Future<List<PlaybackAudioTrack>> listAudioTracks() async =>
+      const <PlaybackAudioTrack>[];
+
+  @override
+  Future<void> dispose() async {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    onDispose();
+  }
 }

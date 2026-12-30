@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
@@ -30,6 +31,14 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _renderSurface = MediaKitVideoRenderSurface(
       videoController: videoController ?? VideoController(_player),
     );
+    if (videoController == null) {
+      // VideoController defers native texture creation to addPostFrameCallback;
+      // nudge the scheduler so headless/cold-restart roots never deadlock
+      // Player.dispose() waiting on waitForVideoControllerInitializationIfAttached.
+      try {
+        WidgetsBinding.instance.ensureVisualUpdate();
+      } catch (_) {}
+    }
     _subs.addAll(<StreamSubscription<dynamic>>[
       _player.stream.playing.listen((playing) {
         if (_isOpening) return;
@@ -126,6 +135,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   bool _isOpening = false;
   bool _openFailed = false;
   bool _disposed = false;
+  Future<void>? _disposeFuture;
   int _openGeneration = 0;
   String? _lastErrorText;
   bool _hasMidPlaybackLoopbackError = false;
@@ -783,8 +793,16 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   }
 
   @override
-  Future<void> dispose() async {
+  Future<void> dispose() {
+    final existing = _disposeFuture;
+    if (existing != null) return existing;
     _disposed = true;
+    final future = _performDispose();
+    _disposeFuture = future;
+    return future;
+  }
+
+  Future<void> _performDispose() async {
     ++_openGeneration;
     _isOpening = false;
     _loadWatchdog?.cancel();
@@ -793,7 +811,22 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     }
     await _stateController.close();
     await _positionController.close();
-    await _player.dispose();
+    // Pause and stop libmpv before tearing down VideoController / TextureSW so
+    // software-VO workers finish any in-flight render callback before native
+    // mpv_render_context_free runs on the platform main thread (#131).
+    try {
+      await _player.pause().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    try {
+      await _player.stop().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    try {
+      WidgetsBinding.instance.ensureVisualUpdate();
+    } catch (_) {}
+    try {
+      await _player.dispose().timeout(const Duration(seconds: 3));
+    } catch (_) {}
     if (_ownsThumbnailPort) {
       await _thumbnailPort.dispose();
     }

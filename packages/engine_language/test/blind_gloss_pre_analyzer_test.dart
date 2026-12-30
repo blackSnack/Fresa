@@ -4,7 +4,11 @@ import 'dart:isolate';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_language/context_gloss_ports.dart';
 import 'package:engine_language/engine_language.dart'
-    show BlindGlossPipeline, DictionaryEntryDetail, DictionaryPort, EnglishLemmatizer;
+    show
+        BlindGlossPipeline,
+        DictionaryEntryDetail,
+        DictionaryPort,
+        EnglishLemmatizer;
 import 'package:test/test.dart';
 
 // ---------------------------------------------------------------------------
@@ -238,6 +242,27 @@ final class _ControlledExecutor implements CueGlossBatchExecutor {
   }
 }
 
+final class _AlwaysFailExecutor implements CueGlossBatchExecutor {
+  @override
+  Future<Result<CueGlossSnapshot, EchoError>> analyzeCue(
+    CueGlossRequest request, {
+    CancelToken? cancelToken,
+    bool highPriority = false,
+  }) async =>
+      const Err<CueGlossSnapshot, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: 'synthetic worker failure',
+        ),
+      );
+
+  @override
+  Future<void> abortInFlight([String? reason]) async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
 final class _MemoryPackPort implements LanguageResourcePackPort {
   _MemoryPackPort(this.availability);
 
@@ -368,7 +393,9 @@ void main() {
   });
 
   group('defaultTokenizeCue', () {
-    test('preserves SFX tags, apostrophes, emojis UTF-16 spans, occurrences, and case', () {
+    test(
+        'preserves SFX tags, apostrophes, emojis UTF-16 spans, occurrences, and case',
+        () {
       const text = "[laughter] 😀 Don't book the book, HMM vs Hmm!";
       final tokens = defaultTokenizeCue(text);
       final surfaces = tokens.map((t) => t.surface).toList();
@@ -406,7 +433,9 @@ void main() {
   });
 
   group('IsolateCueGlossExecutor & BlindGlossPreAnalyzer (real Isolate)', () {
-    test('executes full-track pre-analysis on background Isolate with progress stream and zero DictionaryPort calls', () async {
+    test(
+        'executes full-track pre-analysis on background Isolate with progress stream and zero DictionaryPort calls',
+        () async {
       final rev = _rev();
       final spyDict = _SpyDictionaryPort();
       final store = <String, CueGlossSnapshot>{};
@@ -421,12 +450,14 @@ void main() {
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: executor,
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
           store[snap.cueId] = snap;
           return const Ok<void, EchoError>(null);
         },
-        readSnapshot: (lib, r, cueId) async =>
-            Ok<CueGlossSnapshot?, EchoError>(
+        readSnapshot: (lib, r, cueId) async => Ok<CueGlossSnapshot?, EchoError>(
           store[cueId]?.subtitleRevision == r ? store[cueId] : null,
         ),
         listCachedCueIds: (lib, r) async => Ok<Set<String>, EchoError>(
@@ -466,13 +497,16 @@ void main() {
       final revealed = snap.entries.firstWhere((e) => e.lemma == 'book');
       expect(revealed.shortGloss, 'gloss:cue-2:book');
       // Must have executed inside the dedicated background Isolate, not main.
-      expect(revealed.coarseSense!.sourceSynsetIds, equals(<String>['echo_blind_gloss_worker']));
+      expect(revealed.coarseSense!.sourceSynsetIds,
+          equals(<String>['echo_blind_gloss_worker']));
       expect(revealed.coarseSense!.sourceSynsetIds.single,
           isNot(equals(Isolate.current.debugName)));
       expect(spyDict.callCount, 0);
     });
 
-    test('Seek immediately cancels old CancelToken and prioritizes current + 20 forward cues', () async {
+    test(
+        'Seek immediately cancels old CancelToken and prioritizes current + 20 forward cues',
+        () async {
       final rev = _rev();
       final writtenOrder = <String>[];
       final executor = IsolateCueGlossExecutor<_SyntheticWorkerConfig>(
@@ -487,7 +521,10 @@ void main() {
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: executor,
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
           writtenOrder.add(snap.cueId);
           return const Ok<void, EchoError>(null);
         },
@@ -513,10 +550,12 @@ void main() {
 
       final seekWrites = writtenOrder.sublist(seekWrittenStart);
       final expectedWindow = List<String>.generate(21, (i) => 'cue-${8 + i}');
-      expect(seekWrites.take(expectedWindow.length).toList(), equals(expectedWindow));
+      expect(seekWrites.take(expectedWindow.length).toList(),
+          equals(expectedWindow));
     });
 
-    test('worker factory and cue exceptions return typed Err without hanging', () async {
+    test('worker factory and cue exceptions return typed Err without hanging',
+        () async {
       final rev = _rev();
       final failingFactory = IsolateCueGlossExecutor<_SyntheticWorkerConfig>(
         factory: _buildSyntheticWorker,
@@ -568,7 +607,9 @@ void main() {
     };
 
     for (final entry in fieldMutations.entries) {
-      test('changing ${entry.key} invalidates old snapshot, cancels old token, and discards late result', () async {
+      test(
+          'changing ${entry.key} invalidates old snapshot, cancels old token, and discards late result',
+          () async {
         final executor = _ControlledExecutor();
         final gate0 = Completer<Result<CueGlossSnapshot, EchoError>>();
         executor.gates['cue-0'] = gate0;
@@ -584,7 +625,10 @@ void main() {
         final analyzer = BlindGlossPreAnalyzer(
           packPort: packPort,
           executor: executor,
-          writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+          writeSnapshot: (lib, snap,
+              {expectation,
+              verifyLiveSubtitle = false,
+              subtitleCefrLevel = 'B1'}) async {
             writes.add(snap);
             return const Ok<void, EchoError>(null);
           },
@@ -597,7 +641,8 @@ void main() {
 
         // Start old revision run with gate blocking cue-0.
         packPort.availability = _availablePack();
-        final oldHandle = analyzer.startFullTrack(_track(revision: baseRev, cueCount: 1));
+        final oldHandle =
+            analyzer.startFullTrack(_track(revision: baseRev, cueCount: 1));
         await Future<void>.delayed(const Duration(milliseconds: 10));
         expect(executor.startedCues, contains('cue-0'));
 
@@ -609,7 +654,8 @@ void main() {
           gloss: nextRev.glossLanguage.canonical,
           version: nextRev.activeResourcePackVersion!,
         );
-        final newHandle = analyzer.startFullTrack(_track(revision: nextRev, cueCount: 1));
+        final newHandle =
+            analyzer.startFullTrack(_track(revision: nextRev, cueCount: 1));
 
         expect(oldHandle.cancelToken.isCancelled, isTrue);
         expect(analyzer.getReadySnapshot(baseRev, 'cue-0'), isNull);
@@ -647,7 +693,9 @@ void main() {
       });
     }
 
-    test('blocks DB write when currentRevisionResolver detects late drift before commit', () async {
+    test(
+        'blocks DB write when currentRevisionResolver detects late drift before commit',
+        () async {
       final rev1 = _rev();
       final rev2 = _rev(gloss: 'ja');
       var liveRev = rev1;
@@ -660,14 +708,18 @@ void main() {
         packPort: _MemoryPackPort(_availablePack()),
         executor: executor,
         currentRevisionResolver: () async => liveRev,
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
           writes.add(snap);
           return const Ok<void, EchoError>(null);
         },
       );
       addTearDown(analyzer.dispose);
 
-      final handle = analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
+      final handle =
+          analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
       await Future<void>.delayed(const Duration(milliseconds: 10));
       liveRev = rev2;
       gate0.complete(
@@ -685,7 +737,8 @@ void main() {
       expect(analyzer.getReadySnapshot(rev1, 'cue-0'), isNull);
     });
 
-    test('purges cache if revision changes while writeSnapshot is in flight', () async {
+    test('purges cache if revision changes while writeSnapshot is in flight',
+        () async {
       final rev1 = _rev();
       final rev2 = _rev(packVersion: 'en-pack-2.0');
       final writeStarted = Completer<void>();
@@ -695,7 +748,10 @@ void main() {
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: _ControlledExecutor(),
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) {
           if (snap.subtitleRevision == rev1) {
             writeStarted.complete();
             return writeFinish.future;
@@ -711,7 +767,8 @@ void main() {
       );
       addTearDown(analyzer.dispose);
 
-      final handle1 = analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
+      final handle1 =
+          analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
       await writeStarted.future;
 
       await analyzer.invalidateRevision(revision: rev1, purgeCache: true);
@@ -724,7 +781,9 @@ void main() {
       expect(rev2, isNot(equals(rev1)));
     });
 
-    test('returns ResourceUnavailable strictly without spawning worker or fallback', () async {
+    test(
+        'returns ResourceUnavailable strictly without spawning worker or fallback',
+        () async {
       final executor = _ControlledExecutor();
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(
@@ -738,7 +797,8 @@ void main() {
       addTearDown(analyzer.dispose);
 
       final rev = _rev(lang: StudyLibraryId.ja, packVersion: null);
-      final handle = analyzer.startFullTrack(_track(revision: rev, cueCount: 3));
+      final handle =
+          analyzer.startFullTrack(_track(revision: rev, cueCount: 3));
       final res = await handle.result;
 
       expect(res.isErr, isTrue);
@@ -747,7 +807,9 @@ void main() {
       expect(analyzer.getReadySnapshot(rev, 'cue-0'), isNull);
     });
 
-    test('rejects mismatched active pack version or gloss language as staleTarget', () async {
+    test(
+        'rejects mismatched active pack version or gloss language as staleTarget',
+        () async {
       final executor = _ControlledExecutor();
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(
@@ -765,7 +827,9 @@ void main() {
       expect(executor.startedCues, isEmpty);
     });
 
-    test('skips already-cached cues on Seek resume and handles empty cues cleanly', () async {
+    test(
+        'skips already-cached cues on Seek resume and handles empty cues cleanly',
+        () async {
       final rev = _rev();
       final cached = <String>{'cue-2', 'cue-3'};
       final executor = _ControlledExecutor();
@@ -773,7 +837,10 @@ void main() {
         packPort: _MemoryPackPort(_availablePack()),
         executor: executor,
         listCachedCueIds: (lib, r) async => Ok<Set<String>, EchoError>(cached),
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
           return const Ok<void, EchoError>(null);
         },
       );
@@ -798,7 +865,9 @@ void main() {
       expect(analyzer.getReadySnapshot(rev, 'cue-4')?.entries, isEmpty);
     });
 
-    test('readCachedOrBlank discards late read across invalidateRevision even on same revision', () async {
+    test(
+        'readCachedOrBlank discards late read across invalidateRevision even on same revision',
+        () async {
       final rev = _rev();
       final readStarted = Completer<void>();
       final readFinish = Completer<Result<CueGlossSnapshot?, EchoError>>();
@@ -809,7 +878,10 @@ void main() {
           readStarted.complete();
           return readFinish.future;
         },
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async =>
+        writeSnapshot: (lib, snap,
+                {expectation,
+                verifyLiveSubtitle = false,
+                subtitleCefrLevel = 'B1'}) async =>
             const Ok<void, EchoError>(null),
       );
       addTearDown(analyzer.dispose);
@@ -837,7 +909,8 @@ void main() {
       expect(analyzer.getReadySnapshot(rev, 'cue-0'), isNull);
     });
 
-    test('rapid Seek preemption while Isolate is spawning succeeds cleanly', () async {
+    test('rapid Seek preemption while Isolate is spawning succeeds cleanly',
+        () async {
       final rev = _rev();
       final executor = IsolateCueGlossExecutor<_SyntheticWorkerConfig>(
         factory: _buildSyntheticWorker,
@@ -873,7 +946,9 @@ void main() {
       expect(r3.valueOrNull!.computedCues, 6);
     });
 
-    test('swallows purge errors from deleteByRevision via onWarning without unhandled async exceptions', () async {
+    test(
+        'swallows purge errors from deleteByRevision via onWarning without unhandled async exceptions',
+        () async {
       final rev1 = _rev();
       final rev2 = _rev(packVersion: 'en-pack-2.0');
       final packPort = _MemoryPackPort(_availablePack());
@@ -890,15 +965,18 @@ void main() {
 
       await analyzer.startFullTrack(_track(revision: rev1, cueCount: 1)).result;
       packPort.availability = _availablePack(version: 'en-pack-2.0');
-      final res =
-          await analyzer.startFullTrack(_track(revision: rev2, cueCount: 1)).result;
+      final res = await analyzer
+          .startFullTrack(_track(revision: rev2, cueCount: 1))
+          .result;
       await Future<void>.delayed(Duration.zero);
       expect(res.isOk, isTrue);
       expect(analyzer.getReadySnapshot(rev2, 'cue-0'), isNotNull);
       expect(warnings, hasLength(1));
     });
 
-    test('does NOT purge persisted cache when invalidateRevision(purgeCache: false) interrupts in-flight write', () async {
+    test(
+        'does NOT purge persisted cache when invalidateRevision(purgeCache: false) interrupts in-flight write',
+        () async {
       final rev1 = _rev();
       final writeStarted = Completer<void>();
       final writeFinish = Completer<Result<void, EchoError>>();
@@ -907,7 +985,10 @@ void main() {
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: _ControlledExecutor(),
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) {
           writeStarted.complete();
           return writeFinish.future;
         },
@@ -918,7 +999,8 @@ void main() {
       );
       addTearDown(analyzer.dispose);
 
-      final handle1 = analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
+      final handle1 =
+          analyzer.startFullTrack(_track(revision: rev1, cueCount: 1));
       await writeStarted.future;
 
       await analyzer.invalidateRevision(revision: rev1, purgeCache: false);
@@ -930,7 +1012,9 @@ void main() {
       expect(deleted, isEmpty);
     });
 
-    test('EOF prioritizeSeek marks only remaining forward window cues as highPriority', () async {
+    test(
+        'EOF prioritizeSeek marks only remaining forward window cues as highPriority',
+        () async {
       final rev = _rev();
       final executor = _ControlledExecutor();
       final analyzer = BlindGlossPreAnalyzer(
@@ -940,7 +1024,8 @@ void main() {
       addTearDown(analyzer.dispose);
 
       final res = await analyzer
-          .prioritizeSeek(_track(revision: rev, cueCount: 25), currentCueIndex: 22)
+          .prioritizeSeek(_track(revision: rev, cueCount: 25),
+              currentCueIndex: 22)
           .result;
       expect(res.isOk, isTrue);
       expect(
@@ -957,7 +1042,9 @@ void main() {
       );
     });
 
-    test('never invokes writeSnapshot after microtask Seek cancellation between analyzeCue and write', () async {
+    test(
+        'never invokes writeSnapshot after microtask Seek cancellation between analyzeCue and write',
+        () async {
       const fullRunSnapshotTimestampMs = 999;
       final rev = _rev();
       final gate0 = Completer<Result<CueGlossSnapshot, EchoError>>();
@@ -977,7 +1064,10 @@ void main() {
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: executor,
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) async {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
           enteredOrder.add(snap.cueId);
           // fullRunSnapshotTimestampMs uniquely identifies fullHandle's gate0
           // snapshot so seekHandle's legitimate wrap-around write is ignored.
@@ -1026,21 +1116,27 @@ void main() {
       expect(enteredOrder.contains('cue-2'), isTrue);
     });
 
-    test('never publishes _readyByCueId after microtask invalidateRevision right as writeSnapshot resolves', () async {
+    test(
+        'never publishes _readyByCueId after microtask invalidateRevision right as writeSnapshot resolves',
+        () async {
       final rev = _rev();
       final writeStarted = Completer<void>();
       final writeFinish = Completer<Result<void, EchoError>>();
       final analyzer = BlindGlossPreAnalyzer(
         packPort: _MemoryPackPort(_availablePack()),
         executor: _ControlledExecutor(),
-        writeSnapshot: (lib, snap, {expectation, verifyLiveSubtitle = false, subtitleCefrLevel = 'B1'}) {
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) {
           writeStarted.complete();
           return writeFinish.future;
         },
       );
       addTearDown(analyzer.dispose);
 
-      final handle = analyzer.startFullTrack(_track(revision: rev, cueCount: 1));
+      final handle =
+          analyzer.startFullTrack(_track(revision: rev, cueCount: 1));
       await writeStarted.future;
 
       Future<Result<int, EchoError>>? invalidationFuture;
@@ -1064,6 +1160,195 @@ void main() {
         reason:
             'late microtask write completion must never leave _readyByCueId populated after invalidateRevision cleared it',
       );
+    });
+  });
+
+  group('BlindGlossPreAnalyzer diagnostic summary counters (Ref #315)', () {
+    test(
+        'reports glossRevision, completed status, and accurate hydrated/recomputed counts',
+        () async {
+      final rev = _rev();
+      final cached = <String, CueGlossSnapshot>{
+        'cue-0': CueGlossSnapshot.create(
+          subtitleRevision: rev,
+          cueId: 'cue-0',
+          entries: const <CueGlossTokenSnapshot>[],
+          computedAtMs: 10,
+        ).valueOrNull!,
+        'cue-1': CueGlossSnapshot.create(
+          subtitleRevision: rev,
+          cueId: 'cue-1',
+          entries: const <CueGlossTokenSnapshot>[],
+          computedAtMs: 10,
+        ).valueOrNull!,
+      };
+      final executor = _ControlledExecutor();
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: executor,
+        listCachedCueIds: (lib, r) async => Ok<Set<String>, EchoError>(
+          cached.values
+              .where((s) => s.subtitleRevision == r)
+              .map((s) => s.cueId)
+              .toSet(),
+        ),
+        readSnapshot: (lib, r, cueId) async => Ok<CueGlossSnapshot?, EchoError>(
+          cached[cueId]?.subtitleRevision == r ? cached[cueId] : null,
+        ),
+        writeSnapshot: (lib, snap,
+            {expectation,
+            verifyLiveSubtitle = false,
+            subtitleCefrLevel = 'B1'}) async {
+          cached[snap.cueId] = snap;
+          return const Ok<void, EchoError>(null);
+        },
+      );
+      addTearDown(analyzer.dispose);
+
+      final res = await analyzer
+          .startFullTrack(
+            _track(revision: rev, cueCount: 4),
+          )
+          .result;
+      expect(res.isOk, isTrue);
+      expect(res.valueOrNull!.skippedCachedCues, 2);
+      expect(res.valueOrNull!.computedCues, 2);
+      expect(executor.startedCues, equals(<String>['cue-2', 'cue-3']));
+
+      final summary = analyzer.diagnosticSummary;
+      expect(summary.glossRevision, 'en-pack-1.0');
+      expect(summary.status, BlindGlossRunStatus.completed);
+      expect(summary.hydrated, 2);
+      expect(summary.recomputed, 2);
+      expect(summary.failed, 0);
+      expect(summary.lastErrorCode, isNull);
+      final line = summary.toDiagnosticLine();
+      expect(line, contains('glossRevision=en-pack-1.0'));
+      expect(line, contains('status=completed'));
+      expect(line, contains('hydrated=2'));
+      expect(line, contains('recomputed=2'));
+      expect(line, contains('failed=0'));
+    });
+
+    test('counts cache read failures while recovering via recomputation',
+        () async {
+      final rev = _rev();
+      final executor = _ControlledExecutor();
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: executor,
+        listCachedCueIds: (lib, r) async =>
+            const Ok<Set<String>, EchoError>(<String>{'cue-0'}),
+        readSnapshot: (lib, r, cueId) async =>
+            const Err<CueGlossSnapshot?, EchoError>(
+          EchoError(
+            code: EchoErrorCode.storageError,
+            message: 'corrupt snapshot json',
+          ),
+        ),
+        writeSnapshot: (lib, snap,
+                {expectation,
+                verifyLiveSubtitle = false,
+                subtitleCefrLevel = 'B1'}) async =>
+            const Ok<void, EchoError>(null),
+      );
+      addTearDown(analyzer.dispose);
+
+      final res = await analyzer
+          .startFullTrack(_track(revision: rev, cueCount: 1))
+          .result;
+      expect(res.isOk, isTrue);
+      expect(executor.startedCues, equals(<String>['cue-0']));
+
+      final summary = analyzer.diagnosticSummary;
+      expect(summary.status, BlindGlossRunStatus.completed);
+      expect(summary.hydrated, 0);
+      expect(summary.recomputed, 1);
+      expect(summary.failed, 1);
+      expect(summary.lastErrorCode, EchoErrorCode.storageError);
+    });
+
+    test('counts failed run when executor returns an error', () async {
+      final rev = _rev();
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: _AlwaysFailExecutor(),
+      );
+      addTearDown(analyzer.dispose);
+
+      final res = await analyzer
+          .startFullTrack(_track(revision: rev, cueCount: 1))
+          .result;
+      expect(res.isErr, isTrue);
+      expect(res.errorOrNull!.code, EchoErrorCode.resourceUnavailable);
+
+      final summary = analyzer.diagnosticSummary;
+      expect(summary.glossRevision, 'en-pack-1.0');
+      expect(summary.status, BlindGlossRunStatus.failed);
+      expect(summary.hydrated, 0);
+      expect(summary.recomputed, 0);
+      expect(summary.failed, 1);
+      expect(summary.lastErrorCode, EchoErrorCode.resourceUnavailable);
+      expect(summary.toDiagnosticLine(), contains('status=failed'));
+      expect(summary.toDiagnosticLine(), contains('failed=1'));
+    });
+
+    test('resets counters when switching to a different revision', () async {
+      final packPort = _MemoryPackPort(_availablePack());
+      final executor = _ControlledExecutor();
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: packPort,
+        executor: executor,
+      );
+      addTearDown(analyzer.dispose);
+
+      final rev1 = _rev();
+      final res1 = await analyzer
+          .startFullTrack(_track(revision: rev1, cueCount: 2))
+          .result;
+      expect(res1.isOk, isTrue);
+      expect(analyzer.diagnosticSummary.recomputed, 2);
+
+      packPort.availability = _availablePack(version: 'en-pack-2.0');
+      final rev2 = _rev(mediaId: 'media-2', packVersion: 'en-pack-2.0');
+      final res2 = await analyzer
+          .startFullTrack(_track(revision: rev2, cueCount: 1))
+          .result;
+      expect(res2.isOk, isTrue);
+      final summary = analyzer.diagnosticSummary;
+      expect(summary.glossRevision, 'en-pack-2.0');
+      expect(summary.hydrated, 0);
+      expect(summary.recomputed, 1);
+      expect(summary.failed, 0);
+    });
+
+    test('readCachedOrBlank hydrate increments hydrated counter once',
+        () async {
+      final rev = _rev();
+      final cachedSnap = CueGlossSnapshot.create(
+        subtitleRevision: rev,
+        cueId: 'cue-0',
+        entries: const <CueGlossTokenSnapshot>[],
+        computedAtMs: 42,
+      ).valueOrNull!;
+      final analyzer = BlindGlossPreAnalyzer(
+        packPort: _MemoryPackPort(_availablePack()),
+        executor: _ControlledExecutor(),
+        readSnapshot: (lib, r, cueId) async => Ok<CueGlossSnapshot?, EchoError>(
+          r == rev && cueId == 'cue-0' ? cachedSnap : null,
+        ),
+      );
+      addTearDown(analyzer.dispose);
+
+      await analyzer.startFullTrack(_track(revision: rev, cueCount: 0)).result;
+      final first = await analyzer.readCachedOrBlank(rev, 'cue-0');
+      expect(first.isOk, isTrue);
+      expect(first.valueOrNull, isNotNull);
+      expect(analyzer.diagnosticSummary.hydrated, 1);
+
+      final second = await analyzer.readCachedOrBlank(rev, 'cue-0');
+      expect(second.valueOrNull, isNotNull);
+      expect(analyzer.diagnosticSummary.hydrated, 1);
     });
   });
 }

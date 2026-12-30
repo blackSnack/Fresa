@@ -88,6 +88,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
 
 class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
+  final GlobalKey _clipperHostKey = GlobalKey(debugLabel: 'clipper_panel_host');
   late final _ClipperPanelHost _clipperPanelHost;
   int _snapshotLoadGeneration = 0;
 
@@ -95,9 +96,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   void initState() {
     super.initState();
     // Keep the clipper subtree identity stable while playback ticks update the
-    // surrounding player. The host below selects only cue/duration changes, so
-    // thumbnail work and timeline layout are not rebuilt on every position tick.
-    _clipperPanelHost = _ClipperPanelHost(request: widget.request);
+    // surrounding player or keyboard/viewport resizes switch layout branches
+    // (e.g., _PhonePortraitLayout pinning vs SingleChildScrollView, #131).
+    _clipperPanelHost = _ClipperPanelHost(
+      key: _clipperHostKey,
+      request: widget.request,
+    );
   }
 
   @override
@@ -289,6 +293,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         title: currentRequest.title,
         sourceScheme: currentRequest.sourceScheme,
         sourceUri: currentRequest.sourceUri,
+        httpHeaders: currentRequest.httpHeaders,
         repository: repo,
         pickLocalSubtitle: picker,
         audioController: controller.audioTrackController,
@@ -450,13 +455,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                 skipConfig: uiState.skipConfig,
                 onOpenSkipIntroOutro: () =>
                     _openSkipIntroOutroDialog(controller, uiState),
-                onBack: () {
-                  unawaited(
-                    controller.handleExitPlayer().then((_) {
-                      if (mounted) widget.onBack();
-                    }),
-                  );
-                },
+                onBack: widget.onBack,
               ),
               if (uiState.launchRequest.isPrimaryLanguageMismatch)
                 const _LanguageMismatchBanner(
@@ -631,7 +630,7 @@ class _PlayerHeader extends StatelessWidget {
 /// consumes high-frequency playback ticks, while this host only selects values
 /// that can actually change the clipper's input (cue, media request, duration).
 class _ClipperPanelHost extends ConsumerWidget {
-  const _ClipperPanelHost({required this.request});
+  const _ClipperPanelHost({super.key, required this.request});
 
   final PlayerLaunchRequest request;
 
@@ -720,6 +719,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
           player: player,
           isPhone: false,
           useAnchoredPopover: false,
+          desktopInline: desktop,
           onOpenTrackManager: onOpenTrackManager,
         ),
         const SizedBox(height: 10),
@@ -789,58 +789,110 @@ class _TabletPortraitLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _LockedVideoStage(
+    final videoStage = _LockedVideoStage(
+      uiState: uiState,
+      controllerRequest: player.request,
+      onTrackUpdated: player.onTrackUpdated,
+      onRetryPlayback: player.onRetryPlayback,
+      desktop: desktop,
+      onTogglePlay: controller.togglePlayPause,
+      onSeek: (position) => unawaited(
+        controller.seekToPosition(position),
+      ),
+      onRateSelected: (rate) => unawaited(
+        controller.setSpeed(rate),
+      ),
+    );
+    final bottomArea = uiState.isClipperExpanded
+        ? clipperPanel
+        : _PlayerBottomArea(
             uiState: uiState,
-            controllerRequest: player.request,
-            onTrackUpdated: player.onTrackUpdated,
-            onRetryPlayback: player.onRetryPlayback,
-            desktop: desktop,
-            onTogglePlay: controller.togglePlayPause,
-            onSeek: (position) => unawaited(
-              controller.seekToPosition(position),
-            ),
-            onRateSelected: (rate) => unawaited(
-              controller.setSpeed(rate),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(
-                child: _SubtitleStageCard(
-                  uiState: uiState,
-                  controller: controller,
-                  player: player,
-                  isPhone: false,
-                  useAnchoredPopover: true,
-                  onOpenTrackManager: onOpenTrackManager,
+            controller: controller,
+            onOpenTrackManager: onOpenTrackManager,
+            onOpenSentenceStudy: onOpenSentenceStudy,
+          );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minPinnedHeight = uiState.isClipperExpanded ? 600.0 : 460.0;
+        final canPinBottom = constraints.maxHeight.isFinite &&
+            constraints.maxHeight >= minPinnedHeight;
+        if (canPinBottom) {
+          // Anchor bottom controls to the bottom safe area and let the subtitle
+          // card consume remaining vertical space instead of leaving dead void
+          // below a fixed 128pt box (#325).
+          return Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                videoStage,
+                const SizedBox(height: 10),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Expanded(
+                        child: _SubtitleStageCard(
+                          uiState: uiState,
+                          controller: controller,
+                          player: player,
+                          isPhone: false,
+                          useAnchoredPopover: true,
+                          expandToSlot: true,
+                          desktopInline: desktop,
+                          onOpenTrackManager: onOpenTrackManager,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Center(
+                        child: _TabletTranscriptFloatingButton(
+                          uiState: uiState,
+                          controller: controller,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(height: 10),
+                bottomArea,
+              ],
+            ),
+          );
+        }
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              videoStage,
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: _SubtitleStageCard(
+                      uiState: uiState,
+                      controller: controller,
+                      player: player,
+                      isPhone: false,
+                      useAnchoredPopover: true,
+                      desktopInline: desktop,
+                      onOpenTrackManager: onOpenTrackManager,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _TabletTranscriptFloatingButton(
+                    uiState: uiState,
+                    controller: controller,
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              _TabletTranscriptFloatingButton(
-                uiState: uiState,
-                controller: controller,
-              ),
+              const SizedBox(height: 10),
+              bottomArea,
             ],
           ),
-          const SizedBox(height: 10),
-          if (uiState.isClipperExpanded)
-            clipperPanel
-          else
-            _PlayerBottomArea(
-              uiState: uiState,
-              controller: controller,
-              onOpenTrackManager: onOpenTrackManager,
-              onOpenSentenceStudy: onOpenSentenceStudy,
-            ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -988,6 +1040,9 @@ class _PhonePortraitLayout extends StatelessWidget {
             : 420.0;
         final canPinBottom = constraints.maxHeight.isFinite &&
             constraints.maxHeight >= minPinnedHeight;
+        final isLandscapeCompact = !canPinBottom &&
+            constraints.maxHeight.isFinite &&
+            constraints.maxWidth > constraints.maxHeight;
         final aspectRatio =
             _resolvePhoneVideoAspectRatio(uiState.playback.videoAspectRatio);
         final videoStage = _LockedVideoStage(
@@ -995,7 +1050,8 @@ class _PhonePortraitLayout extends StatelessWidget {
           controllerRequest: player.request,
           onTrackUpdated: player.onTrackUpdated,
           onRetryPlayback: player.onRetryPlayback,
-          fillHeight: canPinBottom,
+          fillHeight: canPinBottom || isLandscapeCompact,
+          mediaAspectRatio: isLandscapeCompact ? aspectRatio : null,
           onTogglePlay: controller.togglePlayPause,
           onSeek: (position) => unawaited(
             controller.seekToPosition(position),
@@ -1015,6 +1071,25 @@ class _PhonePortraitLayout extends StatelessWidget {
               );
 
         if (!canPinBottom) {
+          final fallbackVideoWidth = math.max(
+            1.0,
+            constraints.maxWidth - (_outerHPad + _videoExtraHInset) * 2,
+          );
+          final fallbackVideoWidget = isLandscapeCompact
+              ? SizedBox(
+                  height: math.min(
+                    fallbackVideoWidth / aspectRatio,
+                    math.max(
+                      120.0,
+                      constraints.maxHeight - _topPad - _bottomPad - 8.0,
+                    ),
+                  ),
+                  child: videoStage,
+                )
+              : AspectRatio(
+                  aspectRatio: aspectRatio,
+                  child: videoStage,
+                );
           return SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(
               _outerHPad,
@@ -1029,10 +1104,7 @@ class _PhonePortraitLayout extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(
                     horizontal: _videoExtraHInset,
                   ),
-                  child: AspectRatio(
-                    aspectRatio: aspectRatio,
-                    child: videoStage,
-                  ),
+                  child: fallbackVideoWidget,
                 ),
                 const SizedBox(height: _gapAfterVideo),
                 _SubtitleStageCard(
@@ -1190,32 +1262,48 @@ class _PlayerBottomBar extends StatelessWidget {
         onPointerMove: (_) => onInteraction?.call(),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
           // Consume blank control-bar taps so they cannot bubble into the
           // stage-level play/pause gesture.
           onTap: () {},
           child: Row(
             children: <Widget>[
-              InkWell(
-                key: const ValueKey<String>('player_scrubber_play_btn'),
-                onTap: () {
-                  onInteraction?.call();
-                  onTogglePlay();
-                },
-                child: EchoV6Icon(
-                  uiState.playback.isPlaying
-                      ? EchoV6IconKind.pause
-                      : EchoV6IconKind.play,
-                  size: 14,
-                  color: tokens.mediaOverlayForeground,
+              Semantics(
+                container: true,
+                button: true,
+                label: uiState.playback.isPlaying ? '暂停' : '播放',
+                child: InkWell(
+                  key: const ValueKey<String>('player_scrubber_play_btn'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () {
+                    onInteraction?.call();
+                    onTogglePlay();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 8,
+                    ),
+                    child: EchoV6Icon(
+                      uiState.playback.isPlaying
+                          ? EchoV6IconKind.pause
+                          : EchoV6IconKind.play,
+                      size: 14,
+                      color: tokens.mediaOverlayForeground,
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(width: 7),
-              Text(
-                _fmtDur(uiState.playback.position),
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
+              const SizedBox(width: 4),
+              Semantics(
+                container: true,
+                child: Text(
+                  _fmtDur(uiState.playback.position),
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -1227,12 +1315,15 @@ class _PlayerBottomBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                _fmtDur(uiState.playback.duration),
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontFamily: tokens.monoFontFamily,
-                  fontSize: 11,
+              Semantics(
+                container: true,
+                child: Text(
+                  _fmtDur(uiState.playback.duration),
+                  style: TextStyle(
+                    color: tokens.mediaOverlayForeground,
+                    fontFamily: tokens.monoFontFamily,
+                    fontSize: 11,
+                  ),
                 ),
               ),
               const SizedBox(width: 4),
@@ -1395,6 +1486,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
     this.onRetryPlayback,
     this.onRateSelected,
     this.fillHeight = false,
+    this.mediaAspectRatio,
     this.desktop = false,
   });
 
@@ -1409,6 +1501,10 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
   /// Tall phone windows: the stage fills all leftover vertical height so the
   /// player surface grows instead of leaving blank space above the bottom dock.
   final bool fillHeight;
+
+  /// When non-null (phone landscape fallback), fits only the inner media frame
+  /// to this aspect ratio so transport controls retain full stage width.
+  final double? mediaAspectRatio;
   final bool desktop;
 
   @override
@@ -1474,9 +1570,35 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
     final uiState = widget.uiState;
     final desktop = widget.desktop;
     final fillHeight = widget.fillHeight;
+    final mediaAspectRatio = widget.mediaAspectRatio;
+    final mediaSurface = (renderSurface != null && surfaceBuilder != null)
+        ? surfaceBuilder(
+            context,
+            renderSurface,
+            (context, onExitFullscreen) => _FullscreenPlayerControls(
+              onExitFullscreen: onExitFullscreen,
+              request: widget.controllerRequest ?? uiState.launchRequest,
+              desktop: desktop,
+              onTrackUpdated: widget.onTrackUpdated,
+            ),
+          )
+        : Center(
+            child: Text(
+              uiState.launchRequest.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: tokens.mediaOverlayForeground,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          );
     final stage = DecoratedBox(
       decoration: BoxDecoration(
-        gradient: EchoV6Palettes.coverGradient(0),
+        color: mediaAspectRatio != null ? tokens.overlayScrim : null,
+        gradient:
+            mediaAspectRatio == null ? EchoV6Palettes.coverGradient(0) : null,
         border: Border.all(
           color: tokens.borderSubtle,
           width: tokens.borderWidth,
@@ -1485,30 +1607,21 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          if (renderSurface != null && surfaceBuilder != null)
-            surfaceBuilder(
-              context,
-              renderSurface,
-              (context, onExitFullscreen) => _FullscreenPlayerControls(
-                onExitFullscreen: onExitFullscreen,
-                request: widget.controllerRequest ?? uiState.launchRequest,
-                desktop: desktop,
-                onTrackUpdated: widget.onTrackUpdated,
+          if (mediaAspectRatio != null)
+            Center(
+              child: AspectRatio(
+                key: const ValueKey<String>('player_video_media_frame'),
+                aspectRatio: mediaAspectRatio,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: EchoV6Palettes.coverGradient(0),
+                  ),
+                  child: mediaSurface,
+                ),
               ),
             )
           else
-            Center(
-              child: Text(
-                uiState.launchRequest.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: tokens.mediaOverlayForeground,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
+            mediaSurface,
           if ((uiState.playback.errorMessage ?? '').isNotEmpty &&
               uiState.playback.errorMessage != _dismissedErrorMessage)
             Positioned(
@@ -1918,6 +2031,8 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
     required this.isPhone,
     this.useAnchoredPopover,
     this.fixedFrame = false,
+    this.expandToSlot = false,
+    this.desktopInline = false,
     this.onOpenTrackManager,
   });
 
@@ -1934,6 +2049,15 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
   /// parent-allocated height and width so cue changes never shift the dock.
   final bool fixedFrame;
 
+  /// When `true` (pinned non-phone narrow layout, #325), fills the exact
+  /// parent-allocated height and reuses the shared overflow scroll cues.
+  final bool expandToSlot;
+
+  /// When `true` (desktop inline wide & narrow, #325), vertically top-aligns
+  /// active cues closer to the video edge while keeping text horizontally
+  /// centered and reusing the shared overflow scroll cues.
+  final bool desktopInline;
+
   /// Track manager has no dedicated header button anymore; tapping the empty
   /// subtitle stage or secondary-tapping it opens the track manager.
   final VoidCallback? onOpenTrackManager;
@@ -1944,14 +2068,58 @@ class _SubtitleStageCard extends ConsumerStatefulWidget {
 
 class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   final OverlayPortalController _popoverController = OverlayPortalController();
+  final ScrollController _fixedScrollController = ScrollController();
   final GlobalKey _stageCardKey = GlobalKey(debugLabel: 'subtitle_stage_card');
   final GlobalKey _activeWordKey = GlobalKey(debugLabel: 'inline_active_word');
   Rect? _anchorRect;
+  bool _canScroll = false;
+  bool _isAtBottom = false;
+  int? _lastFixedCueIndex;
+  bool _scrollSyncScheduled = false;
+  int? _activeTokenIndex;
+  int? _activeTokenCueIndex;
 
   @override
   void initState() {
     super.initState();
     _popoverController.show();
+  }
+
+  @override
+  void dispose() {
+    _fixedScrollController.dispose();
+    super.dispose();
+  }
+
+  void _syncScrollIndicators() {
+    if (!mounted || !_fixedScrollController.hasClients) return;
+    if (_fixedScrollController.positions.length != 1) return;
+    final pos = _fixedScrollController.position;
+    final nextCanScroll = pos.maxScrollExtent > 0.5;
+    final nextAtBottom =
+        nextCanScroll && pos.pixels >= pos.maxScrollExtent - 1.5;
+    if (nextCanScroll != _canScroll || nextAtBottom != _isAtBottom) {
+      setState(() {
+        _canScroll = nextCanScroll;
+        _isAtBottom = nextAtBottom;
+      });
+    }
+  }
+
+  void _scheduleScrollSync({bool resetToTop = false}) {
+    if (_scrollSyncScheduled && !resetToTop) return;
+    _scrollSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollSyncScheduled = false;
+      if (!mounted) return;
+      if (resetToTop &&
+          _fixedScrollController.hasClients &&
+          _fixedScrollController.positions.length == 1 &&
+          _fixedScrollController.offset != 0.0) {
+        _fixedScrollController.jumpTo(0.0);
+      }
+      _syncScrollIndicators();
+    });
   }
 
   RenderBox? _overlayBox() {
@@ -2005,11 +2173,21 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         _syncActiveWordAnchor();
       });
     }
+    final tracksScrollCues =
+        widget.fixedFrame || widget.expandToSlot || widget.desktopInline;
+    if (tracksScrollCues) {
+      final cueChanged = cue?.index != _lastFixedCueIndex;
+      _lastFixedCueIndex = cue?.index;
+      _scheduleScrollSync(resetToTop: cueChanged);
+    }
     final card = LayoutBuilder(
       builder: (context, cardConstraints) {
-        final stageHeight = widget.fixedFrame
+        final fillsSlot = widget.fixedFrame || widget.expandToSlot;
+        final stageHeight = fillsSlot
             ? null
             : (widget.isPhone && cardConstraints.maxWidth < 300 ? null : 128.0);
+        final usesSharedScrollCueFrame =
+            fillsSlot || (widget.desktopInline && stageHeight != null);
         final content = cuesEmpty
             ? const _EmptySubtitleGuide()
             : widget.uiState.isSubtitleHidden
@@ -2034,12 +2212,19 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                         displayMode: widget.uiState.displayMode,
                         selectedWord: widget.uiState.selectedWord,
                         activeTokenKey: _activeWordKey,
+                        activeTokenIndex: _activeTokenCueIndex == cue?.index
+                            ? _activeTokenIndex
+                            : null,
                         isPrimaryLanguageMismatch: widget
                             .uiState.launchRequest.isPrimaryLanguageMismatch,
                         compactPhone: widget.isPhone,
-                        onTapWordAnchor: (word, anchorRect) {
+                        onTapWordAnchor: (word, anchorRect, tokenIndex) {
                           if (mounted) {
-                            setState(() => _anchorRect = anchorRect);
+                            setState(() {
+                              _anchorRect = anchorRect;
+                              _activeTokenIndex = tokenIndex;
+                              _activeTokenCueIndex = cue?.index;
+                            });
                           }
                         },
                         onTapWord: (word) {
@@ -2070,18 +2255,17 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                               PlayerSubtitleDisplayMode.bilingual &&
                           (cue?.translation ?? '').isNotEmpty) ...<Widget>[
                         SizedBox(height: widget.isPhone ? 8 : 6),
-                        Container(
-                          width: double.infinity,
-                          padding: EdgeInsets.only(
-                            top: widget.isPhone ? 6 : 0,
+                        if (widget.isPhone) ...<Widget>[
+                          _DashedHorizontalDivider(
+                            key: const ValueKey<String>(
+                              'subtitle_bilingual_dashed_divider',
+                            ),
+                            color: tokens.borderSubtle,
                           ),
-                          decoration: widget.isPhone
-                              ? BoxDecoration(
-                                  border: Border(
-                                    top: tokens.subtleBorderSide,
-                                  ),
-                                )
-                              : null,
+                          const SizedBox(height: 6),
+                        ],
+                        SizedBox(
+                          width: double.infinity,
                           child: Text(
                             cue!.translation,
                             textAlign: TextAlign.center,
@@ -2095,32 +2279,130 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
                       ],
                     ],
                   );
-        final cardPadding = widget.fixedFrame
-            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 10)
+        final isPlaceholder = cuesEmpty || widget.uiState.isSubtitleHidden;
+        final scrollPad = widget.fixedFrame
+            ? const EdgeInsets.fromLTRB(10, 10, 10, 12)
+            : const EdgeInsets.fromLTRB(18, 12, 18, 12);
+        final contentAlignment =
+            (widget.desktopInline && !isPlaceholder) || _canScroll
+                ? Alignment.topCenter
+                : Alignment.center;
+        final cardPadding = usesSharedScrollCueFrame
+            ? EdgeInsets.zero
             : EdgeInsets.symmetric(
                 horizontal: 18,
                 vertical: stageHeight == null ? 16 : 12,
               );
-        final bodyChild = widget.fixedFrame
-            ? LayoutBuilder(
-                builder: (context, inner) {
-                  return Scrollbar(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: inner.maxHeight.isFinite
-                              ? inner.maxHeight
-                              : 0.0,
-                          minWidth: inner.maxWidth.isFinite
-                              ? inner.maxWidth
-                              : 0.0,
+        final bodyChild = usesSharedScrollCueFrame
+            ? ClipRRect(
+                borderRadius: BorderRadius.circular(tokens.cardRadius),
+                child: LayoutBuilder(
+                  builder: (context, inner) {
+                    final minH = inner.maxHeight.isFinite
+                        ? math.max(0.0, inner.maxHeight - scrollPad.vertical)
+                        : 0.0;
+                    final minW = inner.maxWidth.isFinite
+                        ? math.max(0.0, inner.maxWidth - scrollPad.horizontal)
+                        : 0.0;
+                    return Stack(
+                      children: <Widget>[
+                        NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (_) {
+                            _scheduleScrollSync();
+                            return false;
+                          },
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (_) {
+                              _syncScrollIndicators();
+                              return false;
+                            },
+                            child: Scrollbar(
+                              controller: _fixedScrollController,
+                              child: SingleChildScrollView(
+                                controller: _fixedScrollController,
+                                padding: scrollPad,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    minHeight: minH,
+                                    minWidth: minW,
+                                  ),
+                                  child: Align(
+                                    alignment: contentAlignment,
+                                    child: content,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                        child: Center(child: content),
-                      ),
-                    ),
-                  );
-                },
+                        if (_canScroll && !_isAtBottom)
+                          Positioned(
+                            key: const ValueKey<String>('subtitle_scroll_fade'),
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 34,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    stops: const <double>[0.0, 0.55, 1.0],
+                                    colors: <Color>[
+                                      tokens.bgSurface.withValues(alpha: 0.0),
+                                      tokens.bgSurface.withValues(alpha: 0.88),
+                                      tokens.bgSurface,
+                                    ],
+                                  ),
+                                ),
+                                child: Align(
+                                  alignment: Alignment.bottomRight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      0,
+                                      0,
+                                      10,
+                                      4,
+                                    ),
+                                    child: DecoratedBox(
+                                      key: const ValueKey<String>(
+                                        'subtitle_scroll_hint_pill',
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: tokens.bgElevated,
+                                        borderRadius: BorderRadius.circular(
+                                          tokens.pillRadius,
+                                        ),
+                                        border: Border.fromBorderSide(
+                                          tokens.subtleBorderSide,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 1,
+                                        ),
+                                        child: Text(
+                                          '内部滚动 ↕ · 点词保留',
+                                          style: TextStyle(
+                                            color: tokens.textSecondary,
+                                            fontFamily: tokens.monoFontFamily,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
               )
             : (stageHeight == null
                 ? content
@@ -2163,12 +2445,12 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
         // On pinned phone portrait layouts (#262/#269), `fixedFrame` fills the
         // exact parent-allocated slot so bottom controls never shift.
         height: stageHeight,
-        constraints: widget.fixedFrame
+        constraints: fillsSlot
             ? null
             : (stageHeight == null
                 ? const BoxConstraints(minHeight: 116)
                 : null),
-        alignment: widget.fixedFrame ? null : Alignment.center,
+        alignment: usesSharedScrollCueFrame ? null : Alignment.center,
         padding: cardPadding,
         decoration: BoxDecoration(
           color: tokens.bgSurface,
@@ -2238,6 +2520,51 @@ class _SubtitleStageCardState extends ConsumerState<_SubtitleStageCard> {
   }
 }
 
+class _DashedHorizontalDivider extends StatelessWidget {
+  const _DashedHorizontalDivider({
+    super.key,
+    required this.color,
+  });
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 1.0,
+      child: CustomPaint(
+        painter: _DashedHorizontalDividerPainter(color: color),
+      ),
+    );
+  }
+}
+
+class _DashedHorizontalDividerPainter extends CustomPainter {
+  const _DashedHorizontalDividerPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const dashWidth = 4.0;
+    const gapWidth = 3.0;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.0;
+    var x = 0.0;
+    while (x < size.width) {
+      final endX = math.min(x + dashWidth, size.width);
+      canvas.drawLine(Offset(x, 0.5), Offset(endX, 0.5), paint);
+      x += dashWidth + gapWidth;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedHorizontalDividerPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
 class _EmptySubtitleGuide extends StatelessWidget {
   const _EmptySubtitleGuide();
 
@@ -2260,6 +2587,7 @@ class _InteractiveCueText extends ConsumerWidget {
     required this.onTapWord,
     this.onTapWordAnchor,
     this.activeTokenKey,
+    this.activeTokenIndex,
     this.cueIndex,
     this.subtitleRevision,
     this.isPrimaryLanguageMismatch = false,
@@ -2270,8 +2598,10 @@ class _InteractiveCueText extends ConsumerWidget {
   final PlayerSubtitleDisplayMode displayMode;
   final String? selectedWord;
   final ValueChanged<String> onTapWord;
-  final void Function(String word, Rect anchorRect)? onTapWordAnchor;
+  final void Function(String word, Rect anchorRect, int tokenIndex)?
+      onTapWordAnchor;
   final Key? activeTokenKey;
+  final int? activeTokenIndex;
   final int? cueIndex;
   final SubtitleRevision? subtitleRevision;
   final bool isPrimaryLanguageMismatch;
@@ -2308,14 +2638,16 @@ class _InteractiveCueText extends ConsumerWidget {
 
     final isBlind = displayMode == PlayerSubtitleDisplayMode.blind;
     final primaryFontSize = compactPhone ? 17.5 : 19.0;
-    const primaryLineHeight = 1.15;
+    final primaryLineHeight = compactPhone ? (22.0 / 17.5) : 1.15;
     final blankSlotHeight = primaryFontSize * primaryLineHeight;
+
+    var anchorKeyAssigned = false;
 
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.start,
       spacing: 4,
-      runSpacing: isBlind ? 6 : 3,
+      runSpacing: isBlind ? 6 : (compactPhone ? 5 : 3),
       children: List<Widget>.generate(analyzedTokens.length, (index) {
         final tok = analyzedTokens[index];
         final snapshotEntry = index < matchedGlossEntries.length
@@ -2324,6 +2656,13 @@ class _InteractiveCueText extends ConsumerWidget {
         final isSelected = selectedWord != null &&
             tok.normalized.isNotEmpty &&
             tok.normalized == selectedWord!.toLowerCase();
+        // Attach the single GlobalKey to at most one token occurrence so cues
+        // with repeated words (e.g. "you ... you") never trigger a duplicate
+        // GlobalKey exception (#290).
+        final attachAnchorKey = !anchorKeyAssigned &&
+            isSelected &&
+            (activeTokenIndex == null || index == activeTokenIndex);
+        if (attachAnchorKey) anchorKeyAssigned = true;
         final revealInBlind = !isPrimaryLanguageMismatch &&
             prefs.blindRevealUnfamiliarOnly &&
             (snapshotEntry != null ? snapshotEntry.isRevealed : tok.isUnfamiliar);
@@ -2344,7 +2683,7 @@ class _InteractiveCueText extends ConsumerWidget {
         if (masked) {
           return Builder(
             builder: (tokenContext) => InkWell(
-              key: isSelected ? activeTokenKey : null,
+              key: attachAnchorKey ? activeTokenKey : null,
               onTap: tok.normalized.isEmpty
                   ? null
                   : () {
@@ -2357,7 +2696,7 @@ class _InteractiveCueText extends ConsumerWidget {
                             : null;
                         final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
                             box.size;
-                        onTapWordAnchor!(tok.normalized, rect);
+                        onTapWordAnchor!(tok.normalized, rect, index);
                       }
                       onTapWord(tok.normalized);
                     },
@@ -2492,7 +2831,7 @@ class _InteractiveCueText extends ConsumerWidget {
         // collide with the underline of the previous row (#262).
         final tokenButton = Builder(
           builder: (tokenContext) => InkWell(
-            key: isSelected ? activeTokenKey : null,
+            key: attachAnchorKey ? activeTokenKey : null,
             onTap: tok.normalized.isEmpty
                 ? null
                 : () {
@@ -2505,7 +2844,7 @@ class _InteractiveCueText extends ConsumerWidget {
                           : null;
                       final rect = box.localToGlobal(Offset.zero, ancestor: ancestor) &
                           box.size;
-                      onTapWordAnchor!(tok.normalized, rect);
+                      onTapWordAnchor!(tok.normalized, rect, index);
                     }
                     onTapWord(tok.normalized);
                   },

@@ -1,0 +1,377 @@
+name: CI A/B Experiment (iOS Simulator Pre-boot vs Post-build)
+
+on:
+  workflow_dispatch: {}
+
+# Bounded sequential execution: only one manual A/B dispatch and one variant
+# iteration may occupy the macos-15-intel runner pool at any time.
+# Note: GitHub requires workflow_dispatch files to exist on the default branch
+# (master) before they can be dispatched; trigger only after merge to master.
+# Within this group, GitHub retains at most 1 running + 1 pending dispatch.
+concurrency:
+  group: ci-ab-sim-boot
+  cancel-in-progress: false
+
+env:
+  PINNED_SHA: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+
+jobs:
+  ab-sim-boot:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: [A_preboot, B_postbuild]
+        repeat: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '1b7cca23e0c5f49c746a0a87f9d37e107cae18ae'
+
+      - name: Verify pinned SHA
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA=$(git rev-parse HEAD)
+          echo "Checked out SHA: $ACTUAL_SHA (expected: $PINNED_SHA)"
+          test "$ACTUAL_SHA" = "$PINNED_SHA"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Select and reset iOS Simulator to clean shutdown state
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          d = json.load(sys.stdin)["devices"]
+          cands = []
+          for rt, xs in d.items():
+              if "iOS" not in rt:
+                  continue
+              nums = tuple(int(n) for n in re.findall(r"\d+", rt))
+              for x in xs:
+                  if x.get("isAvailable") and "iPhone" in x.get("name", ""):
+                      cands.append((1 if x.get("state") == "Booted" else 0, nums, x["udid"]))
+          cands.sort(reverse=True)
+          print(cands[0][2] if cands else "")
+          ')
+          echo "Selected iOS Simulator UDID: $SIM_UDID"
+          test -n "$SIM_UDID"
+          xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          echo "PIPELINE_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Execute variant boot, async bootstatus polling, and device release build
+        working-directory: apps/echo_app
+        env:
+          AB_VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          READY_FILE=$(mktemp /tmp/echo_ab_sim_ready.XXXXXX)
+          rm -f "$READY_FILE"
+          BOOTSTATUS_PID=""
+          cleanup_bootstatus() {
+            if [ -n "$BOOTSTATUS_PID" ] && kill -0 "$BOOTSTATUS_PID" >/dev/null 2>&1; then
+              kill "$BOOTSTATUS_PID" >/dev/null 2>&1 || true
+              wait "$BOOTSTATUS_PID" >/dev/null 2>&1 || true
+            fi
+            rm -f "$READY_FILE"
+          }
+          trap cleanup_bootstatus EXIT
+
+          start_boot_and_async_poll() {
+            START_BOOT=$(date +%s)
+            xcrun simctl boot "$SIM_UDID" || true
+            BOOT_CMD_END=$(date +%s)
+            (
+              xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1
+              date +%s > "$READY_FILE"
+            ) &
+            BOOTSTATUS_PID=$!
+          }
+
+          if [ "$AB_VARIANT" = "A_preboot" ]; then
+            start_boot_and_async_poll
+            DEVICE_BUILD_START=$(date +%s)
+            flutter build ios --release --no-codesign
+            DEVICE_BUILD_END=$(date +%s)
+            POST_BUILD_WAIT_START=$(date +%s)
+            wait "$BOOTSTATUS_PID"
+            BOOTSTATUS_PID=""
+            POST_BUILD_WAIT_END=$(date +%s)
+          else
+            DEVICE_BUILD_START=$(date +%s)
+            flutter build ios --release --no-codesign
+            DEVICE_BUILD_END=$(date +%s)
+            start_boot_and_async_poll
+            POST_BUILD_WAIT_START=$(date +%s)
+            wait "$BOOTSTATUS_PID"
+            BOOTSTATUS_PID=""
+            POST_BUILD_WAIT_END=$(date +%s)
+          fi
+
+          test -s "$READY_FILE"
+          READY=$(cat "$READY_FILE")
+          echo "START_BOOT=$START_BOOT" >> "$GITHUB_ENV"
+          echo "BOOT_CMD_END=$BOOT_CMD_END" >> "$GITHUB_ENV"
+          echo "READY=$READY" >> "$GITHUB_ENV"
+          echo "DEVICE_BUILD_START=$DEVICE_BUILD_START" >> "$GITHUB_ENV"
+          echo "DEVICE_BUILD_END=$DEVICE_BUILD_END" >> "$GITHUB_ENV"
+          echo "POST_BUILD_WAIT_START=$POST_BUILD_WAIT_START" >> "$GITHUB_ENV"
+          echo "POST_BUILD_WAIT_END=$POST_BUILD_WAIT_END" >> "$GITHUB_ENV"
+
+      - name: Run E2E and record separated compile, boot, and runtime metrics
+        timeout-minutes: 30
+        working-directory: apps/echo_app
+        env:
+          AB_VARIANT: ${{ matrix.variant }}
+          AB_REPEAT: ${{ matrix.repeat }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/ab_sim_boot"
+          mkdir -p "$OUT_DIR"
+          TMP_WORK=$(mktemp -d /tmp/echo_ab_sim_boot.XXXXXX)
+          HTTP_PID=""
+          cleanup() {
+            if [ -n "$HTTP_PID" ]; then
+              kill "$HTTP_PID" >/dev/null 2>&1 || true
+            fi
+            xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+            rm -rf "$TMP_WORK"
+          }
+          trap cleanup EXIT
+
+          FIXTURE_START=$(date +%s)
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            python3 -m venv "$TMP_WORK/venv"
+            "$TMP_WORK/venv/bin/pip" install --quiet imageio-ffmpeg
+            FFMPEG=$("$TMP_WORK/venv/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          fi
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$TMP_WORK/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$TMP_WORK/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$TMP_WORK/s1.wav" -i "$TMP_WORK/s2.wav" -i "$TMP_WORK/s3.wav" -i "$TMP_WORK/s4.wav" -i "$TMP_WORK/s5.wav" -i "$TMP_WORK/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$TMP_WORK/echo_ios_dd51.mkv"
+          test -s "$TMP_WORK/echo_ios_dd51.mkv"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$TMP_WORK" >/dev/null 2>&1 &
+          HTTP_PID=$!
+          FIXTURE_END=$(date +%s)
+
+          LOG_FILE="$OUT_DIR/${AB_VARIANT}_r${AB_REPEAT}_e2e.log"
+          SIM_DONE_FILE="$TMP_WORK/sim_build_done_epoch.txt"
+          E2E_START=$(date +%s)
+          TEST_EXIT=0
+          set +e
+          flutter test -r expanded integration_test/smb_align_and_proxy_e2e_test.dart \
+            -d "$SIM_UDID" \
+            --dart-define=ECHO_TEST_MKV_URL="http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            2>&1 | tee "$LOG_FILE" | while IFS= read -r line; do
+              printf '%s\n' "$line"
+              case "$line" in
+                *"Xcode build done."*)
+                  if [ ! -s "$SIM_DONE_FILE" ]; then
+                    date +%s > "$SIM_DONE_FILE"
+                  fi
+                  ;;
+              esac
+            done
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          E2E_END=$(date +%s)
+
+          python3 - "$OUT_DIR/${AB_VARIANT}_r${AB_REPEAT}.json" "$LOG_FILE" "$SIM_DONE_FILE" \
+            "$AB_VARIANT" "$AB_REPEAT" "$PINNED_SHA" "$SIM_UDID" "$TEST_EXIT" \
+            "$PIPELINE_START" "$START_BOOT" "$BOOT_CMD_END" "$DEVICE_BUILD_START" "$DEVICE_BUILD_END" \
+            "$POST_BUILD_WAIT_START" "$POST_BUILD_WAIT_END" "$READY" "$FIXTURE_START" "$FIXTURE_END" "$E2E_START" "$E2E_END" <<'PY'
+          import json, os, re, sys
+
+          (
+            out_json, log_file, sim_done_file,
+            variant, repeat, sha, sim_udid, test_exit,
+            pipeline_start, start_boot, boot_cmd_end, dev_start, dev_end,
+            post_build_wait_start, post_build_wait_end, ready, fixture_start, fixture_end, e2e_start, e2e_end
+          ) = sys.argv[1:]
+
+          ints = {
+            "pipeline_start": int(pipeline_start),
+            "start_boot": int(start_boot),
+            "boot_cmd_end": int(boot_cmd_end),
+            "dev_start": int(dev_start),
+            "dev_end": int(dev_end),
+            "post_build_wait_start": int(post_build_wait_start),
+            "post_build_wait_end": int(post_build_wait_end),
+            "ready": int(ready),
+            "fixture_start": int(fixture_start),
+            "fixture_end": int(fixture_end),
+            "e2e_start": int(e2e_start),
+            "e2e_end": int(e2e_end),
+          }
+
+          sim_done_epoch = None
+          if os.path.exists(sim_done_file) and os.path.getsize(sim_done_file) > 0:
+            sim_done_epoch = int(open(sim_done_file, "r", encoding="utf-8").read().strip())
+
+          sim_xcode_reported_sec = None
+          if os.path.exists(log_file):
+            log_text = open(log_file, "r", encoding="utf-8", errors="replace").read()
+            m = re.search(r"Xcode build done\.\s+([0-9]+(?:\.[0-9]+)?)s", log_text)
+            if m:
+              sim_xcode_reported_sec = float(m.group(1))
+
+          sim_xcode_wall_sec = (sim_done_epoch - ints["e2e_start"]) if sim_done_epoch is not None else None
+          e2e_runtime_sec = (ints["e2e_end"] - sim_done_epoch) if sim_done_epoch is not None else None
+
+          record = {
+            "variant": variant,
+            "repeat": int(repeat),
+            "sha": sha,
+            "sim_udid": sim_udid,
+            "test_exit": int(test_exit),
+            "device_release_build_sec": ints["dev_end"] - ints["dev_start"],
+            "sim_xcode_build_wall_sec": sim_xcode_wall_sec,
+            "sim_xcode_build_reported_sec": sim_xcode_reported_sec,
+            "boot_cmd_sec": ints["boot_cmd_end"] - ints["start_boot"],
+            "bootstatus_wait_sec": ints["ready"] - ints["boot_cmd_end"],
+            "ready_minus_boot_start_sec": ints["ready"] - ints["start_boot"],
+            "post_build_blocking_wait_sec": ints["post_build_wait_end"] - ints["post_build_wait_start"],
+            "fixture_prep_sec": ints["fixture_end"] - ints["fixture_start"],
+            "e2e_runtime_sec": e2e_runtime_sec,
+            "e2e_total_sec": ints["e2e_end"] - ints["e2e_start"],
+            "pipeline_total_sec": ints["e2e_end"] - ints["pipeline_start"],
+          }
+          with open(out_json, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2)
+          print(json.dumps(record, indent=2))
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as sf:
+              sf.write(f"### {variant} (repeat {repeat}) — SHA `{sha[:7]}`\n\n")
+              sf.write("| Metric | Seconds |\n|---|---|\n")
+              for k in [
+                "device_release_build_sec",
+                "sim_xcode_build_wall_sec",
+                "sim_xcode_build_reported_sec",
+                "boot_cmd_sec",
+                "bootstatus_wait_sec",
+                "ready_minus_boot_start_sec",
+                "post_build_blocking_wait_sec",
+                "fixture_prep_sec",
+                "e2e_runtime_sec",
+                "e2e_total_sec",
+                "pipeline_total_sec",
+              ]:
+                sf.write(f"| `{k}` | {record[k]} |\n")
+              sf.write(f"\n`test_exit`: `{record['test_exit']}`\n\n")
+          PY
+          exit "$TEST_EXIT"
+
+      - name: Upload A/B measurement artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-sim-boot-${{ matrix.variant }}-r${{ matrix.repeat }}
+          path: dist/ab_sim_boot/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  summarize:
+    needs: [ab-sim-boot]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download all A/B artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ab-sim-boot-*
+          path: dist/ab_all
+          merge-multiple: true
+
+      - name: Aggregate A_preboot vs B_postbuild medians
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, statistics
+
+          records = []
+          for p in sorted(glob.glob("dist/ab_all/*.json")):
+            with open(p, "r", encoding="utf-8") as f:
+              records.append(json.load(f))
+
+          by_variant = {"A_preboot": [], "B_postbuild": []}
+          for r in records:
+            by_variant.setdefault(r["variant"], []).append(r)
+
+          metrics = [
+            "device_release_build_sec",
+            "sim_xcode_build_wall_sec",
+            "sim_xcode_build_reported_sec",
+            "boot_cmd_sec",
+            "bootstatus_wait_sec",
+            "ready_minus_boot_start_sec",
+            "post_build_blocking_wait_sec",
+            "e2e_runtime_sec",
+            "e2e_total_sec",
+            "pipeline_total_sec",
+          ]
+
+          lines = [
+            "## A/B Experiment Summary (`A_preboot` vs `B_postbuild`, SHA `1b7cca23`)",
+            "",
+            "| Metric (seconds) | A_preboot median (n) | B_postbuild median (n) | Delta (B - A) |",
+            "|---|---|---|---|",
+          ]
+          for m in metrics:
+            a_vals = [r[m] for r in by_variant.get("A_preboot", []) if r.get(m) is not None]
+            b_vals = [r[m] for r in by_variant.get("B_postbuild", []) if r.get(m) is not None]
+            a_med = round(statistics.median(a_vals), 2) if a_vals else None
+            b_med = round(statistics.median(b_vals), 2) if b_vals else None
+            delta = round(b_med - a_med, 2) if (a_med is not None and b_med is not None) else None
+            lines.append(f"| `{m}` | {a_med} ({len(a_vals)}) | {b_med} ({len(b_vals)}) | {delta} |")
+
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          os.makedirs("dist/ab_summary", exist_ok=True)
+          with open("dist/ab_summary/summary.md", "w", encoding="utf-8") as f:
+            f.write(summary)
+          with open("dist/ab_summary/records.json", "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as sf:
+              sf.write(summary)
+          PY
+
+      - name: Upload aggregated A/B summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-sim-boot-summary
+          path: dist/ab_summary/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -871,6 +871,115 @@ void main() {
       },
     );
   });
+
+  group('SmbConnectTransport handshake budget & error mapping (#228/#263)', () {
+    const endpoint = SmbEndpoint(host: '127.0.0.1', port: 445, share: 'echo');
+
+    test(
+      'default handshake budgets keep TCP/negotiate bounded at 6s and give session setup 12s',
+      () {
+        final transport = SmbConnectTransport();
+        expect(transport.connectTimeout, const Duration(seconds: 6));
+        expect(transport.sessionSetupTimeout, const Duration(seconds: 12));
+        expect(transport.handshakeTimeout, const Duration(seconds: 18));
+      },
+    );
+
+    test(
+      'slow authenticated handshake exceeding connectTimeout succeeds within handshakeTimeout',
+      () async {
+        final fakeConn = _BufferedFakeSmbConnect(Uint8List(0));
+        final diags = <String>[];
+        final transport = SmbConnectTransport(
+          connectTimeout: const Duration(milliseconds: 60),
+          sessionSetupTimeout: const Duration(milliseconds: 250),
+          onDiagnostic: diags.add,
+          connectOverride: (_, __) async {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+            return fakeConn;
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final res = await transport.probe(
+          endpoint,
+          credentials: const VfsCredentials(username: 'echouser', password: 'secret'),
+        );
+        expect(res.isOk, isTrue, reason: res.errorOrNull?.message);
+        expect(fakeConn.fileCalls, 1);
+        expect(fakeConn.closeCalls, 1);
+      },
+    );
+
+    test(
+      'true handshake timeout returns honest TimeoutException message without hiding behind generic unreachable error',
+      () async {
+        final transport = SmbConnectTransport(
+          connectTimeout: const Duration(milliseconds: 50),
+          sessionSetupTimeout: const Duration(milliseconds: 80),
+          connectOverride: (_, __) => Completer<SmbConnect>().future,
+        );
+        addTearDown(transport.dispose);
+
+        final res = await transport.probe(endpoint);
+        expect(res.isErr, isTrue);
+        final err = res.errorOrNull!;
+        expect(err.code, EchoErrorCode.networkError);
+        expect(err.cause, 'TimeoutException');
+        expect(err.message, contains('超时'));
+      },
+    );
+
+    test(
+      'session setup timeout message distinguishes auth handshake phase from TCP unreachable',
+      () async {
+        final transport = SmbConnectTransport(
+          connectTimeout: const Duration(milliseconds: 50),
+          sessionSetupTimeout: const Duration(milliseconds: 50),
+          connectOverride: (_, __) async {
+            throw TimeoutException(
+              'SMB session setup/auth timed out after 50ms',
+              const Duration(milliseconds: 50),
+            );
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final res = await transport.probe(
+          endpoint,
+          credentials: const VfsCredentials(username: 'echouser', password: 'secret'),
+        );
+        expect(res.isErr, isTrue);
+        final err = res.errorOrNull!;
+        expect(err.code, EchoErrorCode.networkError);
+        expect(err.cause, 'TimeoutException');
+        expect(err.message, contains('认证握手超时'));
+        expect(err.message, isNot(contains('secret')));
+        expect(err.message, isNot(contains('echouser')));
+      },
+    );
+
+    test(
+      'wrong credentials (STATUS_LOGON_FAILURE) immediately maps to authFailed and never masquerades as timeout',
+      () async {
+        final transport = SmbConnectTransport(
+          connectTimeout: const Duration(milliseconds: 50),
+          sessionSetupTimeout: const Duration(milliseconds: 300),
+          connectOverride: (_, __) async {
+            throw StateError('STATUS_LOGON_FAILURE');
+          },
+        );
+        addTearDown(transport.dispose);
+
+        final res = await transport.probe(
+          endpoint,
+          credentials: const VfsCredentials(username: 'echouser', password: 'wrong'),
+        );
+        expect(res.isErr, isTrue);
+        expect(res.errorOrNull!.code, EchoErrorCode.authFailed);
+      },
+    );
+  });
 }
 
 final class _BufferedFakeSmbConnect implements SmbConnect {

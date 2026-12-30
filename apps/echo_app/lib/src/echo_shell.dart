@@ -71,6 +71,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
   bool _preBackgroundWasPlaying = false;
   String? _lastKnownPositionMediaId;
   int _lastKnownPositionMs = 0;
+  Timer? _miniProgressPersistTimer;
+  Future<void> _miniPersistQueue = Future<void>.value();
+  String? _lastMiniPersistedMediaId;
+  int _lastMiniPersistedPositionMs = -1;
   String? _autoRecoveryMediaId;
   int _autoRecoveryAttemptsForMedia = 0;
   MediaPlaybackState _miniPlaybackState = const MediaPlaybackState();
@@ -99,8 +103,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
     _miniPlaybackState = mediaEngine.currentState;
     _mediaStateSub = mediaEngine.stateStream.listen((next) {
       if (!mounted) return;
-      if (ref.read(echoMiniPlayerRequestProvider) != null) {
+      final miniReq = ref.read(echoMiniPlayerRequestProvider);
+      if (miniReq != null) {
         setState(() => _miniPlaybackState = next);
+        _queueMiniPlayerProgress(miniReq, next, immediate: !next.isPlaying);
       }
       _recordLastKnownPosition(next);
       _maybeAutoRecoverLoopbackError(next);
@@ -255,10 +261,81 @@ class _EchoShellState extends ConsumerState<EchoShell>
     return parsed.pathSegments[1];
   }
 
+  void _queueMiniPlayerProgress(
+    PlayerLaunchRequest request,
+    MediaPlaybackState next, {
+    bool immediate = false,
+  }) {
+    if (next.errorMessage != null) return;
+    if (next.sourceUri != null && next.sourceUri != request.playableUri) {
+      return;
+    }
+    final posMs = next.position.inMilliseconds;
+    if (posMs <= 0 && request.initialPositionMs > 0) return;
+    final safePosMs = posMs < 0 ? 0 : posMs;
+    final durMs = next.duration.inMilliseconds;
+    final writer = ref.read(playerMediaMetadataWritePortProvider);
+    if (writer == null) return;
+
+    void writeNow() {
+      if (_lastMiniPersistedMediaId == request.mediaId &&
+          _lastMiniPersistedPositionMs == safePosMs) {
+        return;
+      }
+      _lastMiniPersistedMediaId = request.mediaId;
+      _lastMiniPersistedPositionMs = safePosMs;
+      _miniPersistQueue = _miniPersistQueue.then((_) async {
+        await writer.updatePlaybackPosition(
+          mediaId: request.mediaId,
+          positionMs: safePosMs,
+          durationMs: durMs > 0 ? durMs : null,
+        );
+      }).catchError((Object _, StackTrace __) {});
+    }
+
+    if (immediate) {
+      _miniProgressPersistTimer?.cancel();
+      _miniProgressPersistTimer = null;
+      writeNow();
+      return;
+    }
+    _miniProgressPersistTimer ??= Timer(const Duration(milliseconds: 750), () {
+      _miniProgressPersistTimer = null;
+      if (!mounted) return;
+      final liveMini = ref.read(echoMiniPlayerRequestProvider);
+      if (liveMini == null || liveMini.mediaId != request.mediaId) return;
+      _queueMiniPlayerProgress(
+        liveMini,
+        ref.read(playerMediaEngineProvider).currentState,
+        immediate: true,
+      );
+    });
+  }
+
+  Future<void> _flushActiveOrMiniProgressForLifecycle() async {
+    final host = _libraryHostKey.currentState;
+    if (host?.activePlayerRequest != null) {
+      await host!.flushActivePlayerProgress();
+      return;
+    }
+    final miniReq = ref.read(echoMiniPlayerRequestProvider);
+    if (miniReq != null) {
+      _queueMiniPlayerProgress(
+        miniReq,
+        ref.read(playerMediaEngineProvider).currentState,
+        immediate: true,
+      );
+      await _miniPersistQueue;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final isBackground = state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden;
+    if (isBackground || state == AppLifecycleState.inactive) {
+      unawaited(_flushActiveOrMiniProgressForLifecycle());
+    }
     if (isBackground) {
       _isAppBackgrounded = true;
     } else if (state == AppLifecycleState.resumed) {
@@ -609,6 +686,8 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   @override
   void dispose() {
+    _miniProgressPersistTimer?.cancel();
+    _miniProgressPersistTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     _playbackRegistry.detach(_readActivePlaybackSnapshot);
     unawaited(_langSub?.cancel());
@@ -824,6 +903,18 @@ class _EchoShellState extends ConsumerState<EchoShell>
 
   void _handleMiniPlayerChanged(PlayerLaunchRequest? request) {
     if (!mounted) return;
+    if (request == null) {
+      final prevMini = ref.read(echoMiniPlayerRequestProvider);
+      if (prevMini != null) {
+        _miniProgressPersistTimer?.cancel();
+        _miniProgressPersistTimer = null;
+        _queueMiniPlayerProgress(
+          prevMini,
+          ref.read(playerMediaEngineProvider).currentState,
+          immediate: true,
+        );
+      }
+    }
     ref.read(echoMiniPlayerRequestProvider.notifier).state = request;
     setState(() {
       _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
@@ -840,21 +931,61 @@ class _EchoShellState extends ConsumerState<EchoShell>
   void _reopenMiniPlayer() {
     final request = ref.read(echoMiniPlayerRequestProvider);
     if (request == null) return;
+    _miniProgressPersistTimer?.cancel();
+    _miniProgressPersistTimer = null;
+    final playback = ref.read(playerMediaEngineProvider).currentState;
+    final sameSource = playback.sourceUri == null ||
+        playback.sourceUri == request.playableUri;
+    final livePosMs = sameSource ? playback.position.inMilliseconds : 0;
+    final trackedPosMs = (_lastKnownPositionMediaId == request.mediaId)
+        ? _lastKnownPositionMs
+        : 0;
+    final targetPosMs = livePosMs > 0
+        ? livePosMs
+        : (trackedPosMs > 0 ? trackedPosMs : request.initialPositionMs);
+    final resumeRequest = _copyPlayerRequestWithUri(
+      request,
+      sourceUri: request.sourceUri,
+      initialPositionMs: targetPosMs,
+      autoPlayOnOpen: sameSource && playback.isPlaying,
+    );
     ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
     setState(() {
-      _miniPlaybackState = ref.read(playerMediaEngineProvider).currentState;
+      _miniPlaybackState = playback;
     });
     ref.read(activeTabProvider.notifier).state = EchoNavTab.library;
-    _libraryHostKey.currentState?.reopenPlayer(request);
+    _libraryHostKey.currentState?.reopenPlayer(resumeRequest);
   }
 
   void _closeMiniPlayer() {
-    unawaited(ref.read(playerMediaEngineProvider).pause());
-    _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
-    _libraryHostKey.currentState?.releaseActiveProxyUri();
+    _miniProgressPersistTimer?.cancel();
+    _miniProgressPersistTimer = null;
+    final miniReq = ref.read(echoMiniPlayerRequestProvider);
+    final engine = ref.read(playerMediaEngineProvider);
+    final closingState = engine.currentState;
+    if (mounted) {
+      ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
+    }
+    if (miniReq != null) {
+      _queueMiniPlayerProgress(miniReq, closingState, immediate: true);
+    }
     _clearTrackedPosition();
+    unawaited(
+      engine.pause().whenComplete(() {
+        final noActiveSession = !mounted ||
+            (_libraryHostKey.currentState?.activePlayerRequest == null &&
+                ref.read(echoMiniPlayerRequestProvider) == null);
+        if (noActiveSession) {
+          _libraryHostKey.currentState?.releaseActivePlaybackBookmark();
+          _libraryHostKey.currentState?.releaseActiveProxyUri();
+        }
+      }),
+    );
     if (!mounted) return;
-    ref.read(echoMiniPlayerRequestProvider.notifier).state = null;
+    unawaited(_miniPersistQueue.whenComplete(() {
+      if (!mounted) return;
+      ref.read(libraryRefreshTickProvider.notifier).state++;
+    }));
   }
 }
 
@@ -1355,6 +1486,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   Uri? _activeProxyUri;
   int _openGeneration = 0;
   int _playerRetryNonce = 0;
+  bool _handlingPlayerExit = false;
   late final _streamProxy = ref.read(localVfsStreamProxyProvider);
 
   @override
@@ -1434,6 +1566,14 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
 
   PlayerLaunchRequest? get activePlayerRequest => _activePlayerRequest;
 
+  Future<void> flushActivePlayerProgress() async {
+    final req = _activePlayerRequest;
+    if (req == null) return;
+    await ref
+        .read(intensivePlayerControllerProvider(req).notifier)
+        .flushPlaybackPositionNow();
+  }
+
   void clearForLibrarySwitch() {
     _openGeneration++;
     releaseActivePlaybackBookmark();
@@ -1449,6 +1589,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   void reopenPlayer(PlayerLaunchRequest request) {
     _openGeneration++;
     if (!mounted) return;
+    ref.invalidate(intensivePlayerControllerProvider(request));
     setState(() => _activePlayerRequest = request);
   }
 
@@ -2149,30 +2290,34 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     pendingProxyUri = null;
     widget.onMiniPlayerChanged?.call(null);
     widget.onMediaOpenCommitted?.call();
+    final nextRequest = PlayerLaunchRequest(
+      mediaId: detail.id,
+      title: detail.title,
+      sourceScheme: detail.sourceScheme,
+      sourceUri: effectiveUri,
+      initialPositionMs: initialPositionMs,
+      primaryLanguageCode: primaryLanguageCode,
+      primaryTrackBindingId: primaryTrackBindingId,
+      effectiveSubtitleDigest: effectiveSubtitleDigest,
+      primarySlotLabel: primarySlotLabel,
+      secondarySlotLabel: secondarySlotLabel,
+      secondaryOffsetMs: secondaryOffsetMs,
+      primaryLanguageMatchStatus: primaryLanguageMatchStatus,
+      httpHeaders: playbackHeaders,
+      containerId: containerId,
+      skipIntroMs: skipIntroMs,
+      skipOutroMs: skipOutroMs,
+      nextEpisodeId: nextEpisodeId,
+      autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
+      autoPlayOnOpen: autoPlayOnOpen,
+      cues: playerCues,
+    );
+    // Ensure immediate re-entry of an identical PlayerLaunchRequest never
+    // reuses an exited autoDispose controller awaiting disposal.
+    ref.invalidate(intensivePlayerControllerProvider(nextRequest));
     setState(() {
       _selectedMediaId = mediaId;
-      _activePlayerRequest = PlayerLaunchRequest(
-        mediaId: detail.id,
-        title: detail.title,
-        sourceScheme: detail.sourceScheme,
-        sourceUri: effectiveUri,
-        initialPositionMs: initialPositionMs,
-        primaryLanguageCode: primaryLanguageCode,
-        primaryTrackBindingId: primaryTrackBindingId,
-        effectiveSubtitleDigest: effectiveSubtitleDigest,
-        primarySlotLabel: primarySlotLabel,
-        secondarySlotLabel: secondarySlotLabel,
-        secondaryOffsetMs: secondaryOffsetMs,
-        primaryLanguageMatchStatus: primaryLanguageMatchStatus,
-        httpHeaders: playbackHeaders,
-        containerId: containerId,
-        skipIntroMs: skipIntroMs,
-        skipOutroMs: skipOutroMs,
-        nextEpisodeId: nextEpisodeId,
-        autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
-        autoPlayOnOpen: autoPlayOnOpen,
-        cues: playerCues,
-      );
+      _activePlayerRequest = nextRequest;
     });
     } finally {
       releasePendingHandles();
@@ -2182,22 +2327,64 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   void _handlePlayerBack() {
     _openGeneration++;
     final request = _activePlayerRequest;
-    if (request == null) return;
+    if (request == null || _handlingPlayerExit) return;
     final engine = ref.read(playerMediaEngineProvider);
     final shouldKeepMiniPlayer = ref.read(playerExitBehaviorProvider) ==
             PlayerExitBehavior.miniFloatingPlayer &&
         engine.currentState.isPlaying;
     if (shouldKeepMiniPlayer) {
+      final controller =
+          ref.read(intensivePlayerControllerProvider(request).notifier);
       final liveReq =
           ref.read(intensivePlayerControllerProvider(request)).launchRequest;
-      widget.onMiniPlayerChanged?.call(liveReq);
-    } else {
-      widget.onMiniPlayerChanged?.call(null);
-      unawaited(engine.pause());
-      releaseActivePlaybackBookmark();
-      releaseActiveProxyUri();
+      final playback = engine.currentState;
+      final livePosMs = (playback.sourceUri == null ||
+              playback.sourceUri == liveReq.playableUri)
+          ? playback.position.inMilliseconds
+          : 0;
+      final miniReq = livePosMs > 0
+          ? _copyPlayerRequestWithUri(
+              liveReq,
+              sourceUri: liveReq.sourceUri,
+              initialPositionMs: livePosMs,
+              autoPlayOnOpen: playback.isPlaying,
+            )
+          : liveReq;
+      unawaited(controller.handleExitPlayer().whenComplete(() {
+        if (!mounted) return;
+        ref.read(libraryRefreshTickProvider.notifier).state++;
+      }));
+      widget.onMiniPlayerChanged?.call(miniReq);
+      setState(() => _activePlayerRequest = null);
+      return;
     }
-    setState(() => _activePlayerRequest = null);
+    _handlingPlayerExit = true;
+    final controller =
+        ref.read(intensivePlayerControllerProvider(request).notifier);
+    widget.onMiniPlayerChanged?.call(null);
+    unawaited(() async {
+      try {
+        await controller.handleExitPlayer();
+      } finally {
+        _handlingPlayerExit = false;
+        final isStillClosingRequest =
+            !mounted || identical(_activePlayerRequest, request);
+        if (isStillClosingRequest) {
+          releaseActivePlaybackBookmark();
+          releaseActiveProxyUri();
+        }
+        if (!mounted) {
+          _activePlayerRequest = null;
+        } else {
+          // Refresh detail/series/library projections so 继续学习 reads the
+          // just-persisted position instead of its pre-play cached snapshot.
+          ref.read(libraryRefreshTickProvider.notifier).state++;
+          if (identical(_activePlayerRequest, request)) {
+            setState(() => _activePlayerRequest = null);
+          }
+        }
+      }
+    }());
   }
 
   @override

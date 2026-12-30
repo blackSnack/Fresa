@@ -1203,14 +1203,17 @@ final class EchoCompositionRoot {
     required this.container,
     required this.activeLibraryId,
     required this.startupPrefs,
+    Future<void> Function()? disposeOwnedMediaAdapters,
     Future<void> Function()? disposeOwnedSmbTransport,
-  }) : _disposeOwnedSmbTransport = disposeOwnedSmbTransport;
+  })  : _disposeOwnedMediaAdapters = disposeOwnedMediaAdapters,
+        _disposeOwnedSmbTransport = disposeOwnedSmbTransport;
 
   final Directory storageRoot;
   final SqliteStorageBundle bundle;
   final ProviderContainer container;
   final StudyLibraryId activeLibraryId;
   final CompositionRootStartupPrefs startupPrefs;
+  final Future<void> Function()? _disposeOwnedMediaAdapters;
   final Future<void> Function()? _disposeOwnedSmbTransport;
   final CancelToken _postFrameCancelToken = CancelToken();
   final StreamController<TaskProgress> _maintenanceProgressController =
@@ -1304,6 +1307,10 @@ final class EchoCompositionRoot {
     _disposed = true;
     _postFrameCancelToken.cancel('Composition root disposed');
     await _maintenanceProgressController.close();
+    final disposeMedia = _disposeOwnedMediaAdapters;
+    if (disposeMedia != null) {
+      await disposeMedia();
+    }
     container.dispose();
     final disposeSmb = _disposeOwnedSmbTransport;
     if (disposeSmb != null) {
@@ -1389,6 +1396,25 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
   );
   ProviderContainer? container;
   CompositeSmbTransport? ownedSmbTransport;
+  PlaybackTransportPort? ownedPlaybackTransport;
+  FrameThumbnailPort? ownedFrameThumbnailPort;
+
+  Future<void> disposeOwnedMediaAdapters() async {
+    final ownedPlayback = ownedPlaybackTransport;
+    ownedPlaybackTransport = null;
+    if (ownedPlayback != null) {
+      try {
+        await ownedPlayback.dispose().timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
+    final ownedThumb = ownedFrameThumbnailPort;
+    ownedFrameThumbnailPort = null;
+    if (ownedThumb != null) {
+      try {
+        await ownedThumb.dispose().timeout(const Duration(seconds: 4));
+      } catch (_) {}
+    }
+  }
 
   Future<void> evictActiveSmbEndpoint(String host, int port) async {
     final active = smbTransport ?? ownedSmbTransport;
@@ -1474,6 +1500,12 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
           initialStudyPlayback: startupPrefs.studyPlayback,
           onboardingCompleted: startupPrefs.onboardingCompleted,
           seedBundledDemo: false,
+          onOwnedPlaybackTransportCreated: (adapter) {
+            ownedPlaybackTransport = adapter;
+          },
+          onOwnedFrameThumbnailPortCreated: (adapter) {
+            ownedFrameThumbnailPort = adapter;
+          },
         ),
         // Keep `smbTransportProvider` unset (`null`) in production so
         // `EchoShell` continues to treat production Windows as loopback-proxy
@@ -1628,6 +1660,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       container: container,
       activeLibraryId: activeLibraryId,
       startupPrefs: startupPrefs,
+      disposeOwnedMediaAdapters: disposeOwnedMediaAdapters,
       disposeOwnedSmbTransport: () async {
         final owned = ownedSmbTransport;
         ownedSmbTransport = null;
@@ -1637,6 +1670,7 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
       },
     );
   } catch (_) {
+    await disposeOwnedMediaAdapters();
     container?.dispose();
     final owned = ownedSmbTransport;
     ownedSmbTransport = null;

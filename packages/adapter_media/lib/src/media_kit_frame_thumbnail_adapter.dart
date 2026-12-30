@@ -289,6 +289,16 @@ final class _MediaKitHeadlessWorkerBackend
   Future<void> dispose() async {
     _videoController.id.value;
     await _logSub.cancel();
+    // Pause and stop libmpv before tearing down VideoController / TextureSW so
+    // background software-VO workers finish any in-flight render callback
+    // before mpv_render_context_free runs on the platform main thread (#131).
+    try {
+      await player.pause().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    try {
+      await player.stop().timeout(const Duration(milliseconds: 500));
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 40));
     try {
       await player.dispose();
     } catch (_) {}
@@ -301,18 +311,33 @@ final class _PooledWorker {
   final HeadlessMediaWorkerBackend backend;
   final String poolKey;
   Future<void>? _opening;
-  bool _opened = false;
+  String? _openingSourceKey;
+  String? _openedSourceKey;
   bool retired = false;
 
-  Future<void> ensureOpened(MediaSourceHandle source) {
-    if (_opened) return Future<void>.value();
-    final existing = _opening;
-    if (existing != null) return existing;
+  Future<void> ensureOpened(MediaSourceHandle source, String sourceKey) {
+    if (_openedSourceKey == sourceKey) return Future<void>.value();
+    if (_openingSourceKey == sourceKey && _opening != null) {
+      return _opening!;
+    }
+    final previousOpening = _opening;
+    _openingSourceKey = sourceKey;
     final future = () async {
+      if (previousOpening != null) {
+        try {
+          await previousOpening;
+        } catch (_) {}
+      }
       await backend.open(source);
-      _opened = true;
+      _openedSourceKey = sourceKey;
     }();
     _opening = future;
+    future.whenComplete(() {
+      if (identical(_opening, future)) {
+        _opening = null;
+        _openingSourceKey = null;
+      }
+    });
     return future;
   }
 }
@@ -351,6 +376,19 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
 
   String? _activePoolKey;
   bool _disposed = false;
+  Future<void> _disposeTail = Future<void>.value();
+
+  /// Pool identity scoped to credential/header digest and texture width.
+  ///
+  /// Switching media URIs that share identical headers reuses existing headless
+  /// `VideoController` workers via `open(newSource)` instead of churning
+  /// native software textures on the platform main thread, while any header
+  /// digest change still retires the pool for strict credential isolation.
+  static String _poolKey(MediaSourceHandle source, int maxWidth) {
+    final headersDigest =
+        MpvAudioFilterBuilder.canonicalHeadersDigest(source.httpHeaders);
+    return '$headersDigest|$maxWidth';
+  }
 
   static String _sourceKey(MediaSourceHandle source, int maxWidth) {
     final headersDigest =
@@ -361,10 +399,21 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
   static String _frameKey(FrameThumbnailRequest request) =>
       '${_sourceKey(request.source, request.maxWidth)}@${request.position.inMilliseconds}';
 
+  /// Serializes native worker teardown so multiple `VideoOutputManager.Dispose`
+  /// calls never contend concurrently on the iOS/Darwin main thread (#131).
+  void _enqueueWorkerDispose(HeadlessMediaWorkerBackend backend) {
+    _disposeTail = _disposeTail.then((_) async {
+      try {
+        await backend.dispose();
+      } catch (_) {}
+    });
+    unawaited(_disposeTail);
+  }
+
   void _retirePoolForNewKey() {
     for (final worker in _idleWorkers) {
       _workers.remove(worker);
-      unawaited(worker.backend.dispose());
+      _enqueueWorkerDispose(worker.backend);
     }
     _idleWorkers.clear();
     // Mark in-flight workers retired so they dispose cleanly on release
@@ -384,7 +433,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
   void _disposePool() {
     for (final worker in _workers) {
       worker.retired = true;
-      unawaited(worker.backend.dispose());
+      _enqueueWorkerDispose(worker.backend);
     }
     _workers.clear();
     _idleWorkers.clear();
@@ -401,7 +450,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
     MediaSourceHandle source,
     int maxWidth,
   ) async {
-    final poolKey = _sourceKey(source, maxWidth);
+    final poolKey = _poolKey(source, maxWidth);
     if (_activePoolKey != poolKey) {
       _retirePoolForNewKey();
       _activePoolKey = poolKey;
@@ -427,7 +476,7 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
     if (!_workers.contains(worker)) return;
     if (worker.retired) {
       _workers.remove(worker);
-      unawaited(worker.backend.dispose());
+      _enqueueWorkerDispose(worker.backend);
       return;
     }
     if (_waiters.isNotEmpty) {
@@ -505,7 +554,8 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
           EchoError(code: EchoErrorCode.cancelled, message: '缩略图抽帧已取消'),
         );
       }
-      await worker.ensureOpened(request.source);
+      final sourceKey = _sourceKey(request.source, request.maxWidth);
+      await worker.ensureOpened(request.source, sourceKey);
       if (cancelToken?.isCancelled ?? false) {
         return const Err<Uint8List, EchoError>(
           EchoError(code: EchoErrorCode.cancelled, message: '缩略图抽帧已取消'),
@@ -516,6 +566,11 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
         waitForSeekFlush: request.position > Duration.zero,
         cancelToken: cancelToken,
       );
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err<Uint8List, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '缩略图抽帧已取消'),
+        );
+      }
       if (!_isJpegHeaderValid(bytes)) {
         final detail = worker.backend.lastError;
         return Err<Uint8List, EchoError>(
@@ -664,9 +719,14 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) {
+      await _disposeTail;
+      return;
+    }
     _disposed = true;
     _disposePool();
     _cache.clear();
+    await _disposeTail;
   }
 }
 

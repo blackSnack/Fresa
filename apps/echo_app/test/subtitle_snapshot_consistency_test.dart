@@ -16,6 +16,7 @@ import 'package:feature_player/feature_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'support/echo_app_test_bootstrap.dart';
 import 'support/test_dictionary_port.dart';
 
 Uint8List _srtBytes(String text) => Uint8List.fromList(utf8.encode(text));
@@ -496,7 +497,7 @@ void main() {
     addTearDown(bundle.closeAll);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: buildRootProviderOverrides(
+        overrides: buildEchoAppTestOverrides(
             dictionaryAdaptersByLanguage: testEnDictionaryAdapters(),
           database: db,
           storageBundle: bundle,

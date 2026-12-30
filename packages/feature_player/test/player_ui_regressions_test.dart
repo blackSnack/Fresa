@@ -7,6 +7,7 @@ import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -679,6 +680,67 @@ void main() {
         find.byKey(const ValueKey<String>('phone_transcript_floating_btn')),
         findsOneWidget,
       );
+    });
+
+    testWidgets(
+        'phone controls bar exposes independent position/duration text semantics and accessible play/pause button',
+        (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          appHarness(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.portrait,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final stage = find.byKey(const ValueKey<String>('player_video_stage'));
+        await tester.tap(stage);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+
+        final posSemantics = tester.getSemantics(find.bySemanticsLabel('00:00'));
+        final durSemantics = tester.getSemantics(find.bySemanticsLabel('00:30'));
+        expect(posSemantics.label, '00:00');
+        expect(posSemantics.childrenCount, 0);
+        expect(
+          posSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+          isFalse,
+        );
+        expect(durSemantics.label, '00:30');
+        expect(durSemantics.childrenCount, 0);
+        expect(
+          durSemantics.getSemanticsData().hasAction(SemanticsAction.tap),
+          isFalse,
+        );
+
+        final playBtn = find.bySemanticsLabel('播放');
+        expect(playBtn, findsOneWidget);
+        final playData = tester.getSemantics(playBtn).getSemanticsData();
+        expect(playData.flagsCollection.isButton, isTrue);
+        expect(playData.hasAction(SemanticsAction.tap), isTrue);
+
+        await tester.tap(playBtn);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(fakeEngine.currentState.isPlaying, isTrue);
+        expect(find.bySemanticsLabel('暂停'), findsOneWidget);
+
+        await tester.tap(find.bySemanticsLabel('暂停'));
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(fakeEngine.currentState.isPlaying, isFalse);
+        expect(find.bySemanticsLabel('播放'), findsOneWidget);
+
+        // Drain the 3s controls auto-hide timer before teardown.
+        await tester.pump(const Duration(seconds: 4));
+      } finally {
+        semantics.dispose();
+      }
     });
   });
 }
