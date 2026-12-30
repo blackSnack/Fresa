@@ -1,0 +1,5 @@
+# Repository-wide fail-fast test defaults (Ref #306).
+# Loaded automatically by root `dart test` runs (e.g. `tool/arch_guard_test.dart`)
+# and inherited across workspace packages via `DART_TEST_CONFIG` in Melos scripts.
+timeout: 30s
+reporter: expanded
