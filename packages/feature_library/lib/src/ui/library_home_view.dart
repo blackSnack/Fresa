@@ -30,6 +30,7 @@ class LibraryHomeView extends ConsumerStatefulWidget {
 class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
   final TextEditingController _searchController = TextEditingController();
   bool _menuOpen = false;
+  String? _renderedLangCode;
 
   void _scheduleBackfillIfNeeded(
     List<LibraryEntryVm> entries,
@@ -222,6 +223,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: groupsAsync.when(
+                skipLoadingOnReload: true,
                 data: (groups) => _LibraryFilterRow(
                   filter: filter,
                   selectedGroup: selectedGroup,
@@ -265,6 +267,7 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
             const SizedBox(height: 10),
             Expanded(
               child: entriesAsync.when(
+                skipLoadingOnReload: _renderedLangCode == activeLangCode,
                 loading: () => const Center(child: CircularProgressIndicator()),
                 error: (err, _) => Center(
                   child: Text(
@@ -273,7 +276,10 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                   ),
                 ),
                 data: (entries) {
-                  _scheduleBackfillIfNeeded(entries, activeLangCode);
+                  if (!entriesAsync.isLoading) {
+                    _renderedLangCode = activeLangCode;
+                    _scheduleBackfillIfNeeded(entries, activeLangCode);
+                  }
                   if (entries.isEmpty) {
                     return Center(
                       child: Padding(
@@ -359,6 +365,9 @@ class _LibraryHomeViewState extends ConsumerState<LibraryHomeView> {
                         ),
                         itemCount: entries.length,
                         itemBuilder: (_, idx) => _LibraryGridCard(
+                          key: ValueKey<String>(
+                            'library_grid_item_${entries[idx].id}',
+                          ),
                           entry: entries[idx],
                           coverIndex: idx,
                           onTap: () => widget.onOpenMedia(entries[idx]),
@@ -884,6 +893,7 @@ class _FilterPill extends StatelessWidget {
 
 class _LibraryGridCard extends ConsumerWidget {
   const _LibraryGridCard({
+    super.key,
     required this.entry,
     required this.coverIndex,
     required this.onTap,
@@ -1067,6 +1077,9 @@ class _LibraryListView extends StatelessWidget {
             children: <Widget>[
               for (var idx = 0; idx < entries.length; idx++) ...<Widget>[
                 _LibraryListTile(
+                  key: ValueKey<String>(
+                    'library_list_item_${entries[idx].id}',
+                  ),
                   entry: entries[idx],
                   onTap: () => onOpen(entries[idx]),
                   onMore: () => onMore(entries[idx]),
@@ -1084,6 +1097,7 @@ class _LibraryListView extends StatelessWidget {
 
 class _LibraryListTile extends ConsumerWidget {
   const _LibraryListTile({
+    super.key,
     required this.entry,
     required this.onTap,
     required this.onMore,
