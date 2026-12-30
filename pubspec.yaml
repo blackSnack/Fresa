@@ -76,7 +76,7 @@ melos:
       private: true
       env:
         DART_TEST_CONFIG: ../../dart_test.yaml
-      run: dart run melos exec --flutter --dir-exists="test" --concurrency=2 --group-logs -- "flutter test --no-pub"
+      run: dart run melos exec --flutter --dir-exists="test" --concurrency=4 --group-logs -- "flutter test --no-pub"
       description: Run Flutter package tests with bounded concurrency and root dart_test.yaml.
 
     test:affected:

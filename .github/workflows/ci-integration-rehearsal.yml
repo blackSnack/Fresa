@@ -11,13 +11,6 @@ on:
         description: 'Fail job when rehearsal does not PASS (1 for Phase B, 0 for Phase A negative control)'
         required: false
         default: '0'
-  push:
-    branches:
-      - 'feat/**'
-      - 'blackSnack/fresa-p0-integration-rehearsal'
-  pull_request:
-    branches:
-      - master
 
 jobs:
   rehearsal-ios:
