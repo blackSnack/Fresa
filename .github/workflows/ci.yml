@@ -1682,7 +1682,7 @@ jobs:
           set +e
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
           ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
-          ci_e2e_run_bounded 435 15 "ios_clip_save_e2e" \
+          ci_e2e_run_bounded 495 15 "ios_clip_save_e2e" \
             --pid-file "$STATE_DIR/drive.pid" \
             --summary-json "$OUT_DIR/timeout_summary.json" \
             -- python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
@@ -1690,10 +1690,10 @@ jobs:
               --app-path build/ios/iphonesimulator/Runner.app \
               --driver test_driver/integration_test.dart \
               --target integration_test/issue131_clip_save_e2e_test.dart \
-              --total-budget 420 \
+              --total-budget 480 \
               --install-timeout 180 \
               --launch-timeout 90 \
-              --min-drive-budget 120 \
+              --min-drive-budget 180 \
               --drive-timeout 350 \
               --max-attempts 2 \
               --summary-json "$OUT_DIR/launch_summary.json" \

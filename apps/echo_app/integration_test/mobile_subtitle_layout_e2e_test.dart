@@ -130,14 +130,23 @@ Future<void> _captureShot(
   WidgetTester tester,
   GlobalKey boundaryKey,
   Directory shotDir,
-  String fileName,
-) async {
-  await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 50));
+  String fileName, {
+  bool settleFrames = true,
+}) async {
+  if (settleFrames) {
+    await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 50));
+  } else {
+    await _pumpFrames(tester, count: 2, step: const Duration(milliseconds: 16));
+  }
   // Emit a clear marker so the CI host captures a real simctl framebuffer PNG
   // (including native video textures, Dynamic Island, home indicator, PingFang SC).
   // ignore: avoid_print
   print('ECHO_SIM_SHOT: $fileName');
-  await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 120));
+  if (settleFrames) {
+    await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 120));
+  } else {
+    await _pumpFrames(tester, count: 1, step: const Duration(milliseconds: 16));
+  }
   final boundary =
       boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
   if (boundary == null) return;
@@ -473,19 +482,62 @@ void main() {
         reason: 'controls must start visible for 09_landscape_fullscreen_visible.png',
       );
       final micFinder = find.byKey(const ValueKey<String>('fullscreen_shadow_mic_btn'));
-      final micVisCenterY = micFinder.evaluate().isNotEmpty
-          ? tester.getRect(micFinder).center.dy
-          : null;
-      await _captureShot(tester, boundaryKey, shotDir, '09_landscape_fullscreen_visible.png');
+      final backdrop = find.byKey(const ValueKey<String>('fullscreen_video_backdrop'));
+      expect(backdrop, findsOneWidget, reason: 'fullscreen_video_backdrop must exist');
+      final landSize = tester.view.physicalSize / tester.view.devicePixelRatio;
+      final shot09 = File('${shotDir.path}${Platform.pathSeparator}widget_09_landscape_fullscreen_visible.png');
+      final shot10 = File('${shotDir.path}${Platform.pathSeparator}widget_10_landscape_fullscreen_hidden.png');
+
+      // Capture 09 while controls stay verified visible both BEFORE and AFTER
+      // async RepaintBoundary.toImage() + PNG encode, so the 3s _hideTimer
+      // cannot silently turn shot 09 into a hidden-state duplicate of shot 10.
+      double? micVisCenterY;
+      bool visibleShotConfirmed = false;
+      for (int visAttempt = 1; visAttempt <= 3; visAttempt++) {
+        if (tester.widget<IgnorePointer>(fsControlsGate).ignoring) {
+          await tester.tapAt(Offset(landSize.width * 0.5, landSize.height * 0.25));
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          await _pumpFrames(tester, count: 6, step: const Duration(milliseconds: 50));
+        }
+        final hiddenBefore = tester.widget<IgnorePointer>(fsControlsGate).ignoring;
+        if (hiddenBefore) {
+          continue;
+        }
+        micVisCenterY = micFinder.evaluate().isNotEmpty
+            ? tester.getRect(micFinder).center.dy
+            : null;
+        await _captureShot(
+          tester,
+          boundaryKey,
+          shotDir,
+          '09_landscape_fullscreen_visible.png',
+          settleFrames: false,
+        );
+        final hiddenAfter = tester.widget<IgnorePointer>(fsControlsGate).ignoring;
+        final shot09Len = shot09.existsSync() ? shot09.lengthSync() : -1;
+        // ignore: avoid_print
+        print(
+          'ECHO_SIM_FS_VIS: attempt=$visAttempt hiddenBefore=$hiddenBefore '
+          'hiddenAfter=$hiddenAfter micVisY=$micVisCenterY shot09Bytes=$shot09Len',
+        );
+        if (!hiddenBefore && !hiddenAfter && shot09Len > 0) {
+          visibleShotConfirmed = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        await _pumpFrames(tester, count: 4, step: const Duration(milliseconds: 60));
+      }
+      expect(
+        visibleShotConfirmed,
+        isTrue,
+        reason: '09_landscape_fullscreen_visible.png must be captured while controls remain visible before and after rasterization',
+      );
 
       // Tap explicit video backdrop and wait past DoubleTapGestureRecognizer timeout (300ms)
       // before reading visibility so a delayed onTap() toggle cannot race with the 3s
       // _hideTimer. If controls were already auto-hidden when shot 09 finished and the
       // tap toggled them back visible, wait (bounded 4500ms) for the next 3s auto-hide
       // plus AnimatedOpacity (160ms) / AnimatedPositioned (220ms) to settle.
-      final backdrop = find.byKey(const ValueKey<String>('fullscreen_video_backdrop'));
-      expect(backdrop, findsOneWidget, reason: 'fullscreen_video_backdrop must exist');
-      final landSize = tester.view.physicalSize / tester.view.devicePixelRatio;
       final hideWaitStart = DateTime.now();
       await tester.tapAt(Offset(landSize.width * 0.5, landSize.height * 0.25));
       await Future<void>.delayed(const Duration(milliseconds: 450));
@@ -535,8 +587,6 @@ void main() {
         );
       }
       await _captureShot(tester, boundaryKey, shotDir, '10_landscape_fullscreen_hidden.png');
-      final shot09 = File('${shotDir.path}${Platform.pathSeparator}widget_09_landscape_fullscreen_visible.png');
-      final shot10 = File('${shotDir.path}${Platform.pathSeparator}widget_10_landscape_fullscreen_hidden.png');
       if (shot09.existsSync() && shot10.existsSync()) {
         final bytes09 = shot09.readAsBytesSync();
         final bytes10 = shot10.readAsBytesSync();

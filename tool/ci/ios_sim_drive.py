@@ -228,6 +228,29 @@ def build_sim_launch_command(
     return [xcrun_bin, "simctl", "launch", "--console-pty", udid, bundle_id, *launch_args]
 
 
+def build_log_stream_command(
+    udid: str,
+    app_name: str = "Runner",
+    xcrun_bin: str = "xcrun",
+) -> List[str]:
+    predicate = (
+        f'eventType = logEvent AND processImagePath ENDSWITH "{app_name}" '
+        'AND eventMessage CONTAINS "Dart VM service"'
+    )
+    return [
+        xcrun_bin,
+        "simctl",
+        "spawn",
+        udid,
+        "log",
+        "stream",
+        "--style",
+        "compact",
+        "--predicate",
+        predicate,
+    ]
+
+
 def build_log_show_command(
     udid: str,
     app_name: str = "Runner",
@@ -616,6 +639,64 @@ class SimOps:
 
         return proc, drain_lines, close_fn
 
+    def start_log_stream_session(
+        self,
+        udid: str,
+        app_name: str = "Runner",
+        xcrun_bin: str = "xcrun",
+    ) -> Optional[Tuple[subprocess.Popen, Callable[[], List[str]], Callable[[], None]]]:
+        if os.name != "posix":
+            return None
+        cmd = build_log_stream_command(udid, app_name=app_name, xcrun_bin=xcrun_bin)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        except Exception:
+            return None
+        fd = proc.stdout.fileno() if proc.stdout is not None else -1
+        buf = bytearray()
+
+        def drain_stream() -> List[str]:
+            lines: List[str] = []
+            if fd < 0:
+                return lines
+            while True:
+                try:
+                    ready, _, _ = select.select([fd], [], [], 0.0)
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    break
+                try:
+                    chunk = os.read(fd, 16384)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                while b"\n" in buf:
+                    raw_line, rest = buf.split(b"\n", 1)
+                    del buf[:]
+                    buf.extend(rest)
+                    lines.append(raw_line.decode("utf-8", errors="replace").rstrip("\r"))
+            return lines
+
+        def close_stream() -> None:
+            _reap_proc_group(proc, grace_sec=1.5)
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except OSError:
+                pass
+
+        return proc, drain_stream, close_stream
+
     def query_log_show(
         self,
         udid: str,
@@ -836,9 +917,25 @@ def discover_vm_service_attempt(
     _log_stderr(
         f"[IOS_SIM_DRIVE] attempt={attempt} launching {bundle_id} on {udid} via --console-pty"
     )
+    # Start a strictly-filtered real-time `log stream` BEFORE launching the app so
+    # VM Service URIs are captured instantly without re-scanning the tracev3 archive.
+    log_stream_session = None
+    stream_starter = getattr(ops, "start_log_stream_session", None)
+    if callable(stream_starter):
+        try:
+            log_stream_session = stream_starter(udid, app_name=app_name, xcrun_bin=xcrun_bin)
+        except Exception:
+            log_stream_session = None
+    drain_stream: Callable[[], List[str]] = (
+        log_stream_session[1] if log_stream_session is not None else (lambda: [])
+    )
+    close_stream: Callable[[], None] = (
+        log_stream_session[2] if log_stream_session is not None else (lambda: None)
+    )
     try:
-        proc, drain_lines, close_fn = ops.launch_console_session(launch_cmd)
+        proc, drain_lines, raw_close_fn = ops.launch_console_session(launch_cmd)
     except Exception as exc:
+        close_stream()
         return (
             AttemptResult(
                 attempt=attempt,
@@ -848,6 +945,10 @@ def discover_vm_service_attempt(
             ),
             None,
         )
+
+    def close_fn() -> None:
+        close_stream()
+        raw_close_fn()
 
     def _collect_pre_kill_diag(launch_alive: Optional[bool]) -> Tuple[Optional[str], List[str], float, Optional[bool]]:
         d0 = time.monotonic()
@@ -880,9 +981,17 @@ def discover_vm_service_attempt(
                         discovery_source = "console_pty"
                         break
 
+            if discovered_uri is None:
+                for sline in drain_stream():
+                    uri = parse_vm_service_uri(sline)
+                    if uri and uri not in stale_set:
+                        discovered_uri = uri
+                        discovery_source = "log_stream"
+                        break
+
             if discovered_uri is None and time.monotonic() >= next_log_show:
                 next_log_show = time.monotonic() + log_show_interval_sec
-                ls_budget = min(10.0, max(0.5, deadline - time.monotonic()))
+                ls_budget = min(25.0, max(0.5, deadline - time.monotonic()))
                 fallback_uri = ops.query_log_show(
                     udid,
                     app_name=app_name,
@@ -904,6 +1013,7 @@ def discover_vm_service_attempt(
                 )
                 if reachable:
                     elapsed = time.monotonic() - t0
+                    close_stream()
                     _log_stderr(
                         f"[IOS_SIM_DRIVE] attempt={attempt} discovered VM Service via "
                         f"{discovery_source} at {redact_vm_service_uri(discovered_uri)} "
@@ -919,7 +1029,7 @@ def discover_vm_service_attempt(
                             tcp_reachable=True,
                             stdout_tail=stdout_lines[-40:],
                         ),
-                        close_fn,
+                        raw_close_fn,
                     )
                 stale_set.add(discovered_uri)
                 elapsed = time.monotonic() - t0
@@ -966,6 +1076,7 @@ def discover_vm_service_attempt(
                     deadline=deadline,
                     max_wait_sec=min(tcp_wait_sec, 1.5),
                 ):
+                    close_stream()
                     return (
                         AttemptResult(
                             attempt=attempt,
@@ -976,7 +1087,7 @@ def discover_vm_service_attempt(
                             tcp_reachable=True,
                             stdout_tail=stdout_lines[-40:],
                         ),
-                        close_fn,
+                        raw_close_fn,
                     )
                 crashes = ops.find_crash_reports(app_name, wall_start)
                 shot_saved, ps_lines, diag_sec, launch_alive = _collect_pre_kill_diag(False)
