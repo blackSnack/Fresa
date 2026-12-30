@@ -1952,22 +1952,70 @@ final class RehearsalUITests: XCTestCase {
             }
             result["cefr_badges_visible"] = Array(Set(foundCefr)).sorted()
             result["cefr_badge_visible"] = !foundCefr.isEmpty
+            result["cefr_ax_note"] = foundCefr.isEmpty
+                ? "XCUITest staticText sees no standalone CEFR badge labels (RichText WidgetSpan); verify visually in 08_player_after_align.png, 08_subtitle_1line.png, 09_subtitle_3line.png."
+                : "Detected standalone CEFR labels in AX tree."
         }
         saveScreenshot("08_player_after_align.png")
 
         // Post-align captures: jump to cues through the real 字幕流 modal.
+        // The sheet opens scrolled near the current playback position (often the
+        // bottom after auto-align/play), so perform bounded real drags upward
+        // (and downward as fallback) to find earlier/later cues without blind taps.
         func jumpToCueAndShoot(_ cueText: String, _ shotName: String) -> Bool {
             let pill = findElement(app, labelContains: "字幕流")
             if pill.waitForExistence(timeout: 5.0) && pill.isHittable {
                 pill.tap()
                 sleep(2)
-                let row = findElement(app, labelContains: cueText)
-                if row.waitForExistence(timeout: 6.0) && row.isHittable {
+                let sheetHeader = findElement(app, labelContains: "同步字幕流")
+                _ = sheetHeader.waitForExistence(timeout: 3.0)
+
+                func findHittableRow() -> XCUIElement? {
+                    let candidate = findElement(app, labelContains: cueText)
+                    if candidate.exists && candidate.isHittable {
+                        return candidate
+                    }
+                    return nil
+                }
+
+                // Drag inside the lower-half sheet scroll area (content drags down to reveal earlier cues).
+                let scrollStartUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+                let scrollEndUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88))
+                let scrollStartDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88))
+                let scrollEndDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+
+                var scrollAttempts = 0
+                var foundRow = findHittableRow()
+                if foundRow == nil {
+                    // First wait briefly for sheet animation to settle.
+                    if findElement(app, labelContains: cueText).waitForExistence(timeout: 2.0) {
+                        foundRow = findHittableRow()
+                    }
+                }
+                while foundRow == nil && scrollAttempts < 5 {
+                    scrollAttempts += 1
+                    scrollStartUp.press(forDuration: 0.05, thenDragTo: scrollEndUp)
+                    usleep(600_000)
+                    foundRow = findHittableRow()
+                }
+                var downAttempts = 0
+                while foundRow == nil && downAttempts < 3 {
+                    downAttempts += 1
+                    scrollStartDown.press(forDuration: 0.05, thenDragTo: scrollEndDown)
+                    usleep(600_000)
+                    foundRow = findHittableRow()
+                }
+
+                if let row = foundRow {
                     row.tap()
                     sleep(2)
                     saveScreenshot(shotName)
+                    result["\(shotName)_scroll_up_attempts"] = scrollAttempts
+                    result["\(shotName)_scroll_down_attempts"] = downAttempts
                     return true
                 }
+                result["\(shotName)_scroll_up_attempts"] = scrollAttempts
+                result["\(shotName)_scroll_down_attempts"] = downAttempts
                 saveScreenshot(shotName + ".missing_row.png")
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
                 sleep(1)
