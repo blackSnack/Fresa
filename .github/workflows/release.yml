@@ -35,7 +35,11 @@ jobs:
           channel: stable
           cache: true
       - name: Bootstrap workspace
-        run: flutter pub get
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
       - name: Generate l10n
         working-directory: apps/echo_app
         run: flutter gen-l10n
@@ -100,7 +104,11 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "BUILD_NAME=$buildName"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Bootstrap workspace
-        run: flutter pub get
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
       - name: Build Windows release
         working-directory: apps/echo_app
         run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}
@@ -151,7 +159,11 @@ jobs:
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$build_name" >> "$GITHUB_ENV"
       - name: Bootstrap workspace
-        run: flutter pub get
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
       - name: Build iOS release (no codesign)
         working-directory: apps/echo_app
         run: flutter build ios --release --no-codesign --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }}

@@ -294,10 +294,16 @@ List<File> _listTempM4aFiles(Directory storageRoot) {
       .toList(growable: false);
 }
 
+// Known upstream limitation (do NOT fake PASS, mute, or set ao=null):
+// `media_kit_libs_ios_video 1.1.4` pins `libmpv-darwin-build v0.6.0`
+// (`mpv 0.36.0`), whose official `configure.log` compiles every `ao` driver
+// (including `audiounit`) as `disabled` on `iossimulator-amd64` and
+// `iossimulator-arm64` because `scripts/mpv/build.sh` only checks
+// `OS == "ios"`. Real `media_kit` audio output IS enabled on physical iOS
+// hardware (`ios-arm64`: `audiounit: enabled`) and desktop (`wasapi` /
+// `coreaudio: enabled`). Keep this gate fail-loud; real audio verification
+// must run on an actual capable device.
 Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
-  final headlessCiSim =
-      Platform.isIOS &&
-      Platform.environment['ECHO_CI_HEADLESS_SIMULATOR'] == '1';
   if (Platform.isIOS) {
     const audioChannel = MethodChannel('app.echospeak/audio_session');
     try {
@@ -310,27 +316,20 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
       // ignore: avoid_print
       print(
         '[E131_REAL_AUDIO_GATE] ios_audio_session '
-        'headlessCiSim=$headlessCiSim route=$route devices=$devices',
+        'route=$route devices=$devices',
       );
     } catch (e) {
       // ignore: avoid_print
       print('[E131_REAL_AUDIO_GATE] ios_audio_session_error=$e');
     }
   }
+  // ignore: avoid_print
+  print('[E131_REAL_AUDIO_GATE] stage=player_creating');
   final player = Player(
     configuration: const PlayerConfiguration(logLevel: MPVLogLevel.v),
   );
-  if (headlessCiSim) {
-    final platform = player.platform;
-    if (platform is NativePlayer) {
-      // Headless GitHub Actions macOS VMs have no physical audio hardware;
-      // CoreAudio initialization fails or aborts Simulator under default ao.
-      // Setting ao=null in this explicit headless-CI mode still exercises real
-      // libmpv M4A demux, AAC decode, duration readback, and >=600ms playback
-      // advance. Physical speaker output is verified on real Windows/iOS devices.
-      await platform.setProperty('ao', 'null');
-    }
-  }
+  // ignore: avoid_print
+  print('[E131_REAL_AUDIO_GATE] stage=player_created');
   String? playbackError;
   final aoLogs = <String>[];
   final errSub = player.stream.error.listen((err) {
@@ -352,13 +351,29 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
     }
   });
   try {
+    final platformPre = player.platform;
+    if (platformPre is NativePlayer) {
+      try {
+        await platformPre.setProperty('cache-on-disk', 'no');
+      } catch (_) {}
+    }
+    // ignore: avoid_print
+    print('[E131_REAL_AUDIO_GATE] stage=open_start bytes=${m4aFile.lengthSync()}');
     await player.open(Media(m4aFile.path), play: true);
+    // ignore: avoid_print
+    print('[E131_REAL_AUDIO_GATE] stage=open_done');
     final deadline = DateTime.now().add(const Duration(seconds: 10));
     while (player.state.duration.inMilliseconds <= 0 &&
         playbackError == null &&
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 80));
     }
+    // ignore: avoid_print
+    print(
+      '[E131_REAL_AUDIO_GATE] stage=wait_done '
+      'durationMs=${player.state.duration.inMilliseconds} '
+      'error=$playbackError',
+    );
     if (playbackError != null &&
         playbackError!.contains('Could not open/initialize audio device')) {
       // ignore: avoid_print
@@ -402,14 +417,14 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
     // ignore: avoid_print
     print(
       '[E131_REAL_AUDIO_GATE] probe platform=${Platform.operatingSystem} '
-      'headlessCiSim=$headlessCiSim '
       'currentAo=$currentAo audioDevice=$audioDevice '
       'positionMs=${player.state.position.inMilliseconds} '
       'durationMs=${player.state.duration.inMilliseconds} '
       'error=$playbackError',
     );
     if (playbackError != null ||
-        (!headlessCiSim && (currentAo.isEmpty || currentAo == 'null')) ||
+        currentAo.isEmpty ||
+        currentAo == 'null' ||
         player.state.position.inMilliseconds < 600) {
       // ignore: avoid_print
       print('[E131_REAL_AUDIO_GATE] mpv_logs=${aoLogs.join(" | ")}');
@@ -419,17 +434,15 @@ Future<void> _verifyM4aPlayableWithRealMediaKit(File m4aFile) async {
       isNull,
       reason: 'CAS M4A playback reported error: $playbackError',
     );
-    if (!headlessCiSim) {
-      expect(
-        currentAo,
-        allOf(isNotEmpty, isNot('null')),
-        reason: 'mpv must have a real audio output driver (no ao=null)',
-      );
-    }
+    expect(
+      currentAo,
+      allOf(isNotEmpty, isNot('null')),
+      reason: 'mpv must have a real audio output driver (no ao=null)',
+    );
     expect(
       player.state.position.inMilliseconds,
       greaterThanOrEqualTo(600),
-      reason: 'CAS M4A playback position must advance during real decode/playback',
+      reason: 'CAS M4A playback position must advance through real audio out',
     );
     await player.stop();
   } finally {
@@ -991,7 +1004,12 @@ void main() {
         hostFormFactor: DeviceFormFactor.phone,
         animateDictationBreathing: false,
       );
-      addTearDown(restarted.dispose);
+      var restartedDisposed = false;
+      addTearDown(() async {
+        if (!restartedDisposed) {
+          await restarted.dispose();
+        }
+      });
 
       final clipsAfter =
           (await restarted.bundle.learningRecords.listClips(StudyLibraryId.en))
@@ -1025,6 +1043,13 @@ void main() {
         actualSha,
       );
       persistedCasM4aFile = persistedFile;
+
+      // Pump a couple frames so restarted's VideoController post-frame callback
+      // finishes before explicit disposal, avoiding dangling TextureSW teardown
+      // racing into Test #2 (#131 run 52715042312).
+      await _pumpFrames(tester, count: 2);
+      await restarted.dispose();
+      restartedDisposed = true;
 
       // Emit real structured evidence line to test stdout.
       // ignore: avoid_print

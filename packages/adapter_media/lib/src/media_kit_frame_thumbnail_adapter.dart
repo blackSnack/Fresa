@@ -719,6 +719,10 @@ final class MediaKitFrameThumbnailAdapter implements FrameThumbnailPort {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) {
+      await _disposeTail;
+      return;
+    }
     _disposed = true;
     _disposePool();
     _cache.clear();

@@ -1068,6 +1068,8 @@ List<Override> buildRootProviderOverrides({
   HostOperatingSystem? hostOs,
   DeviceFormFactor? hostFormFactor,
   DevicePreviewOverride? initialDebugDeviceOverride,
+  void Function(PlaybackTransportPort adapter)? onOwnedPlaybackTransportCreated,
+  void Function(FrameThumbnailPort adapter)? onOwnedFrameThumbnailPortCreated,
 }) {
   final effectiveBookmarks =
       securityBookmarkService ?? PlatformSecurityBookmarkService();
@@ -1171,6 +1173,7 @@ List<Override> buildRootProviderOverrides({
     frameThumbnailPortProvider.overrideWith((ref) {
       if (frameThumbnailPort != null) return frameThumbnailPort;
       final adapter = MediaKitFrameThumbnailAdapter();
+      onOwnedFrameThumbnailPortCreated?.call(adapter);
       ref.onDispose(() {
         unawaited(adapter.dispose());
       });
@@ -1194,6 +1197,7 @@ List<Override> buildRootProviderOverrides({
             unawaited(logger.info('[SMB_DIAG] $event'));
           },
         );
+        onOwnedPlaybackTransportCreated?.call(adapter);
         ref.onDispose(() {
           unawaited(adapter.dispose());
         });

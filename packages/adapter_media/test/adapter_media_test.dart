@@ -887,4 +887,71 @@ void main() {
       expect(bridge.currentState.position, const Duration(seconds: 2));
     });
   });
+
+  group('MediaKitFrameThumbnailAdapter idempotent dispose', () {
+    test('double dispose tears down each worker exactly once', () async {
+      var disposeCount = 0;
+      final adapter = MediaKitFrameThumbnailAdapter(
+        workerCount: 2,
+        workerFactory: ({required int maxWidth}) => _CountingDisposeWorker(
+          onDispose: () => disposeCount++,
+        ),
+      );
+      final src = MediaSourceHandle(
+        uri: '/tmp/idempotent.mkv',
+        scheme: MediaSourceScheme.local,
+      );
+      final res = await adapter.captureThumbnail(
+        FrameThumbnailRequest(
+          source: src,
+          position: const Duration(seconds: 1),
+          maxWidth: 160,
+        ),
+      );
+      expect(res.isOk, isTrue);
+
+      await Future.wait<void>(<Future<void>>[
+        adapter.dispose(),
+        adapter.dispose(),
+      ]);
+      await adapter.dispose();
+      expect(disposeCount, 1);
+    });
+  });
+}
+
+final class _CountingDisposeWorker implements HeadlessMediaWorkerBackend {
+  _CountingDisposeWorker({required this.onDispose});
+
+  final VoidCallback onDispose;
+
+  @override
+  String? get lastError => null;
+
+  @override
+  Future<void> open(MediaSourceHandle source, {bool preciseSeek = false}) async {}
+
+  @override
+  Future<Duration> waitForDuration(Duration timeout) async =>
+      const Duration(seconds: 10);
+
+  @override
+  Future<void> seek(Duration position) async {}
+
+  @override
+  Future<Uint8List?> screenshotJpeg({
+    bool waitForSeekFlush = false,
+    CancelToken? cancelToken,
+  }) async =>
+      Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xD9]);
+
+  @override
+  Future<List<PlaybackAudioTrack>> listAudioTracks() async =>
+      const <PlaybackAudioTrack>[];
+
+  @override
+  Future<void> dispose() async {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    onDispose();
+  }
 }

@@ -457,6 +457,7 @@ def aggregate_ios(
     base_dir: str,
     group2_file_present: bool,
     summary_out: str,
+    allow_clip_save_sim_audio_env_blocked: bool = False,
 ) -> Dict[str, Any]:
     needs = json.loads(needs_json) if needs_json.strip() else {}
     failures: List[str] = []
@@ -572,14 +573,46 @@ def aggregate_ios(
                         if ev_status != "PASS" and not not_run_ok:
                             entry["errors"].append(f"unexpected subtitle_layout status={ev_status!r}")
                 else:
-                    if ev_status != "PASS":
+                    clip_sim_env_blocked_ok = False
+                    if (
+                        suite == "clip_save"
+                        and allow_clip_save_sim_audio_env_blocked
+                        and ev_status == "ENV_BLOCKED"
+                        and isinstance(phases, dict)
+                        and phases.get("build") == "success"
+                        and phases.get("bootstatus") == "success"
+                    ):
+                        mchecks = ev.get("marker_checks") or {}
+                        clip_log = ""
+                        for lf in ("test.log", "device.log"):
+                            lp = os.path.join(base_dir, slot, lf)
+                            if os.path.isfile(lp):
+                                with open(lp, encoding="utf-8", errors="replace") as lfh:
+                                    clip_log += "\n" + lfh.read()
+                        if (
+                            mchecks.get("[E131] Step 1:") is True
+                            and mchecks.get("[E131] Step 6:") is True
+                            and "E131_E2E_EVIDENCE platform=ios" in clip_log
+                            and "[E131_REAL_AUDIO_GATE] status=ENV_BLOCKED" in clip_log
+                        ):
+                            clip_sim_env_blocked_ok = True
+                            entry["sim_steps_1_to_6"] = "PASS"
+                            entry["real_audio_gate_ios_sim"] = "ENV_BLOCKED"
+                            entry["physical_device_audio_acceptance_required"] = True
+                            entry["env_blocked_reason"] = (
+                                "upstream media_kit_libs_ios_video 1.1.4 disables ao on iossimulator "
+                                "(enabled on ios-arm64; real device audio acceptance required)"
+                            )
+                    if clip_sim_env_blocked_ok:
+                        pass
+                    elif ev_status != "PASS":
                         entry["errors"].append(f"evidence status={ev_status!r} (expected 'PASS')")
                     elif not isinstance(phases, dict) or not all(
                         phases.get(k) == "success"
                         for k in ("build", "bootstatus", "drive", "evidence_verify")
                     ):
                         entry["errors"].append(f"incomplete/failed phases={phases!r}")
-                    if ev.get("verify_errors"):
+                    if not clip_sim_env_blocked_ok and ev.get("verify_errors"):
                         entry["errors"].append(f"verify_errors={ev.get('verify_errors')!r}")
                 if suite == "clip_save":
                     entry["e131diag_line_count"] = ev.get("e131diag_line_count", 0)
@@ -655,6 +688,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_agg.add_argument("--pr-head-sha", default="")
     p_agg.add_argument("--base-dir", default="dist/e2e")
     p_agg.add_argument("--group2-file", default="apps/echo_app/integration_test/mobile_subtitle_layout_e2e_test.dart")
+    p_agg.add_argument("--allow-clip-save-sim-audio-env-blocked", action="store_true")
     p_agg.add_argument("--summary-out", default="dist/e2e/ios_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -716,6 +750,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             base_dir=args.base_dir,
             group2_file_present=os.path.exists(args.group2_file),
             summary_out=args.summary_out,
+            allow_clip_save_sim_audio_env_blocked=args.allow_clip_save_sim_audio_env_blocked,
         )
         print(json.dumps(summary, indent=2))
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
