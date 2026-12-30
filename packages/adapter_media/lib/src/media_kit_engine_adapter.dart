@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -23,9 +23,15 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     Duration loadWatchdogDelay = const Duration(seconds: 20),
     this.onRecoverableLog,
     this.onDiagnostic,
+    @visibleForTesting
+    Future<void> Function(int? width, int? height)?
+        setNativeOutputSizeOverride,
+    @visibleForTesting Future<void> Function()? redrawPausedFrameOverride,
   })  : _player = player ?? Player(),
         _throttler = PositionThrottler(interval: throttleInterval),
         _loadWatchdogDelay = loadWatchdogDelay,
+        _setNativeOutputSizeOverride = setNativeOutputSizeOverride,
+        _redrawPausedFrameOverride = redrawPausedFrameOverride,
         _ownsThumbnailPort = thumbnailPort == null,
         _thumbnailPort = thumbnailPort ?? MediaKitFrameThumbnailAdapter() {
     _renderSurface = MediaKitVideoRenderSurface(
@@ -78,45 +84,193 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
       }),
       _player.stream.position.listen(_onRawPosition),
       _player.stream.videoParams.listen((params) {
-        final aspect = _resolveAspectRatio(params);
-        if (aspect == null) return;
-        final current = _state.videoAspectRatio;
-        if (!_emittedFirstVideoForOpen) {
-          _emittedFirstVideoForOpen = true;
-          _emitDiag(
-            'mpv_first_video aspect=${aspect.toStringAsFixed(3)} '
-            'w=${params.w ?? 0} h=${params.h ?? 0}',
-          );
+        if (resolveDisplaySize(params) != null ||
+            resolveAspectRatio(params) != null) {
+          _receivedVideoParamsForOpen = true;
         }
-        if (current != null && (current - aspect).abs() <= 0.005) return;
-        _emitState(_state.copyWith(videoAspectRatio: aspect));
+        _onVideoParams(params);
       }),
       _player.stream.log.listen(_onPlayerLog),
     ]);
+    try {
+      _renderSurface.videoController.rect.addListener(_onNativeRectChanged);
+      _rectListenerAttached = true;
+    } catch (_) {
+      // Test doubles may omit VideoController.rect.
+    }
   }
 
-  static double? _resolveAspectRatio(VideoParams params) {
+  static const MethodChannel _videoOutputChannel =
+      MethodChannel('com.alexmercerind/media_kit_video');
+
+  static bool _swapsDisplayAxes(int? rotateDegrees) {
+    if (rotateDegrees == null) return false;
+    return (rotateDegrees % 180).abs() == 90;
+  }
+
+  /// Resolves display `(width, height)` in pixels accounting for anamorphic
+  /// `dw`/`dh` (falling back to `w`/`h`) and display rotation (`±90°`/`±270°`).
+  /// Treats `rotate == null` as `0°` (avoiding `media_kit_video`'s swap bug).
+  @visibleForTesting
+  static ({int width, int height})? resolveDisplaySize(VideoParams params) {
+    final int rawW;
+    final int rawH;
+    if ((params.dw ?? 0) > 0 && (params.dh ?? 0) > 0) {
+      rawW = params.dw!;
+      rawH = params.dh!;
+    } else if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
+      rawW = params.w!;
+      rawH = params.h!;
+    } else {
+      return null;
+    }
+    if (_swapsDisplayAxes(params.rotate)) {
+      return (width: rawH, height: rawW);
+    }
+    return (width: rawW, height: rawH);
+  }
+
+  /// Resolves display aspect ratio (`width / height`) accounting for
+  /// `params.aspect`, `dw/dh` (anamorphic SAR), `w/h`, and `rotate`
+  /// (`±90°`/`±270°` swap as reported by libmpv for rotated vertical videos).
+  @visibleForTesting
+  static double? resolveAspectRatio(VideoParams params) {
+    final swap = _swapsDisplayAxes(params.rotate);
     final direct = params.aspect;
     if (direct != null && direct.isFinite && direct > 0) {
-      return direct;
+      return swap ? (1.0 / direct) : direct;
     }
-    final dw = params.dw;
-    final dh = params.dh;
-    if (dw != null && dh != null && dw > 0 && dh > 0) {
-      return dw / dh;
-    }
-    final w = params.w;
-    final h = params.h;
-    if (w != null && h != null && w > 0 && h > 0) {
-      return w / h;
+    final size = resolveDisplaySize(params);
+    if (size != null) {
+      return size.width / size.height;
     }
     return null;
+  }
+
+  Future<void> _setNativeOutputSize(int? width, int? height) async {
+    if (_disposed) return;
+    final override = _setNativeOutputSizeOverride;
+    if (override != null) {
+      await override(width, height);
+      return;
+    }
+    try {
+      final handle = await _player.handle;
+      await _videoOutputChannel.invokeMethod<void>(
+        'VideoOutputManager.SetSize',
+        <String, String>{
+          'handle': handle.toString(),
+          'width': width?.toString() ?? 'null',
+          'height': height?.toString() ?? 'null',
+        },
+      );
+    } catch (_) {
+      // Platforms/tests without the native media_kit_video channel.
+    }
+  }
+
+  Future<void> _redrawPausedFrame() async {
+    if (_disposed) return;
+    final override = _redrawPausedFrameOverride;
+    if (override != null) {
+      await override();
+      return;
+    }
+    try {
+      await (_player.platform as dynamic).command(
+        const <String>['seek', '0', 'relative+exact'],
+      );
+    } catch (_) {
+      // Platforms without a native command bridge (tests/web).
+    }
+  }
+
+  void _onVideoParams(VideoParams params) {
+    final aspect = resolveAspectRatio(params);
+    final displaySize = resolveDisplaySize(params);
+    if (displaySize != null && _lastSyncedOutputSize != displaySize) {
+      _lastSyncedOutputSize = displaySize;
+      // Override media_kit_video's NativeVideoController listener, which
+      // erroneously swaps dw/dh when params.rotate is null and can retain a
+      // stale size from the previously opened video.
+      unawaited(_setNativeOutputSize(displaySize.width, displaySize.height));
+    }
+    if (aspect == null) return;
+    final current = _state.videoAspectRatio;
+    if (!_emittedFirstVideoForOpen) {
+      _emittedFirstVideoForOpen = true;
+      _emitDiag(
+        'mpv_first_video aspect=${aspect.toStringAsFixed(3)} '
+        'w=${params.w ?? 0} h=${params.h ?? 0} '
+        'rotate=${params.rotate ?? 0}',
+      );
+    }
+    if (current == null || (current - aspect).abs() > 0.005) {
+      _emitState(_state.copyWith(videoAspectRatio: aspect));
+    }
+    _maybeRedrawPausedFrameForMismatch();
+  }
+
+  void _onNativeRectChanged() {
+    _maybeRedrawPausedFrameForMismatch();
+  }
+
+  void _maybeRedrawPausedFrameForMismatch() {
+    if (_disposed ||
+        _isOpening ||
+        _state.isPlaying ||
+        _pausedRedrawInFlight ||
+        _pausedRedrawCountForOpen >= 2) {
+      return;
+    }
+    final Rect? rect;
+    try {
+      rect = _renderSurface.videoController.rect.value;
+    } catch (_) {
+      return;
+    }
+    final aspect = _state.videoAspectRatio;
+    if (rect == null ||
+        rect.width <= 1.0 ||
+        rect.height <= 1.0 ||
+        aspect == null ||
+        !aspect.isFinite ||
+        aspect <= 0) {
+      return;
+    }
+    final rectAspect = rect.width / rect.height;
+    final relError = (rectAspect - aspect).abs() / aspect;
+    if (relError <= 0.02) return;
+
+    final openGen = _openGeneration;
+    final targetSize = _lastSyncedOutputSize;
+    _pausedRedrawCountForOpen++;
+    _pausedRedrawInFlight = true;
+    unawaited(() async {
+      try {
+        if (targetSize != null) {
+          await _setNativeOutputSize(targetSize.width, targetSize.height);
+        }
+        if (_disposed ||
+            _isOpening ||
+            _state.isPlaying ||
+            openGen != _openGeneration) {
+          return;
+        }
+        await _redrawPausedFrame();
+      } finally {
+        _pausedRedrawInFlight = false;
+      }
+    }());
   }
 
   final Player _player;
   late final MediaKitVideoRenderSurface _renderSurface;
   final PositionThrottler _throttler;
   final Duration _loadWatchdogDelay;
+  final Future<void> Function(int? width, int? height)?
+      _setNativeOutputSizeOverride;
+  final Future<void> Function()? _redrawPausedFrameOverride;
   final void Function(PlayerLog log)? onRecoverableLog;
   final void Function(String event)? onDiagnostic;
   final AbLoopController _loopController = AbLoopController();
@@ -140,6 +294,12 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   String? _lastErrorText;
   bool _hasMidPlaybackLoopbackError = false;
   bool _emittedFirstVideoForOpen = false;
+  bool _rectListenerAttached = false;
+  bool _pausedRedrawInFlight = false;
+  int _pausedRedrawCountForOpen = 0;
+  bool _receivedVideoParamsForOpen = false;
+  VideoParams? _videoParamsBeforeOpen;
+  ({int width, int height})? _lastSyncedOutputSize;
   Timer? _loadWatchdog;
 
   void _emitDiag(String event) {
@@ -364,6 +524,11 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     _lastErrorText = null;
     _hasMidPlaybackLoopbackError = false;
     _emittedFirstVideoForOpen = false;
+    _pausedRedrawInFlight = false;
+    _pausedRedrawCountForOpen = 0;
+    _receivedVideoParamsForOpen = false;
+    _videoParamsBeforeOpen = _player.state.videoParams;
+    _lastSyncedOutputSize = null;
     _emitDiag(
       'mpv_open_start gen=$openGen scheme=${source.scheme.name} '
       '${_describeUriSanitized(source.uri)} initPosMs=${initialPosition.inMilliseconds}',
@@ -392,6 +557,12 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         gainDb: 0,
         preventClipping: true,
       );
+      if (openGen != _openGeneration) return _cancelledOpenResult;
+      // Clear any fixed pixel size retained by media_kit_video's VideoOutput
+      // from the previously opened media BEFORE frame #0 is decoded; passing
+      // 'null' directly also bypasses NativeVideoController.setSize()'s bug
+      // that re-sends stale videoParamsWidth/Height.
+      await _setNativeOutputSize(null, null);
       if (openGen != _openGeneration) return _cancelledOpenResult;
       // media_kit resets PlayerState inside stop(open: true) before open() returns.
       await _player.open(
@@ -425,6 +596,15 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         emitPosition: true,
       );
       _armLoadWatchdog(source.uri);
+      // Only adopt player.state.videoParams if it genuinely changed during
+      // open() (avoiding stale previous-media params since media_kit resets
+      // the stream without clearing state.videoParams).
+      final postOpenParams = _player.state.videoParams;
+      if (!_receivedVideoParamsForOpen &&
+          postOpenParams != _videoParamsBeforeOpen) {
+        _receivedVideoParamsForOpen = true;
+        _onVideoParams(postOpenParams);
+      }
       _emitDiag(
         'mpv_open_done gen=$openGen ok=true '
         'durationMs=${_player.state.duration.inMilliseconds} '
@@ -837,6 +1017,13 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
     ++_openGeneration;
     _isOpening = false;
     _loadWatchdog?.cancel();
+    if (_rectListenerAttached) {
+      _rectListenerAttached = false;
+      try {
+        _renderSurface.videoController.rect
+            .removeListener(_onNativeRectChanged);
+      } catch (_) {}
+    }
     for (final s in _subs) {
       await s.cancel();
     }

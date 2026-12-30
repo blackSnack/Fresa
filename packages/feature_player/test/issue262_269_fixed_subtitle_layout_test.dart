@@ -1048,5 +1048,63 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      '#335 pre-play and post-play video stage geometry match exactly for 9:16, 16:9, 4:3, 1:1, and 2.39:1 without needing play()',
+      (tester) async {
+        final ctx = await pumpPhonePlayer(
+          tester,
+          size: const Size(393, 852),
+          padding: const EdgeInsets.only(top: 59, bottom: 34),
+          videoAspectRatio: 16 / 9,
+          initialPositionMs: 0,
+        );
+        final stageFinder =
+            find.byKey(const ValueKey<String>('player_video_stage'));
+
+        const ratios = <({String label, double ratio, bool expectHeightClamped})>[
+          (label: '16:9', ratio: 16 / 9, expectHeightClamped: false),
+          (label: '9:16', ratio: 9 / 16, expectHeightClamped: true),
+          (label: '4:3', ratio: 4 / 3, expectHeightClamped: true),
+          (label: '1:1', ratio: 1.0, expectHeightClamped: true),
+          (label: '2.39:1', ratio: 2.39, expectHeightClamped: false),
+        ];
+
+        for (final entry in ratios) {
+          ctx.engine.setVideoAspectRatio(entry.ratio);
+          await ctx.engine.pause();
+          await tester.pumpAndSettle();
+          final prePlay = tester.getRect(stageFinder);
+          final preControls = captureControlTopYs(tester);
+
+          if (!entry.expectHeightClamped) {
+            expect(
+              prePlay.height,
+              closeTo(prePlay.width / entry.ratio, 1.0),
+              reason: '${entry.label} pre-play should match natural aspect',
+            );
+          } else {
+            expect(
+              prePlay.height,
+              greaterThan(prePlay.width / (16 / 9)),
+              reason: '${entry.label} pre-play should expand beyond 16:9 height',
+            );
+          }
+
+          await ctx.engine.play();
+          await tester.pumpAndSettle();
+          final postPlay = tester.getRect(stageFinder);
+          final postControls = captureControlTopYs(tester);
+
+          expect(
+            postPlay,
+            equals(prePlay),
+            reason: '${entry.label} video stage must not change size after play()',
+          );
+          expectZeroYShift(preControls, postControls, '#335 ${entry.label}');
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
