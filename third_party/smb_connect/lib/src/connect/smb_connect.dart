@@ -60,25 +60,77 @@ abstract class SmbConnect {
     }
   }
 
+  static Future<T> runHandshakePhases<T>({
+    required String host,
+    required Future<bool> Function() ensureConnected,
+    required Future<T> Function() setupSession,
+    required Future<void> Function() closeOnFailure,
+    Duration? connectTimeout,
+    Duration? sessionSetupTimeout,
+  }) async {
+    Future<void> safeClose() async {
+      try {
+        await closeOnFailure();
+      } catch (_) {}
+    }
+
+    try {
+      final connectFuture = ensureConnected();
+      final connected = connectTimeout == null
+          ? await connectFuture
+          : await connectFuture.timeout(
+              connectTimeout,
+              onTimeout: () => throw TimeoutException(
+                'SMB connect/negotiate timed out after '
+                '${connectTimeout.inMilliseconds}ms',
+                connectTimeout,
+              ),
+            );
+      if (!connected) {
+        throw "Can't connect to $host";
+      }
+      final setupFuture = setupSession();
+      return sessionSetupTimeout == null
+          ? await setupFuture
+          : await setupFuture.timeout(
+              sessionSetupTimeout,
+              onTimeout: () => throw TimeoutException(
+                'SMB session setup/auth timed out after '
+                '${sessionSetupTimeout.inMilliseconds}ms',
+                sessionSetupTimeout,
+              ),
+            );
+    } catch (_) {
+      await safeClose();
+      rethrow;
+    }
+  }
+
   static Future<SmbConnect> connect(
     Configuration config,
     // Credentials credentials,
     String host, {
     int port = SmbConstants.DEFAULT_PORT,
+    Duration? connectTimeout,
+    Duration? sessionSetupTimeout,
     Function(SmbConnect)? onDisconnect,
   }) async {
     SmbTransport transport = SmbTransport(config, host, port);
-    if (!await transport.ensureConnected()) {
-      throw "Can't connect to $host";
-    }
-    SmbConnect connect;
-    if (!transport.isSMB2()) {
-      connect = Smb1Connect(config, transport);
-    } else {
-      connect = Smb2Connect(config, transport);
-    }
-    final session = connect.initSession();
-    await session.setup();
+    final connect = await runHandshakePhases<SmbConnect>(
+      host: host,
+      connectTimeout: connectTimeout,
+      sessionSetupTimeout: sessionSetupTimeout,
+      ensureConnected: () => transport.ensureConnected(),
+      setupSession: () async {
+        final SmbConnect conn = !transport.isSMB2()
+            ? Smb1Connect(config, transport)
+            : Smb2Connect(config, transport);
+        final session = conn.initSession();
+        await session.setup();
+        return conn;
+      },
+      closeOnFailure: () => transport.close(),
+    );
 
     if (onDisconnect != null) {
       transport.onDisconnect = (_) {
