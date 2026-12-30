@@ -38,6 +38,9 @@ jobs:
   cold-build-once-dual-suite:
     runs-on: macos-15-intel
     timeout-minutes: 35
+    outputs:
+      cache_saved: ${{ steps.mark_cache_saved.outputs.cache_saved }}
+      sim_cache_key: ${{ steps.keys.outputs.sim_cache_key }}
     steps:
       - uses: actions/checkout@v4
 
@@ -172,10 +175,18 @@ jobs:
           ls -lh "$CACHE_DIR"
 
       - name: Save verified build bundle to actions/cache BEFORE tests (enables failed-run retry reuse)
+        id: save_bundle
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/echo-ci-artifacts/${{ steps.keys.outputs.sim_cache_key }}
           key: ${{ steps.keys.outputs.sim_cache_key }}-bench-${{ github.run_id }}
+
+      - name: Record cache_saved output before tests
+        id: mark_cache_saved
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "cache_saved=true" >> "$GITHUB_OUTPUT"
 
       - name: Prepare real audio/video fixtures (smb_align + playback_progress)
         id: prep_fixtures
@@ -352,6 +363,8 @@ jobs:
           }
 
           run_one_suite "smb_align"
+          xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
+          sleep 1
           run_one_suite "playback_progress"
 
           SMB_SEC=$(cat "$GITHUB_WORKSPACE/dist/bench_cold/smb_align/suite_sec.txt")
@@ -392,6 +405,7 @@ jobs:
 
   warm-retry-single-suite:
     needs: [cold-build-once-dual-suite]
+    if: always() && needs.cold-build-once-dual-suite.outputs.cache_saved == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
