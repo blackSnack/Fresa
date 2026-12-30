@@ -1,0 +1,913 @@
+#!/usr/bin/env python3
+"""Deterministic iOS Simulator launch + official `flutter drive --use-existing-app` runner.
+
+Why this exists (Run 52665211345 root-cause analysis against Flutter 3.50.3):
+- On `macos-15-intel` (iOS 18.5), `flutter drive --use-application-binary=Runner.app`
+  calls `IOSSimulator.startApp()` (`flutter_tools/lib/src/ios/simulators.dart:542`),
+  which passes `--disable-vm-service-publication` (`device.dart:1234`, disabling mDNS)
+  and waits SOLELY on a single `xcrun simctl spawn <UDID> log stream --style json`
+  subprocess started right before `simctl launch` with no readiness barrier.
+- In Run 52665211345, A.1 spent 159s before VM Service connected (test itself: 6s)
+  and exited with `lingering_process_group_after_exit`; A.2 and B.1 both showed a
+  white `Runner.app` launch screen and hung silently for 300s until our SIGTERM
+  killed `log stream`, producing the *symptom* message:
+  `Error waiting for a debug connection: The log reader failed unexpectedly`
+  `Application failed to start on attempt: 1`.
+- This helper replaces the opaque 300s black box with separate, bounded, observable
+  phases using Flutter's official `--use-existing-app=<vm_service_uri>` flag
+  (`flutter_tools/lib/src/commands/drive.dart:84, 373-394`):
+    1. Terminate stale bundle + reap stale `simctl spawn <UDID> log stream` processes
+       scoped strictly to `<UDID>`.
+    2. Bounded `xcrun simctl install` with exact `install_sec` measurement.
+    3. Launch via `xcrun simctl launch --console-pty` with Flutter 3.50.3's exact
+       simulator debug flags (preserving auth tokens; NO `--disable-service-auth-codes`),
+       capturing direct process stdout via PTY while polling bounded `log show --last 2m`
+       as fallback, and verifying real TCP reachability of the discovered port.
+    4. At most 1 clean bounded relaunch if attempt 1 fails to expose a reachable VM URI,
+       recording structured per-attempt diagnostics and `DiagnosticReports` hits.
+    5. Run `flutter drive --no-pub --use-existing-app=<uri>` with bounded timeout and
+       full process-group cleanup.
+
+Stdlib-only; portable for unit testing on POSIX/Windows (PTY execution requires POSIX).
+"""
+
+from __future__ import annotations
+
+import argparse
+import errno
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
+
+
+# Matches Flutter 3.50.3 `kVMServiceMessageRegExp` (`lib/src/vmservice.dart:48`).
+VM_SERVICE_URI_RE = re.compile(
+    r"The Dart VM service is listening on ((?:http|//)[a-zA-Z0-9:/=_\-\.\[\]]+)"
+)
+
+# Exact simulator debug launch flags from `DebuggingOptions.getIOSLaunchArguments`
+# (`flutter_tools/lib/src/device.dart:1229-1266`) when invoked by `flutter drive`
+# (`commands/drive.dart:231`: `startPausedDefault => true`).
+DEFAULT_SIM_LAUNCH_ARGS: Tuple[str, ...] = (
+    "--enable-dart-profiling",
+    "--disable-vm-service-publication",
+    "--start-paused",
+    "--enable-checked-mode",
+    "--verify-entry-points",
+)
+
+DEFAULT_BUNDLE_ID = "app.echospeak.echoApp"
+DEFAULT_DRIVER = "test_driver/integration_test.dart"
+
+
+def parse_vm_service_uri(text: str) -> Optional[str]:
+    """Extract and normalize the first Dart VM Service URI from log/stdout text."""
+    match = VM_SERVICE_URI_RE.search(text or "")
+    if not match:
+        return None
+    raw = match.group(1).strip()
+    if raw.startswith("//"):
+        raw = f"http:{raw}"
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.port:
+        return None
+    return raw
+
+
+def redact_vm_service_uri(uri: str) -> str:
+    """Keep scheme/host/port for logs while redacting the auth token path segment."""
+    parsed = urlparse(uri)
+    if not parsed.hostname or not parsed.port:
+        return "<invalid>"
+    has_token = bool(parsed.path.strip("/"))
+    suffix = "/<redacted>/" if has_token else "/"
+    return f"{parsed.scheme}://{parsed.hostname}:{parsed.port}{suffix}"
+
+
+def parse_log_show_vm_service_uri(stdout_text: str) -> Optional[str]:
+    """Parse `xcrun simctl spawn <udid> log show --style json` output for a VM Service URI."""
+    # Try JSON array parse first (standard `log show --style json` output).
+    stripped = (stdout_text or "").strip()
+    if stripped.startswith("["):
+        try:
+            items = json.loads(stripped)
+            if isinstance(items, list):
+                for item in reversed(items):
+                    if isinstance(item, dict):
+                        msg = str(item.get("eventMessage") or "")
+                        uri = parse_vm_service_uri(msg)
+                        if uri:
+                            return uri
+        except json.JSONDecodeError:
+            pass
+    # Fallback: scan lines (handles truncated JSON or plain text output).
+    for line in reversed((stdout_text or "").splitlines()):
+        uri = parse_vm_service_uri(line)
+        if uri:
+            return uri
+    return None
+
+
+def matches_stale_sim_log_stream(cmdline: str, udid: str) -> bool:
+    """Return True iff `cmdline` is a `simctl spawn <udid> log stream` process."""
+    target_udid = (udid or "").strip()
+    if not target_udid:
+        return False
+    tokens = cmdline.split()
+    if len(tokens) < 5:
+        return False
+    for tok in tokens:
+        base = os.path.basename(tok)
+        if base in ("ios_sim_drive.py", "proc_ops.py", "ios_e2e_harness.sh"):
+            return False
+    for idx in range(len(tokens) - 4):
+        if (
+            os.path.basename(tokens[idx]) == "simctl"
+            and tokens[idx + 1] == "spawn"
+            and tokens[idx + 2] == target_udid
+            and tokens[idx + 3] == "log"
+            and tokens[idx + 4] == "stream"
+        ):
+            return True
+    return False
+
+
+def build_sim_launch_command(
+    udid: str,
+    bundle_id: str,
+    launch_args: Sequence[str] = DEFAULT_SIM_LAUNCH_ARGS,
+    xcrun_bin: str = "xcrun",
+) -> List[str]:
+    return [xcrun_bin, "simctl", "launch", "--console-pty", udid, bundle_id, *launch_args]
+
+
+def build_log_show_command(
+    udid: str,
+    app_name: str = "Runner",
+    last_window: str = "2m",
+    xcrun_bin: str = "xcrun",
+) -> List[str]:
+    predicate = (
+        f'eventType = logEvent AND processImagePath ENDSWITH "{app_name}" '
+        'AND eventMessage CONTAINS "Dart VM service"'
+    )
+    return [
+        xcrun_bin,
+        "simctl",
+        "spawn",
+        udid,
+        "log",
+        "show",
+        "--last",
+        last_window,
+        "--style",
+        "json",
+        "--predicate",
+        predicate,
+    ]
+
+
+def build_flutter_drive_attach_command(
+    vm_service_uri: str,
+    udid: str,
+    target: str,
+    driver: str = DEFAULT_DRIVER,
+    flutter_bin: str = "flutter",
+    keep_app_running: bool = True,
+) -> List[str]:
+    cmd = [
+        flutter_bin,
+        "drive",
+        "--no-pub",
+        f"--use-existing-app={vm_service_uri}",
+        f"--driver={driver}",
+        f"--target={target}",
+    ]
+    if keep_app_running:
+        cmd.append("--keep-app-running")
+    cmd.extend(["-d", udid])
+    return cmd
+
+
+def check_tcp_reachable(uri: str, timeout_sec: float = 1.5) -> bool:
+    """Confirm the discovered VM Service loopback port actually accepts TCP connections."""
+    parsed = urlparse(uri)
+    host = parsed.hostname
+    port = parsed.port
+    if not host or not port:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout_sec):
+            return True
+    except OSError:
+        return False
+
+
+def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".ios_sim_drive_", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _log_stderr(msg: str) -> None:
+    sys.stderr.write(f"{msg}\n")
+    sys.stderr.flush()
+
+
+def _list_posix_processes() -> List[Tuple[int, int, str, str]]:
+    try:
+        out = subprocess.check_output(
+            ["ps", "-ww", "-eo", "pid=,pgid=,stat=,args="],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return []
+    rows: List[Tuple[int, int, str, str]] = []
+    for raw in out.splitlines():
+        parts = raw.strip().split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            pid, pgid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        rows.append((pid, pgid, parts[2], parts[3]))
+    return rows
+
+
+def _send_pgid_signal(pgid: int, sig: int) -> None:
+    if os.name != "posix" or pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
+
+
+def _pgid_alive(pgid: int) -> bool:
+    if os.name != "posix" or pgid <= 0:
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno != errno.ESRCH
+
+
+def _reap_proc_group(proc: Any, grace_sec: float = 5.0) -> None:
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    if os.name == "posix" and isinstance(pid, int) and pid > 0:
+        _send_pgid_signal(pid, signal.SIGTERM)
+        deadline = time.monotonic() + max(0.0, grace_sec)
+        while time.monotonic() < deadline:
+            if hasattr(proc, "poll"):
+                proc.poll()
+            if not _pgid_alive(pid):
+                return
+            time.sleep(0.05)
+        _send_pgid_signal(pid, signal.SIGKILL)
+        if hasattr(proc, "wait"):
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+    else:
+        try:
+            proc.terminate()
+            proc.wait(timeout=grace_sec)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def _find_recent_crash_reports(app_name: str, since_epoch: float) -> List[str]:
+    diag_dir = os.path.expanduser("~/Library/Logs/DiagnosticReports")
+    if not os.path.isdir(diag_dir):
+        return []
+    hits: List[str] = []
+    try:
+        for entry in sorted(os.listdir(diag_dir)):
+            if not (entry.endswith(".ips") or entry.endswith(".crash")):
+                continue
+            if app_name.lower() not in entry.lower():
+                continue
+            full = os.path.join(diag_dir, entry)
+            try:
+                if os.path.getmtime(full) >= since_epoch - 2.0:
+                    hits.append(entry)
+            except OSError:
+                continue
+    except OSError:
+        return []
+    return hits[:10]
+
+
+@dataclass
+class AttemptResult:
+    attempt: int
+    status: str  # "ok" | "timeout" | "exited_early" | "unreachable_port" | "error"
+    elapsed_sec: float = 0.0
+    vm_service_uri: Optional[str] = None
+    discovery_source: str = "none"  # "console_pty" | "log_show" | "none"
+    tcp_reachable: bool = False
+    exit_code: Optional[int] = None
+    stdout_tail: List[str] = field(default_factory=list)
+    crash_reports: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        return {
+            "attempt": self.attempt,
+            "status": self.status,
+            "elapsed_sec": round(self.elapsed_sec, 3),
+            "vm_service_uri_redacted": (
+                redact_vm_service_uri(self.vm_service_uri) if self.vm_service_uri else None
+            ),
+            "discovery_source": self.discovery_source,
+            "tcp_reachable": self.tcp_reachable,
+            "exit_code": self.exit_code,
+            "stdout_tail": self.stdout_tail[-40:],
+            "crash_reports": self.crash_reports,
+            "error": self.error,
+        }
+
+
+class SimOps:
+    """Injectable OS operations boundary so discovery/retry/fail-closed logic is unit-testable."""
+
+    def reap_stale_log_streams(self, udid: str) -> int:
+        if os.name != "posix":
+            return 0
+        rows = _list_posix_processes()
+        my_pid = os.getpid()
+        reaped = 0
+        for pid, _pgid, stat, cmdline in rows:
+            if pid == my_pid or stat.startswith("Z"):
+                continue
+            if matches_stale_sim_log_stream(cmdline, udid):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    reaped += 1
+                except OSError:
+                    pass
+        if reaped:
+            time.sleep(0.3)
+        return reaped
+
+    def terminate_app(self, udid: str, bundle_id: str, xcrun_bin: str = "xcrun") -> int:
+        try:
+            res = subprocess.run(
+                [xcrun_bin, "simctl", "terminate", udid, bundle_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15.0,
+            )
+            return res.returncode
+        except Exception:
+            return -1
+
+    def install_app(
+        self,
+        udid: str,
+        app_path: str,
+        timeout_sec: float,
+        xcrun_bin: str = "xcrun",
+    ) -> Tuple[int, float, str]:
+        t0 = time.monotonic()
+        try:
+            res = subprocess.run(
+                [xcrun_bin, "simctl", "install", udid, app_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout_sec,
+            )
+            return res.returncode, time.monotonic() - t0, (res.stdout or "").strip()
+        except subprocess.TimeoutExpired:
+            return 124, time.monotonic() - t0, f"simctl install timed out after {timeout_sec:.1f}s"
+
+    def launch_console_session(
+        self,
+        cmd: List[str],
+    ) -> Tuple[Any, Callable[[float], List[str]], Callable[[], None]]:
+        """Launch `simctl launch --console-pty` attached to a real POSIX PTY.
+
+        Returns (proc, drain_lines(timeout_sec), close_fn).
+        """
+        if os.name != "posix":
+            raise RuntimeError("PTY launch requires POSIX (macOS CI runner).")
+        import pty
+        import select
+
+        master_fd, slave_fd = pty.openpty()
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            start_new_session=True,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        buf = bytearray()
+
+        def drain_lines(timeout_sec: float) -> List[str]:
+            lines: List[str] = []
+            try:
+                ready, _, _ = select.select([master_fd], [], [], max(0.0, timeout_sec))
+            except (OSError, ValueError):
+                return lines
+            if not ready:
+                return lines
+            try:
+                chunk = os.read(master_fd, 65536)
+            except OSError:
+                return lines
+            if not chunk:
+                return lines
+            buf.extend(chunk)
+            while b"\n" in buf:
+                raw_line, rest = buf.split(b"\n", 1)
+                del buf[:]
+                buf.extend(rest)
+                lines.append(raw_line.decode("utf-8", errors="replace").rstrip("\r"))
+            return lines
+
+        def close_fn() -> None:
+            _reap_proc_group(proc, grace_sec=5.0)
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+
+        return proc, drain_lines, close_fn
+
+    def query_log_show(
+        self,
+        udid: str,
+        app_name: str,
+        timeout_sec: float = 10.0,
+        xcrun_bin: str = "xcrun",
+    ) -> Optional[str]:
+        cmd = build_log_show_command(udid, app_name=app_name, xcrun_bin=xcrun_bin)
+        try:
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=timeout_sec,
+            )
+            if res.returncode == 0:
+                return parse_log_show_vm_service_uri(res.stdout or "")
+            return None
+        except Exception:
+            return None
+
+    def tcp_reachable(self, uri: str) -> bool:
+        return check_tcp_reachable(uri, timeout_sec=1.5)
+
+    def find_crash_reports(self, app_name: str, since_epoch: float) -> List[str]:
+        return _find_recent_crash_reports(app_name, since_epoch)
+
+    def run_flutter_drive(
+        self,
+        cmd: List[str],
+        timeout_sec: float,
+        grace_sec: float,
+    ) -> Tuple[int, bool, float]:
+        """Run `flutter drive --use-existing-app=...` streaming stdout/stderr live."""
+        t0 = time.monotonic()
+        popen_kwargs: Dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "stdin": subprocess.DEVNULL,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+
+        def _pump() -> None:
+            assert proc.stdout is not None
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                sys.stdout.write(line.decode("utf-8", errors="replace"))
+                sys.stdout.flush()
+
+        pump_thread = threading.Thread(target=_pump, daemon=True)
+        pump_thread.start()
+
+        timed_out = False
+        deadline = time.monotonic() + max(1.0, timeout_sec)
+        while proc.poll() is None:
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.1)
+
+        if timed_out:
+            _log_stderr(
+                f"[IOS_SIM_DRIVE] flutter drive timed out after {timeout_sec:.1f}s; reaping process group"
+            )
+            _reap_proc_group(proc, grace_sec=grace_sec)
+            pump_thread.join(timeout=2.0)
+            return 124, True, time.monotonic() - t0
+
+        rc = proc.returncode if proc.returncode is not None else 1
+        # Reap any lingering children left in the drive process group (A.1 observed this!).
+        _reap_proc_group(proc, grace_sec=grace_sec)
+        pump_thread.join(timeout=2.0)
+        return rc, False, time.monotonic() - t0
+
+
+def discover_vm_service_attempt(
+    *,
+    ops: SimOps,
+    attempt: int,
+    udid: str,
+    bundle_id: str,
+    app_name: str,
+    launch_timeout_sec: float,
+    log_show_interval_sec: float = 2.0,
+    log_show_initial_delay_sec: float = 3.0,
+    xcrun_bin: str = "xcrun",
+) -> Tuple[AttemptResult, Optional[Callable[[], None]]]:
+    """Launch app via `--console-pty` and discover a TCP-reachable VM Service URI.
+
+    On success, returns `(AttemptResult(status="ok", ...), close_session_fn)` so the
+    caller keeps the app alive while `flutter drive --use-existing-app` runs.
+    On failure, cleans up the session immediately and returns `(result, None)`.
+    """
+    t0 = time.monotonic()
+    wall_start = time.time()
+    launch_cmd = build_sim_launch_command(udid, bundle_id, xcrun_bin=xcrun_bin)
+    _log_stderr(
+        f"[IOS_SIM_DRIVE] attempt={attempt} launching {bundle_id} on {udid} via --console-pty"
+    )
+    try:
+        proc, drain_lines, close_fn = ops.launch_console_session(launch_cmd)
+    except Exception as exc:
+        return (
+            AttemptResult(
+                attempt=attempt,
+                status="error",
+                elapsed_sec=time.monotonic() - t0,
+                error=f"launch_console_failed: {exc}",
+            ),
+            None,
+        )
+
+    stdout_lines: List[str] = []
+    deadline = t0 + max(1.0, launch_timeout_sec)
+    next_log_show = t0 + log_show_initial_delay_sec
+    discovered_uri: Optional[str] = None
+    discovery_source = "none"
+
+    try:
+        while time.monotonic() < deadline:
+            new_lines = drain_lines(0.25)
+            for line in new_lines:
+                stdout_lines.append(line)
+                if len(stdout_lines) > 200:
+                    del stdout_lines[:-200]
+                if discovered_uri is None:
+                    uri = parse_vm_service_uri(line)
+                    if uri:
+                        discovered_uri = uri
+                        discovery_source = "console_pty"
+                        break
+
+            if discovered_uri is None and time.monotonic() >= next_log_show:
+                next_log_show = time.monotonic() + log_show_interval_sec
+                fallback_uri = ops.query_log_show(udid, app_name=app_name, xcrun_bin=xcrun_bin)
+                if fallback_uri:
+                    discovered_uri = fallback_uri
+                    discovery_source = "log_show"
+
+            if discovered_uri is not None:
+                reachable = ops.tcp_reachable(discovered_uri)
+                if reachable:
+                    elapsed = time.monotonic() - t0
+                    _log_stderr(
+                        f"[IOS_SIM_DRIVE] attempt={attempt} discovered VM Service via "
+                        f"{discovery_source} at {redact_vm_service_uri(discovered_uri)} "
+                        f"in {elapsed:.2f}s (tcp_reachable=true)"
+                    )
+                    return (
+                        AttemptResult(
+                            attempt=attempt,
+                            status="ok",
+                            elapsed_sec=elapsed,
+                            vm_service_uri=discovered_uri,
+                            discovery_source=discovery_source,
+                            tcp_reachable=True,
+                            stdout_tail=stdout_lines[-40:],
+                        ),
+                        close_fn,
+                    )
+                # Port was not yet reachable (or stale); reject and fail this attempt cleanly.
+                elapsed = time.monotonic() - t0
+                _log_stderr(
+                    f"[IOS_SIM_DRIVE] attempt={attempt} discovered URI "
+                    f"{redact_vm_service_uri(discovered_uri)} via {discovery_source} "
+                    f"but TCP unreachable"
+                )
+                crashes = ops.find_crash_reports(app_name, wall_start)
+                close_fn()
+                ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+                return (
+                    AttemptResult(
+                        attempt=attempt,
+                        status="unreachable_port",
+                        elapsed_sec=elapsed,
+                        vm_service_uri=discovered_uri,
+                        discovery_source=discovery_source,
+                        tcp_reachable=False,
+                        stdout_tail=stdout_lines[-40:],
+                        crash_reports=crashes,
+                        error="discovered VM Service TCP port was unreachable",
+                    ),
+                    None,
+                )
+
+            exit_code = proc.poll()
+            if exit_code is not None:
+                # Drain any final lines buffered before checking fallback `log show`.
+                for line in drain_lines(0.05):
+                    stdout_lines.append(line)
+                    uri = parse_vm_service_uri(line)
+                    if uri:
+                        discovered_uri = uri
+                        discovery_source = "console_pty"
+                        break
+                if discovered_uri is not None and ops.tcp_reachable(discovered_uri):
+                    return (
+                        AttemptResult(
+                            attempt=attempt,
+                            status="ok",
+                            elapsed_sec=time.monotonic() - t0,
+                            vm_service_uri=discovered_uri,
+                            discovery_source=discovery_source,
+                            tcp_reachable=True,
+                            stdout_tail=stdout_lines[-40:],
+                        ),
+                        close_fn,
+                    )
+                crashes = ops.find_crash_reports(app_name, wall_start)
+                close_fn()
+                return (
+                    AttemptResult(
+                        attempt=attempt,
+                        status="exited_early",
+                        elapsed_sec=time.monotonic() - t0,
+                        exit_code=exit_code,
+                        stdout_tail=stdout_lines[-40:],
+                        crash_reports=crashes,
+                        error=f"simctl launch exited early with code {exit_code} before emitting VM Service URI",
+                    ),
+                    None,
+                )
+
+        crashes = ops.find_crash_reports(app_name, wall_start)
+        close_fn()
+        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        return (
+            AttemptResult(
+                attempt=attempt,
+                status="timeout",
+                elapsed_sec=time.monotonic() - t0,
+                stdout_tail=stdout_lines[-40:],
+                crash_reports=crashes,
+                error=f"VM Service URI not discovered within {launch_timeout_sec:.1f}s (console_pty + log_show)",
+            ),
+            None,
+        )
+    except BaseException:
+        close_fn()
+        ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        raise
+
+
+def execute_ios_sim_drive(
+    *,
+    udid: str,
+    app_path: str,
+    target: str,
+    driver: str = DEFAULT_DRIVER,
+    bundle_id: str = DEFAULT_BUNDLE_ID,
+    app_name: str = "Runner",
+    install_timeout_sec: float = 120.0,
+    launch_timeout_sec: float = 120.0,
+    drive_timeout_sec: float = 240.0,
+    grace_sec: float = 15.0,
+    max_attempts: int = 2,
+    summary_json_path: Optional[str] = None,
+    keep_app_running: bool = True,
+    xcrun_bin: str = "xcrun",
+    flutter_bin: str = "flutter",
+    ops: Optional[SimOps] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """Run full install -> launch/discover -> attach `flutter drive` -> cleanup flow."""
+    active_ops = ops or SimOps()
+    t_total = time.monotonic()
+    summary: Dict[str, Any] = {
+        "schema_version": 1,
+        "udid": udid,
+        "bundle_id": bundle_id,
+        "target": target,
+        "driver": driver,
+        "status": "failed",
+        "stale_log_streams_reaped": 0,
+        "install_sec": None,
+        "install_exit_code": None,
+        "discovery_sec": None,
+        "discovery_source": "none",
+        "vm_service_uri_redacted": None,
+        "vm_service_port": None,
+        "tcp_reachable": False,
+        "attempts": [],
+        "drive_sec": None,
+        "drive_exit_code": None,
+        "drive_timed_out": False,
+        "error": None,
+    }
+
+    def _finalize(rc: int) -> Tuple[int, Dict[str, Any]]:
+        summary["total_sec"] = round(time.monotonic() - t_total, 3)
+        if summary_json_path:
+            _atomic_write_json(summary_json_path, summary)
+        return rc, summary
+
+    # Step 1: Pre-clean stale app and per-UDID stale log streams.
+    reaped = active_ops.reap_stale_log_streams(udid)
+    summary["stale_log_streams_reaped"] = reaped
+    active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+
+    # Step 2: Bounded install of prebuilt Runner.app.
+    _log_stderr(f"[IOS_SIM_DRIVE] installing {app_path} on {udid}")
+    inst_rc, inst_sec, inst_out = active_ops.install_app(
+        udid, app_path, timeout_sec=install_timeout_sec, xcrun_bin=xcrun_bin
+    )
+    summary["install_sec"] = round(inst_sec, 3)
+    summary["install_exit_code"] = inst_rc
+    if inst_rc != 0:
+        summary["error"] = f"simctl install failed (rc={inst_rc}): {inst_out[:500]}"
+        _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+        return _finalize(inst_rc if inst_rc != 0 else 1)
+
+    # Step 3: Launch via --console-pty (+ bounded `log show` fallback), max `max_attempts`.
+    active_close: Optional[Callable[[], None]] = None
+    discovered: Optional[AttemptResult] = None
+    attempts_list: List[AttemptResult] = []
+    for attempt in range(1, max(1, max_attempts) + 1):
+        if attempt > 1:
+            active_ops.reap_stale_log_streams(udid)
+            active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        res, close_fn = discover_vm_service_attempt(
+            ops=active_ops,
+            attempt=attempt,
+            udid=udid,
+            bundle_id=bundle_id,
+            app_name=app_name,
+            launch_timeout_sec=launch_timeout_sec,
+            xcrun_bin=xcrun_bin,
+        )
+        attempts_list.append(res)
+        if res.status == "ok" and res.vm_service_uri:
+            discovered = res
+            active_close = close_fn
+            break
+
+    summary["attempts"] = [a.to_public_dict() for a in attempts_list]
+    if discovered is None or not discovered.vm_service_uri:
+        last_err = attempts_list[-1].error if attempts_list else "no attempts executed"
+        summary["error"] = f"failed to discover reachable VM Service URI: {last_err}"
+        _log_stderr(f"[IOS_SIM_DRIVE] ERROR: {summary['error']}")
+        return _finalize(124)
+
+    parsed_uri = urlparse(discovered.vm_service_uri)
+    summary["discovery_sec"] = round(discovered.elapsed_sec, 3)
+    summary["discovery_source"] = discovered.discovery_source
+    summary["vm_service_uri_redacted"] = redact_vm_service_uri(discovered.vm_service_uri)
+    summary["vm_service_port"] = parsed_uri.port
+    summary["tcp_reachable"] = discovered.tcp_reachable
+
+    # Step 4: Attach via official `flutter drive --use-existing-app=<uri>` and run test.
+    drive_cmd = build_flutter_drive_attach_command(
+        vm_service_uri=discovered.vm_service_uri,
+        udid=udid,
+        target=target,
+        driver=driver,
+        flutter_bin=flutter_bin,
+        keep_app_running=keep_app_running,
+    )
+    _log_stderr(
+        f"[IOS_SIM_DRIVE] attaching flutter drive --use-existing-app="
+        f"{redact_vm_service_uri(discovered.vm_service_uri)} target={target}"
+    )
+    try:
+        drive_rc, timed_out, drive_sec = active_ops.run_flutter_drive(
+            drive_cmd,
+            timeout_sec=drive_timeout_sec,
+            grace_sec=grace_sec,
+        )
+    finally:
+        if active_close is not None:
+            active_close()
+        active_ops.terminate_app(udid, bundle_id, xcrun_bin=xcrun_bin)
+        active_ops.reap_stale_log_streams(udid)
+
+    summary["drive_sec"] = round(drive_sec, 3)
+    summary["drive_exit_code"] = drive_rc
+    summary["drive_timed_out"] = timed_out
+    if timed_out:
+        summary["status"] = "timeout"
+        summary["error"] = f"flutter drive timed out after {drive_timeout_sec:.1f}s"
+        return _finalize(124)
+    if drive_rc != 0:
+        summary["status"] = "failed"
+        summary["error"] = f"flutter drive exited with code {drive_rc}"
+        return _finalize(drive_rc)
+
+    summary["status"] = "ok"
+    return _finalize(0)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="ios_sim_drive.py")
+    p.add_argument("--udid", required=True)
+    p.add_argument("--app-path", required=True)
+    p.add_argument("--target", required=True)
+    p.add_argument("--driver", default=DEFAULT_DRIVER)
+    p.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
+    p.add_argument("--app-name", default="Runner")
+    p.add_argument("--install-timeout", type=float, default=120.0)
+    p.add_argument("--launch-timeout", type=float, default=120.0)
+    p.add_argument("--drive-timeout", type=float, default=240.0)
+    p.add_argument("--grace", type=float, default=15.0)
+    p.add_argument("--max-attempts", type=int, default=2)
+    p.add_argument("--summary-json", default="")
+    p.add_argument("--no-keep-app-running", action="store_true")
+    p.add_argument("--xcrun-bin", default="xcrun")
+    p.add_argument("--flutter-bin", default="flutter")
+    return p
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = _build_parser().parse_args(argv)
+    rc, _summary = execute_ios_sim_drive(
+        udid=args.udid,
+        app_path=args.app_path,
+        target=args.target,
+        driver=args.driver,
+        bundle_id=args.bundle_id,
+        app_name=args.app_name,
+        install_timeout_sec=args.install_timeout,
+        launch_timeout_sec=args.launch_timeout,
+        drive_timeout_sec=args.drive_timeout,
+        grace_sec=args.grace,
+        max_attempts=args.max_attempts,
+        summary_json_path=args.summary_json or None,
+        keep_app_running=not args.no_keep_app_running,
+        xcrun_bin=args.xcrun_bin,
+        flutter_bin=args.flutter_bin,
+    )
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
