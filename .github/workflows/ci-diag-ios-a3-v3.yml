@@ -364,18 +364,7 @@ jobs:
 
           if [ "$VERIFY_RC" = "0" ]; then
             # Extra fail-closed guard: widget_09!=10 AND sim_09!=10
-            python3 - "$OUT_DIR" <<'PY' || VERIFY_RC=1
-import hashlib, os, sys
-d = sys.argv[1]
-def h(name):
-    p = os.path.join(d, name)
-    return hashlib.sha256(open(p, "rb").read()).hexdigest() if os.path.isfile(p) else ""
-w9, w10 = h("widget_09_landscape_fullscreen_visible.png"), h("widget_10_landscape_fullscreen_hidden.png")
-s9, s10 = h("sim_09_landscape_fullscreen_visible.png"), h("sim_10_landscape_fullscreen_hidden.png")
-print(f"[A3_SHOT_HASH] w9={w9[:12]} w10={w10[:12]} s9={s9[:12]} s10={s10[:12]}")
-assert w9 and w10 and w9 != w10, "widget_09/10 missing or identical"
-assert s9 and s10 and s9 != s10, "sim_09/10 missing or identical"
-PY
+            python3 -c 'import hashlib,os,sys; d=sys.argv[1]; h=lambda n: hashlib.sha256(open(os.path.join(d,n),"rb").read()).hexdigest() if os.path.isfile(os.path.join(d,n)) else ""; w9,w10=h("widget_09_landscape_fullscreen_visible.png"),h("widget_10_landscape_fullscreen_hidden.png"); s9,s10=h("sim_09_landscape_fullscreen_visible.png"),h("sim_10_landscape_fullscreen_hidden.png"); print(f"[A3_SHOT_HASH] w9={w9[:12]} w10={w10[:12]} s9={s9[:12]} s10={s10[:12]}"); assert w9 and w10 and w9!=w10, "widget_09/10 missing or identical"; assert s9 and s10 and s9!=s10, "sim_09/10 missing or identical"' "$OUT_DIR" || VERIFY_RC=1
           fi
           VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
           exit "$VERIFY_RC"
