@@ -1,0 +1,140 @@
+name: Diagnostic-Only iOS Boot/Launch Probe (Temporary)
+
+# TEMPORARY SINGLE-JOB DIAGNOSTIC WORKFLOW (Ref #313):
+# - Scope: diagnostic-only-ios-boot-launch (replaces_required_ci: false).
+# - Triggers ONLY on push to `diag/ios-boot-launch-1819af9` (never triggers
+#   ci.yml, ci-integration-rehearsal.yml, ci-ab-sim-boot.yml,
+#   e131-audio-probe.yml, or release.yml).
+# - Does NOT touch master, formal CI workflows, Release permissions, or product code.
+# - Measures cold build (Simulator off), boot/bootstatus, post-boot CPU/IO,
+#   standalone simctl install, whether `flutter drive` re-installs Runner.app,
+#   launch / log stream / VM URL / connect, and real business start under the
+#   original 300s `flutter drive` budget.
+on:
+  push:
+    branches:
+      - 'diag/ios-boot-launch-1819af9'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diag-ios-boot-launch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  diag-ios-boot-launch:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Verify exact checkout SHA and scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHECKOUT_SHA=$(git rev-parse HEAD)
+          TREE_SHA=$(git rev-parse 'HEAD^{tree}')
+          test "$CHECKOUT_SHA" = "$GITHUB_SHA"
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
+          echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
+          echo "DIAG_SCOPE=diagnostic-only-ios-boot-launch"
+          echo "DIAG_REPLACES_REQUIRED_CI=false"
+          echo "CHECKOUT_SHA=$CHECKOUT_SHA TREE_SHA=$TREE_SHA"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Restore imageio-ffmpeg cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/Library/Caches/pip
+            ~/.cache/echo-ffmpeg-venv
+          key: macos-15-intel-imageio-ffmpeg-v1
+
+      - name: Bootstrap workspace
+        run: flutter pub get
+
+      - name: Prepare smb_align MKV fixture (no Simulator boot)
+        id: prep_fixture
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          T0=$(date +%s)
+          FIX_DIR="$RUNNER_TEMP/echo_diag_fixtures"
+          mkdir -p "$FIX_DIR"
+          if command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG=$(command -v ffmpeg)
+          else
+            VENV_DIR="$HOME/.cache/echo-ffmpeg-venv"
+            if ! FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)' 2>/dev/null); then
+              rm -rf "$VENV_DIR"
+              python3 -m venv "$VENV_DIR"
+              "$VENV_DIR/bin/pip" install --quiet imageio-ffmpeg
+              FFMPEG=$("$VENV_DIR/bin/python" -c 'import imageio_ffmpeg, os; p=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(p); print(p)')
+            fi
+          fi
+          test -x "$FFMPEG"
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s4.wav" "Even when the video uses Dolby Digital five point one audio."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s5.wav" "Aperiodic dialogue pauses let the aligner lock onto one unique peak."
+          say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s6.wav" "Thank you for listening carefully to this alignment test."
+          for f in s1 s2 s3 s4 s5 s6; do
+            test -s "$FIX_DIR/$f.wav"
+          done
+          "$FFMPEG" -y -v error \
+            -f lavfi -i "color=c=black:s=320x180:r=24:d=40" \
+            -f lavfi -i "anullsrc=r=48000:cl=5.1:d=40" \
+            -i "$FIX_DIR/s1.wav" -i "$FIX_DIR/s2.wav" -i "$FIX_DIR/s3.wav" -i "$FIX_DIR/s4.wav" -i "$FIX_DIR/s5.wav" -i "$FIX_DIR/s6.wav" \
+            -filter_complex "[2:a]aresample=48000,adelay=2000:all=1[a1];[3:a]aresample=48000,adelay=6800:all=1[a2];[4:a]aresample=48000,adelay=13500:all=1[a3];[5:a]aresample=48000,adelay=17600:all=1[a4];[6:a]aresample=48000,adelay=26500:all=1[a5];[7:a]aresample=48000,adelay=32000:all=1[a6];[a1][a2][a3][a4][a5][a6]amix=inputs=6:duration=longest:normalize=0,aformat=channel_layouts=5.1[speech51]" \
+            -map 0:v:0 -map "[speech51]" -map 1:a:0 \
+            -c:v mpeg4 -q:v 10 -t 40 \
+            -c:a:0 ac3 -b:a:0 384k -metadata:s:a:0 language=eng -metadata:s:a:0 title="English DD5.1" \
+            -c:a:1 aac -b:a:1 96k -metadata:s:a:1 language=und -metadata:s:a:1 title="Commentary Silent" \
+            "$FIX_DIR/echo_ios_dd51.mkv"
+          test -s "$FIX_DIR/echo_ios_dd51.mkv"
+          echo "DIAG_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+          echo "Prepared diag fixture in $(( $(date +%s) - T0 ))s"
+
+      - name: Run diagnostic-only iOS boot/install/launch/VM timing probe
+        id: run_diag
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/diag_ios_boot_launch"
+          mkdir -p "$OUT_DIR"
+          HTTP_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$DIAG_FIXTURE_DIR" >"$OUT_DIR/http_server.log" 2>&1 &
+          HTTP_PID=$!
+          cleanup() {
+            local rc=$?
+            kill "$HTTP_PID" >/dev/null 2>&1 || true
+            wait "$HTTP_PID" >/dev/null 2>&1 || true
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          bash "$GITHUB_WORKSPACE/tool/ci/diag_ios_boot_launch.sh" \
+            --target "integration_test/smb_align_and_proxy_e2e_test.dart" \
+            --out-dir "$OUT_DIR" \
+            --fixture-url "http://127.0.0.1:${HTTP_PORT}/echo_ios_dd51.mkv" \
+            --drive-timeout-sec 300
+
+      - name: Upload diagnostic-only boot/launch evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-diag-ios-boot-launch-${{ env.SHORT_SHA || github.run_id }}
+          path: dist/diag_ios_boot_launch/
+          if-no-files-found: warn
+          retention-days: 7
