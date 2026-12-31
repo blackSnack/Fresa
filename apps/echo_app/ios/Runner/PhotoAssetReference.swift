@@ -90,6 +90,17 @@ enum PhotoAssetReference {
     }
   }
 
+  static func cleanupOrphanedTempExports() {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory
+    guard let items = try? fm.contentsOfDirectory(
+      at: tmp, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+    ) else { return }
+    for url in items where url.lastPathComponent.hasPrefix("echo_ph_") {
+      try? fm.removeItem(at: url)
+    }
+  }
+
   private static func exportCompositionToTemp(
     asset: AVAsset,
     completion: @escaping ([String: Any]) -> Void

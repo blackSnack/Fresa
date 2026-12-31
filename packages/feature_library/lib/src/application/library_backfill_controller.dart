@@ -61,6 +61,18 @@ final class LibraryBackfillState {
 /// Reuses [LibraryUiActions.backfillEntry] (backed by
 /// `libraryMetadataBackfillerProvider`) without introducing a parallel task
 /// manager or synthetic progress timers.
+/// Durable store tracking in-flight and quarantined metadata backfill keys
+/// across process restarts so a native crash or Jetsam kill mid-probe cannot
+/// trap the app in an endless startup crash loop (#334).
+abstract interface class LibraryBackfillQuarantineStore {
+  Set<String> readInFlightKeys(String libraryCode);
+  Set<String> readQuarantinedKeys(String libraryCode);
+  Future<void> markInFlight(String libraryCode, String key);
+  Future<void> clearInFlight(String libraryCode, String key);
+  Future<void> quarantine(String libraryCode, String key);
+  Future<void> remove(String libraryCode, String key);
+}
+
 final class LibraryBackfillController
     extends StateNotifier<LibraryBackfillState> {
   LibraryBackfillController({
@@ -68,20 +80,24 @@ final class LibraryBackfillController
     required LibraryUiActions Function() readActions,
     required void Function(String coverHash) onInvalidateCover,
     required void Function() onRefreshLibrary,
+    LibraryBackfillQuarantineStore? quarantineStore,
   })  : _readActions = readActions,
         _onInvalidateCover = onInvalidateCover,
         _onRefreshLibrary = onRefreshLibrary,
+        _quarantineStore = quarantineStore,
         _activeLibraryCode = initialLibraryCode,
         super(LibraryBackfillState(libraryCode: initialLibraryCode));
 
   final LibraryUiActions Function() _readActions;
   final void Function(String coverHash) _onInvalidateCover;
   final void Function() _onRefreshLibrary;
+  final LibraryBackfillQuarantineStore? _quarantineStore;
 
   final Map<String, Set<String>> _attemptedKeysByLibrary =
       <String, Set<String>>{};
   final Map<String, Map<String, LibraryBackfillPhase>> _phasesByLibrary =
       <String, Map<String, LibraryBackfillPhase>>{};
+  final Set<String> _recoveredLibraries = <String>{};
 
   String _activeLibraryCode;
   int _generation = 0;
@@ -148,6 +164,7 @@ final class LibraryBackfillController
       targetLibrary,
       () => <String>{},
     );
+    _recoverQuarantinedKeysIfNeeded(targetLibrary, attempted, entries);
     final generation = _generation;
     final cancelToken = _activeCancelToken;
 
@@ -173,6 +190,7 @@ final class LibraryBackfillController
           attempted.remove(key);
           return;
         }
+        var markedInFlight = false;
         try {
           final coverHash = entry.coverBlobHash;
           final coverPresent = coverHash != null &&
@@ -206,6 +224,12 @@ final class LibraryBackfillController
               entryId: entry.id,
               phase: LibraryBackfillPhase.processing,
             );
+          }
+
+          final store = _quarantineStore;
+          if (store != null) {
+            await store.markInFlight(targetLibrary, key);
+            markedInFlight = true;
           }
 
           var refreshedByPartial = false;
@@ -257,8 +281,50 @@ final class LibraryBackfillController
             entryId: entry.id,
             phase: LibraryBackfillPhase.failed,
           );
+        } finally {
+          if (markedInFlight) {
+            try {
+              await _quarantineStore?.clearInFlight(targetLibrary, key);
+            } catch (_) {
+              // Best-effort cleanup must never block library rendering.
+            }
+          }
         }
       });
+    }
+  }
+
+  /// Promotes any in-flight keys left behind by a previous crashed/Jetsam'd
+  /// process into persistent quarantine and skips re-probing them on startup.
+  void _recoverQuarantinedKeysIfNeeded(
+    String libraryCode,
+    Set<String> attempted,
+    List<LibraryEntryVm> entries,
+  ) {
+    final store = _quarantineStore;
+    if (store == null) return;
+    final firstVisit = _recoveredLibraries.add(libraryCode);
+    if (firstVisit) {
+      final staleInFlight = store.readInFlightKeys(libraryCode);
+      for (final key in staleInFlight) {
+        unawaited(store.quarantine(libraryCode, key));
+        unawaited(store.clearInFlight(libraryCode, key));
+        attempted.add(key);
+      }
+    }
+    final quarantined = store.readQuarantinedKeys(libraryCode);
+    if (quarantined.isEmpty) return;
+    for (final entry in entries) {
+      final key = backfillKey(entry);
+      if (quarantined.contains(key)) {
+        attempted.add(key);
+        _setPhase(
+          libraryCode: libraryCode,
+          generation: _generation,
+          entryId: entry.id,
+          phase: LibraryBackfillPhase.failed,
+        );
+      }
     }
   }
 
