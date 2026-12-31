@@ -90,6 +90,20 @@ enum PhotoAssetReference {
     }
   }
 
+  static func cleanupOrphanedTempExports() {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory
+    guard let items = try? fm.contentsOfDirectory(
+      at: tmp, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles
+    ) else { return }
+    for url in items {
+      let name = url.lastPathComponent
+      guard name.hasPrefix("echo_ph_"), name.hasSuffix(".mp4") || name.hasSuffix(".mov") else { continue }
+      guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+      try? fm.removeItem(at: url)
+    }
+  }
+
   private static func exportCompositionToTemp(
     asset: AVAsset,
     completion: @escaping ([String: Any]) -> Void

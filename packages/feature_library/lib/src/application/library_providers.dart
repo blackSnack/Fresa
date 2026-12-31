@@ -199,6 +199,11 @@ final libraryIsGridViewProvider = StateProvider<bool>((ref) => true);
 final libraryMetadataBackfillerProvider =
     Provider<LibraryMetadataBackfiller?>((ref) => null);
 
+/// Optional durable quarantine store preventing startup backfill crash loops
+/// when a previous process was killed mid-probe (#334).
+final libraryBackfillQuarantineStoreProvider =
+    Provider<LibraryBackfillQuarantineStore?>((ref) => null);
+
 /// Presentation-layer action facade over `engine_library` ports.
 final libraryUiActionsProvider = Provider<LibraryUiActions>((ref) {
   final backfiller = ref.watch(libraryMetadataBackfillerProvider);
@@ -224,6 +229,7 @@ final libraryBackfillStateProvider =
       onInvalidateCover: (hash) => ref.invalidate(libraryCoverBytesProvider(hash)),
       onRefreshLibrary: () =>
           ref.read(libraryRefreshTickProvider.notifier).state++,
+      quarantineStore: ref.read(libraryBackfillQuarantineStoreProvider),
     );
     ref.listen<String>(
       libraryActiveLanguageCodeProvider,

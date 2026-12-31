@@ -25,6 +25,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'cover_asset_replacer.dart';
+import 'library_backfill_quarantine_store.dart';
 import 'platform_bookmarks.dart';
 import 'providers.dart';
 import 'remote_media_source_resolver.dart';
@@ -1572,6 +1573,9 @@ Future<EchoCompositionRoot> bootstrapEchoCompositionRoot({
               'Legacy EchoDatabase is disabled in split-DB composition root',
             ),
           ),
+        libraryBackfillQuarantineStoreProvider.overrideWithValue(
+          FileLibraryBackfillQuarantineStore(storageRoot: storageRoot),
+        ),
         libraryMetadataBackfillerProvider.overrideWith((ref) {
           final activeId = ref.watch(activeStudyLibraryIdProvider);
           final probe = ref.watch(importMediaMetadataProbeProvider);
