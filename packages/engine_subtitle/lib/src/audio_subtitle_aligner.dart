@@ -390,6 +390,7 @@ final class AudioTimelineAlignResult {
     required this.confidence,
     required this.speechOverlapRatio,
     required this.isReliable,
+    this.diagnosticSummary = '',
   });
 
   final SubtitleTimelineMap timelineMap;
@@ -399,6 +400,10 @@ final class AudioTimelineAlignResult {
   final double confidence;
   final double speechOverlapRatio;
   final bool isReliable;
+
+  /// Non-PII numeric diagnostics (`mode`, `score`, `z`, `overlap`, per-window
+  /// lags/z-scores) for cross-platform parity verification.
+  final String diagnosticSummary;
 }
 
 /// Platform seam extracting a full-file or sparse multi-anchor speech-activity
@@ -440,7 +445,17 @@ final class AudioSubtitleAligner {
   static const double _silencePenaltyWeight = 0.70;
   static const int _maxCueDpFrames = 80; // cap 8s per cue for DP stability
   static const int sparseMinMediaDurationMs = 180000; // 3 minutes
-  static const int sparseDefaultWindowDurationMs = 25000; // 25 seconds
+  static const int sparseDefaultWindowDurationMs = 40000; // 40 seconds
+  static const List<double> _onsetKernel = <double>[
+    0.18,
+    0.50,
+    0.85,
+    1.0,
+    0.85,
+    0.50,
+    0.18,
+  ];
+  static const int _onsetKernelHalf = 3;
   static final RegExp _cjkCharRegex =
       RegExp(r'[\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]');
   static final RegExp _sdhOnlyCueRegex =
@@ -455,6 +470,15 @@ final class AudioSubtitleAligner {
         .replaceAll(RegExp(r'[♪♫]'), '')
         .trim();
     return stripped.isEmpty || _sdhOnlyCueRegex.hasMatch(stripped);
+  }
+
+  static List<ParsedSubtitleCue> _filterDialogueCues(
+    List<ParsedSubtitleCue> cues,
+  ) {
+    final dialogue = cues
+        .where((c) => !_isSdhOnlyCue(c.text))
+        .toList(growable: false);
+    return dialogue.length >= 12 ? dialogue : cues;
   }
 
   /// Plans subtitle-driven sparse multi-anchor probe windows for long media
@@ -800,10 +824,11 @@ final class AudioSubtitleAligner {
       );
     }
 
-    // Prepare de-overlapped + rolling-hold-capped scoring cues so YouTube-style
-    // overlapping captions do not bias offsets negatively while preserving the
-    // caller's original cues intact.
-    final scoringCues = _prepareCuesForScoring(cues);
+    // Prepare de-overlapped + rolling-hold-capped scoring cues and strip
+    // SDH-only non-speech annotations ([Music], etc.) during scoring while
+    // keeping full cue index span intact for timeline segments.
+    final preparedCues = _prepareCuesForScoring(cues);
+    final scoringCues = _filterDialogueCues(preparedCues);
 
     // Phase 1: FFT global lag search for scale=1.0, then optional common fps ratios.
     // Precompute forward FFT(audio) once and reuse across all candidate scales.
@@ -958,6 +983,11 @@ final class AudioSubtitleAligner {
       confidence: finalZ,
       speechOverlapRatio: overlapRatio,
       isReliable: reliable,
+      diagnosticSummary:
+          'mode=full corr=${alignedCorr.toStringAsFixed(3)} '
+          'z=${finalZ.toStringAsFixed(2)} overlap=${overlapRatio.toStringAsFixed(2)} '
+          'lagMs=$globalOffsetMs refinedMs=$singleRefinedOffset '
+          'segs=${segments.length} reliable=$reliable',
     );
   }
 
@@ -1723,8 +1753,9 @@ final class AudioSubtitleAligner {
 
     final scoringCues = _prepareCuesForScoring(cues);
     if (scoringCues.isEmpty) return unreliable;
-    final orderedCues = List<ParsedSubtitleCue>.of(scoringCues)
+    final allOrderedCues = List<ParsedSubtitleCue>.of(scoringCues)
       ..sort((a, b) => a.index.compareTo(b.index));
+    final orderedCues = _filterDialogueCues(allOrderedCues);
 
     // Prepare informative audio probe windows (skip silent/pure-music windows).
     final preparedWindows = <_PreparedSparseWindow>[];
@@ -1791,6 +1822,13 @@ final class AudioSubtitleAligner {
         confidence: bestEval.jointZ,
         speechOverlapRatio: 0,
         isReliable: false,
+        diagnosticSummary:
+            'mode=sparse reason=${bestEval.hasStrongDisagreement ? "disagree" : "no_consensus"} '
+            'wins=${preparedWindows.length}/${envelope.probeWindows.length} '
+            'score=${bestEval.jointScore.toStringAsFixed(3)} '
+            'z=${bestEval.jointZ.toStringAsFixed(2)} '
+            'cons=${bestEval.consensusIndices.length}/${preparedWindows.length} '
+            'perWin=[${bestEval.perWindowSummary}]',
       );
     }
 
@@ -1838,8 +1876,9 @@ final class AudioSubtitleAligner {
       }
     }
 
-    // Verify per-window refined offsets remain within <= 450ms spread when
-    // multiple consensus windows are available.
+    // Verify majority of consensus windows refine closely around
+    // bestRefinedOffset (tolerating an isolated noisy/BGM window while still
+    // rejecting true structural cut splits).
     if (consensusWindows.length >= 2) {
       final perWinRefined = <int>[];
       for (final w in consensusWindows) {
@@ -1854,7 +1893,7 @@ final class AudioSubtitleAligner {
         if (localCues.length < 2) continue;
         var localBestOff = bestRefinedOffset;
         var localBestScore = -double.infinity;
-        for (var delta = -500; delta <= 500; delta += 25) {
+        for (var delta = -600; delta <= 600; delta += 25) {
           final off = bestRefinedOffset + delta;
           final sc = _scoreCuesAgainstSpans(
             localCues,
@@ -1870,8 +1909,12 @@ final class AudioSubtitleAligner {
         perWinRefined.add(localBestOff);
       }
       if (perWinRefined.length >= 2) {
-        perWinRefined.sort();
-        if (perWinRefined.last - perWinRefined.first > 500) {
+        final agreeing = perWinRefined
+            .where((off) => (off - bestRefinedOffset).abs() <= 400)
+            .length;
+        final requiredAgreeing =
+            math.max<int>(2, (perWinRefined.length + 1) ~/ 2);
+        if (agreeing < requiredAgreeing) {
           return AudioTimelineAlignResult(
             timelineMap: emptyMap,
             globalOffsetMs: 0,
@@ -1880,6 +1923,12 @@ final class AudioSubtitleAligner {
             confidence: bestEval.jointZ,
             speechOverlapRatio: 0,
             isReliable: false,
+            diagnosticSummary:
+                'mode=sparse reason=refine_spread '
+                'wins=${preparedWindows.length}/${envelope.probeWindows.length} '
+                'score=${bestEval.jointScore.toStringAsFixed(3)} '
+                'z=${bestEval.jointZ.toStringAsFixed(2)} '
+                'refinedMs=$bestRefinedOffset perWinRefined=$perWinRefined',
           );
         }
       }
@@ -1891,10 +1940,12 @@ final class AudioSubtitleAligner {
     for (final w in consensusWindows) {
       for (final c in orderedCues) {
         final cs = (c.startMs * bestScale).round() + bestRefinedOffset;
-        final ce = math.max<int>(
+        final rawCe = math.max<int>(
           cs + 1,
           (c.endMs * bestScale).round() + bestRefinedOffset,
         );
+        final capMs = estimateSpeechDurationCapMs(c.text);
+        final ce = (rawCe - cs > capMs) ? (cs + capMs) : rawCe;
         final clippedS = math.max<int>(w.startMs, cs);
         final clippedE = math.min<int>(w.endMs, ce);
         if (clippedE <= clippedS) continue;
@@ -1911,20 +1962,25 @@ final class AudioSubtitleAligner {
     final overlapRatio = totalCueDur > 0 ? totalOverlap / totalCueDur : 0.0;
 
     final peakRatioOk = bestEval.secondBestScore <= 0.0 ||
-        bestEval.jointScore >= bestEval.secondBestScore * 1.18 ||
-        (bestEval.jointScore - bestEval.secondBestScore) >= 0.10;
-    final reliable = peakRatioOk &&
-        ((bestEval.jointScore >= 0.35 && bestEval.jointZ >= 3.8) ||
-            (bestEval.jointScore >= 0.24 &&
-                bestEval.jointZ >= 4.5 &&
-                overlapRatio >= 0.32) ||
-            (bestEval.jointScore >= 0.18 &&
-                bestEval.jointZ >= 5.2 &&
-                overlapRatio >= 0.42));
+        bestEval.jointScore >= bestEval.secondBestScore * 1.20 ||
+        (bestEval.jointScore - bestEval.secondBestScore) >= 0.08;
+    final bool reliable;
+    if (preparedWindows.length == 1) {
+      reliable = peakRatioOk &&
+          bestEval.jointZ >= 6.0 &&
+          bestEval.jointScore >= 0.35 &&
+          overlapRatio >= 0.35;
+    } else {
+      reliable = peakRatioOk &&
+          bestEval.strongConsensusCount >= 2 &&
+          overlapRatio >= 0.25 &&
+          ((bestEval.jointZ >= 5.5 && bestEval.jointScore >= 0.18) ||
+              (bestEval.jointZ >= 4.8 && bestEval.jointScore >= 0.28));
+    }
 
     final segment = SubtitleTimelineSegment(
-      startCueIndex: orderedCues.first.index,
-      endCueIndex: orderedCues.last.index,
+      startCueIndex: allOrderedCues.first.index,
+      endCueIndex: allOrderedCues.last.index,
       offsetMs: bestRefinedOffset,
     );
     final timelineMap = SubtitleTimelineMap(
@@ -1940,6 +1996,16 @@ final class AudioSubtitleAligner {
       confidence: bestEval.jointZ,
       speechOverlapRatio: overlapRatio,
       isReliable: reliable,
+      diagnosticSummary:
+          'mode=sparse wins=${preparedWindows.length}/${envelope.probeWindows.length} '
+          'score=${bestEval.jointScore.toStringAsFixed(3)} '
+          'second=${bestEval.secondBestScore.toStringAsFixed(3)} '
+          'z=${bestEval.jointZ.toStringAsFixed(2)} '
+          'overlap=${overlapRatio.toStringAsFixed(2)} '
+          'cons=${bestEval.consensusIndices.length}/${preparedWindows.length} '
+          'strong=${bestEval.strongConsensusCount} '
+          'lagMs=$roughOffsetMs refinedMs=$bestRefinedOffset '
+          'reliable=$reliable perWin=[${bestEval.perWindowSummary}]',
     );
   }
 
@@ -1951,7 +2017,7 @@ final class AudioSubtitleAligner {
     final len = (window.durationMs / frameMs).ceil();
     if (len < 20 || window.speechSpans.isEmpty) return null;
 
-    final raw = Float64List(len);
+    final rawAct = Float64List(len);
     var activeFrames = 0;
     for (final s in window.speechSpans) {
       final relStart = s.startMs - window.startMs;
@@ -1960,27 +2026,64 @@ final class AudioSubtitleAligner {
       final sf = (relStart / frameMs).floor().clamp(0, len);
       final ef = (relEnd / frameMs).ceil().clamp(0, len);
       for (var i = sf; i < ef; i++) {
-        if (raw[i] == 0.0) {
-          raw[i] = 1.0;
+        if (rawAct[i] == 0.0) {
+          rawAct[i] = 1.0;
           activeFrames++;
         }
       }
     }
     final activeFrac = activeFrames / len;
-    if (activeFrac < 0.08 || activeFrac > 0.94) return null;
+    if (activeFrac < 0.06 || activeFrac > 0.95) return null;
 
     final mean = activeFrac;
     var sumSq = 0.0;
-    final norm = Float64List(len);
+    final normAct = Float64List(len);
     for (var i = 0; i < len; i++) {
-      final c = raw[i] - mean;
-      norm[i] = c;
+      final c = rawAct[i] - mean;
+      normAct[i] = c;
       sumSq += c * c;
     }
     final rms = math.sqrt(sumSq / len);
     if (rms < 1e-9) return null;
     for (var i = 0; i < len; i++) {
-      norm[i] /= rms;
+      normAct[i] /= rms;
+    }
+
+    // Build smooth onset-pulse channel (±300ms kernel around each VAD speech
+    // start) so BGM tail truncation & subtitle reading holds cannot bury the
+    // true alignment peak under random-lag noise (#263).
+    final rawOn = Float64List(len);
+    for (final s in window.speechSpans) {
+      final center = ((s.startMs - window.startMs) / frameMs).round();
+      if (center < -_onsetKernelHalf || center >= len + _onsetKernelHalf) {
+        continue;
+      }
+      for (var d = -_onsetKernelHalf; d <= _onsetKernelHalf; d++) {
+        final idx = center + d;
+        if (idx >= 0 && idx < len) {
+          final v = _onsetKernel[d + _onsetKernelHalf];
+          if (v > rawOn[idx]) rawOn[idx] = v;
+        }
+      }
+    }
+    var meanOn = 0.0;
+    for (var i = 0; i < len; i++) {
+      meanOn += rawOn[i];
+    }
+    meanOn /= len;
+    var sumSqOn = 0.0;
+    final normOn = Float64List(len);
+    for (var i = 0; i < len; i++) {
+      final c = rawOn[i] - meanOn;
+      normOn[i] = c;
+      sumSqOn += c * c;
+    }
+    final rmsOn = math.sqrt(sumSqOn / len);
+    final hasOnset = rmsOn > 1e-6;
+    if (hasOnset) {
+      for (var i = 0; i < len; i++) {
+        normOn[i] /= rmsOn;
+      }
     }
 
     final sliceLen = len + 2 * maxLag;
@@ -1991,9 +2094,20 @@ final class AudioSubtitleAligner {
     final aRe = Float64List(fftSize);
     final aIm = Float64List(fftSize);
     for (var i = 0; i < len; i++) {
-      aRe[i] = norm[i];
+      aRe[i] = normAct[i];
     }
     _fftInPlace(aRe, aIm, false);
+
+    Float64List? oRe;
+    Float64List? oIm;
+    if (hasOnset) {
+      oRe = Float64List(fftSize);
+      oIm = Float64List(fftSize);
+      for (var i = 0; i < len; i++) {
+        oRe[i] = normOn[i];
+      }
+      _fftInPlace(oRe, oIm, false);
+    }
 
     // Weight informative windows by sqrt(active * inactive) so sparse/quiet
     // windows contribute less than rich dialogue windows.
@@ -2004,7 +2118,10 @@ final class AudioSubtitleAligner {
       fftSize: fftSize,
       audioFftRe: aRe,
       audioFftIm: aIm,
+      onsetFftRe: oRe,
+      onsetFftIm: oIm,
       weight: weight,
+      onsetWeight: hasOnset ? len.toDouble() : 0.0,
     );
   }
 
@@ -2016,12 +2133,15 @@ final class AudioSubtitleAligner {
     required double scale,
   }) {
     final lagCount = maxLag * 2 + 1;
+    final jointAct = Float64List(lagCount);
+    final jointOnset = Float64List(lagCount);
     final jointCurve = Float64List(lagCount);
     final perWindowCurves = <Float64List>[];
     final perWindowBestLag = <int>[];
     final perWindowBestScore = <double>[];
     final perWindowZ = <double>[];
-    var totalWeight = 0.0;
+    var totalActWeight = 0.0;
+    var totalOnsetWeight = 0.0;
 
     for (final w in windows) {
       final len = w.frameCount;
@@ -2029,18 +2149,29 @@ final class AudioSubtitleAligner {
       final subOriginMs = w.window.startMs - maxLag * frameMs;
       final subEndMs = subOriginMs + sliceLen * frameMs;
 
-      final sub = Float64List(sliceLen);
+      final subAct = Float64List(sliceLen);
+      final subOn = Float64List(sliceLen);
       var subActiveTotal = 0;
       for (final cue in cues) {
         final cs = (cue.startMs * scale).round();
-        final ce = (cue.endMs * scale).round();
+        final rawCe = (cue.endMs * scale).round();
+        final capMs = estimateSpeechDurationCapMs(cue.text);
+        final ce = (rawCe - cs > capMs) ? (cs + capMs) : rawCe;
         if (ce <= subOriginMs || cs >= subEndMs) continue;
         final sf = ((cs - subOriginMs) / frameMs).floor().clamp(0, sliceLen);
         final ef = ((ce - subOriginMs) / frameMs).ceil().clamp(0, sliceLen);
         for (var i = sf; i < ef; i++) {
-          if (sub[i] == 0.0) {
-            sub[i] = 1.0;
+          if (subAct[i] == 0.0) {
+            subAct[i] = 1.0;
             subActiveTotal++;
+          }
+        }
+        final onsetCenter = ((cs - subOriginMs) / frameMs).round();
+        for (var d = -_onsetKernelHalf; d <= _onsetKernelHalf; d++) {
+          final idx = onsetCenter + d;
+          if (idx >= 0 && idx < sliceLen) {
+            final v = _onsetKernel[d + _onsetKernelHalf];
+            if (v > subOn[idx]) subOn[idx] = v;
           }
         }
       }
@@ -2052,16 +2183,14 @@ final class AudioSubtitleAligner {
         continue;
       }
 
-      final prefixS = _prefixSum(sub);
+      // 1. Activity cross-correlation via FFT.
+      final prefixS = _prefixSum(subAct);
       final sRe = Float64List(w.fftSize);
       final sIm = Float64List(w.fftSize);
       for (var i = 0; i < sliceLen; i++) {
-        sRe[i] = sub[i];
+        sRe[i] = subAct[i];
       }
       _fftInPlace(sRe, sIm, false);
-
-      // Cross-correlation dot[k] = sum_{u=0}^{len-1} sub[k + u] * audio[u]
-      // = IFFT(FFT(sub) * conj(FFT(audio)))[k].
       for (var i = 0; i < w.fftSize; i++) {
         final sr = sRe[i];
         final si = sIm[i];
@@ -2072,6 +2201,37 @@ final class AudioSubtitleAligner {
       }
       _fftInPlace(sRe, sIm, true);
 
+      // 2. Onset-pulse cross-correlation via FFT.
+      final hasOnset = w.onsetFftRe != null && w.onsetFftIm != null;
+      Float64List? soRe;
+      Float64List? prefixOn;
+      Float64List? prefixOnSq;
+      if (hasOnset) {
+        final subOnSq = Float64List(sliceLen);
+        for (var i = 0; i < sliceLen; i++) {
+          subOnSq[i] = subOn[i] * subOn[i];
+        }
+        prefixOn = _prefixSum(subOn);
+        prefixOnSq = _prefixSum(subOnSq);
+        soRe = Float64List(w.fftSize);
+        final soIm = Float64List(w.fftSize);
+        for (var i = 0; i < sliceLen; i++) {
+          soRe[i] = subOn[i];
+        }
+        _fftInPlace(soRe, soIm, false);
+        final oRe = w.onsetFftRe!;
+        final oIm = w.onsetFftIm!;
+        for (var i = 0; i < w.fftSize; i++) {
+          final sr = soRe[i];
+          final si = soIm[i];
+          final ar = oRe[i];
+          final ai = -oIm[i];
+          soRe[i] = sr * ar - si * ai;
+          soIm[i] = sr * ai + si * ar;
+        }
+        _fftInPlace(soRe, soIm, true);
+      }
+
       final curve = Float64List(lagCount);
       var winBestIdx = 0;
       var winBestScore = -double.infinity;
@@ -2079,19 +2239,32 @@ final class AudioSubtitleAligner {
         final lag = lagIdx - maxLag;
         final k = maxLag - lag; // k in [0 .. 2*maxLag]
         final subSum = prefixS[k + len] - prefixS[k];
-        if (subSum <= 0.0 || subSum >= len) {
-          curve[lagIdx] = 0.0;
-        } else {
+        var corrAct = 0.0;
+        if (subSum > 0.0 && subSum < len) {
           final mu = subSum / len;
           final varS = math.max<double>(mu * (1.0 - mu), 0.04);
-          final corr = (sRe[k] / (len * math.sqrt(varS))).clamp(-1.0, 1.0);
-          curve[lagIdx] = corr;
+          corrAct = (sRe[k] / (len * math.sqrt(varS))).clamp(-1.0, 1.0);
         }
-        if (curve[lagIdx] > winBestScore) {
-          winBestScore = curve[lagIdx];
+        var corrOn = 0.0;
+        if (hasOnset && soRe != null && prefixOn != null && prefixOnSq != null) {
+          final oSum = prefixOn[k + len] - prefixOn[k];
+          final oSumSq = prefixOnSq[k + len] - prefixOnSq[k];
+          if (oSum > 0.1) {
+            final muO = oSum / len;
+            final varO = math.max<double>(oSumSq / len - muO * muO, 0.015);
+            corrOn = (soRe[k] / (len * math.sqrt(varO))).clamp(-1.0, 1.0);
+          }
+        }
+        final comb = hasOnset ? (0.50 * corrAct + 0.50 * corrOn) : corrAct;
+        curve[lagIdx] = comb;
+        if (comb > winBestScore) {
+          winBestScore = comb;
           winBestIdx = lagIdx;
         }
-        jointCurve[lagIdx] += curve[lagIdx] * w.weight;
+        jointAct[lagIdx] += corrAct * w.weight;
+        if (hasOnset) {
+          jointOnset[lagIdx] += corrOn * w.onsetWeight;
+        }
       }
 
       // Per-window z-score excluding ±2s around peak.
@@ -2107,7 +2280,9 @@ final class AudioSubtitleAligner {
         cnt++;
       }
       final mean = cnt > 0 ? sum / cnt : 0.0;
-      final variance = cnt > 1 ? math.max<double>(0.0, sumSq / cnt - mean * mean) : 0.0;
+      final variance = cnt > 1
+          ? math.max<double>(0.0, sumSq / cnt - mean * mean)
+          : 0.0;
       final std = math.sqrt(variance);
       final z = std > 1e-9 ? (winBestScore - mean) / std : 0.0;
 
@@ -2115,16 +2290,20 @@ final class AudioSubtitleAligner {
       perWindowBestLag.add(winBestIdx - maxLag);
       perWindowBestScore.add(winBestScore);
       perWindowZ.add(z);
-      totalWeight += w.weight;
+      totalActWeight += w.weight;
+      totalOnsetWeight += w.onsetWeight;
     }
 
-    if (totalWeight <= 0.0) return null;
+    if (totalActWeight <= 0.0) return null;
     var bestIdx = 0;
     var bestScore = -double.infinity;
     for (var i = 0; i < lagCount; i++) {
-      jointCurve[i] /= totalWeight;
-      if (jointCurve[i] > bestScore) {
-        bestScore = jointCurve[i];
+      final a = jointAct[i] / totalActWeight;
+      final o = totalOnsetWeight > 0.0 ? jointOnset[i] / totalOnsetWeight : 0.0;
+      final comb = totalOnsetWeight > 0.0 ? (0.50 * a + 0.50 * o) : a;
+      jointCurve[i] = comb;
+      if (comb > bestScore) {
+        bestScore = comb;
         bestIdx = i;
       }
     }
@@ -2143,19 +2322,18 @@ final class AudioSubtitleAligner {
       bgCount++;
     }
     final bgMean = bgCount > 0 ? bgSum / bgCount : 0.0;
-    final bgVar =
-        bgCount > 1 ? math.max<double>(0.0, bgSumSq / bgCount - bgMean * bgMean) : 0.0;
+    final bgVar = bgCount > 1
+        ? math.max<double>(0.0, bgSumSq / bgCount - bgMean * bgMean)
+        : 0.0;
     final bgStd = math.sqrt(bgVar);
     final jointZ = bgStd > 1e-9 ? (bestScore - bgMean) / bgStd : 0.0;
 
-    // Multi-window consensus & cut-jump / drift disagreement check.
-    // On a 25s window searching ±120s (~2400 lags), random extreme-value peaks
-    // routinely reach z ≈ 3.8..4.1. Only flag a genuine structural disagreement
-    // (mid-episode cut jump or framerate drift) when a non-consensus window
-    // lacks support at bestJointLag AND has an unmistakable standalone lock
-    // elsewhere (z >= 4.6, corr >= 0.45).
+    // Multi-window consensus (requiring each consenting window to independently
+    // stand out above its own background noise floor at bestIdx) + strict
+    // cut-jump disagreement detection.
     final consensusTolFrames = math.max<int>(2, (450 / frameMs).round());
     final consensusIndices = <int>[];
+    var strongConsensusCount = 0;
     var dissentingStrongWindows = 0;
     final strongIndependentLags = <int>[];
     for (var i = 0; i < windows.length; i++) {
@@ -2166,14 +2344,34 @@ final class AudioSubtitleAligner {
       for (var k = lo; k <= hi; k++) {
         if (curve[k] > localMax) localMax = curve[k];
       }
+      var wSum = 0.0;
+      var wSumSq = 0.0;
+      var wCnt = 0;
+      for (var k = 0; k < lagCount; k++) {
+        if ((k - bestIdx).abs() <= excludeR) continue;
+        final v = curve[k];
+        wSum += v;
+        wSumSq += v * v;
+        wCnt++;
+      }
+      final wMean = wCnt > 0 ? wSum / wCnt : 0.0;
+      final wStd = math.sqrt(
+        wCnt > 1 ? math.max<double>(0.0, wSumSq / wCnt - wMean * wMean) : 0.0,
+      );
+      final localZ = wStd > 1e-9 ? (localMax - wMean) / wStd : 0.0;
+
       final winMax = perWindowBestScore[i];
-      final inConsensus = localMax >= 0.16 && localMax >= winMax * 0.60;
+      final inConsensus =
+          localMax >= 0.14 && localZ >= 2.2 && localMax >= winMax * 0.55;
       if (inConsensus) {
         consensusIndices.add(i);
+        if (localZ >= 2.6 && localMax >= 0.17) {
+          strongConsensusCount++;
+        }
       }
-      if (perWindowZ[i] >= 3.5 && winMax >= 0.55) {
+      if (perWindowZ[i] >= 4.2 && winMax >= 0.25) {
         strongIndependentLags.add(perWindowBestLag[i]);
-        if (!inConsensus && localMax < 0.18) {
+        if (!inConsensus && localZ < 2.0) {
           dissentingStrongWindows++;
         }
       }
@@ -2184,12 +2382,18 @@ final class AudioSubtitleAligner {
       strongIndependentLags.sort();
       final spreadMs =
           (strongIndependentLags.last - strongIndependentLags.first) * frameMs;
-      if (spreadMs > 500) {
+      if (spreadMs > 600) {
         hasStrongDisagreement = true;
       }
     }
-    final requiredConsensus = windows.length >= 2 ? 2 : 1;
+    final requiredConsensus =
+        windows.length >= 4 ? 3 : (windows.length >= 2 ? 2 : 1);
     final hasConsensus = consensusIndices.length >= requiredConsensus;
+
+    final perWinSummary = <String>[
+      for (var i = 0; i < windows.length; i++)
+        '${perWindowBestLag[i] * frameMs}ms:s=${perWindowBestScore[i].toStringAsFixed(2)}:z=${perWindowZ[i].toStringAsFixed(1)}',
+    ].join(',');
 
     return _SparseScaleEval(
       bestLag: bestIdx - maxLag,
@@ -2197,8 +2401,10 @@ final class AudioSubtitleAligner {
       secondBestScore: secondBest.isFinite ? secondBest : 0.0,
       jointZ: jointZ,
       consensusIndices: consensusIndices,
+      strongConsensusCount: strongConsensusCount,
       hasConsensus: hasConsensus,
       hasStrongDisagreement: hasStrongDisagreement,
+      perWindowSummary: perWinSummary,
     );
   }
 }
@@ -2210,7 +2416,10 @@ final class _PreparedSparseWindow {
     required this.fftSize,
     required this.audioFftRe,
     required this.audioFftIm,
+    required this.onsetFftRe,
+    required this.onsetFftIm,
     required this.weight,
+    required this.onsetWeight,
   });
 
   final AudioSpeechWindow window;
@@ -2218,7 +2427,10 @@ final class _PreparedSparseWindow {
   final int fftSize;
   final Float64List audioFftRe;
   final Float64List audioFftIm;
+  final Float64List? onsetFftRe;
+  final Float64List? onsetFftIm;
   final double weight;
+  final double onsetWeight;
 }
 
 final class _SparseScaleEval {
@@ -2228,8 +2440,10 @@ final class _SparseScaleEval {
     required this.secondBestScore,
     required this.jointZ,
     required this.consensusIndices,
+    required this.strongConsensusCount,
     required this.hasConsensus,
     required this.hasStrongDisagreement,
+    required this.perWindowSummary,
   });
 
   final int bestLag;
@@ -2237,6 +2451,8 @@ final class _SparseScaleEval {
   final double secondBestScore;
   final double jointZ;
   final List<int> consensusIndices;
+  final int strongConsensusCount;
   final bool hasConsensus;
   final bool hasStrongDisagreement;
+  final String perWindowSummary;
 }

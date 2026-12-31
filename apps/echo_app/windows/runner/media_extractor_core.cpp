@@ -299,6 +299,8 @@ struct MpvDecodeTimings {
   int64_t open_ms = 0;
   int64_t seek_ms = 0;
   int64_t decode_ms = 0;
+  int64_t first_time_pos_ms = -1;
+  int64_t audio_track_count = 0;
 };
 
 bool DecodeRangeToRawPcmWithLibmpv(
@@ -612,6 +614,10 @@ bool DecodeRangeToRawPcmWithLibmpv(
     out_timings->decode_ms = file_loaded
         ? static_cast<int64_t>(decode_end_tick - file_loaded_tick)
         : 0;
+    out_timings->first_time_pos_ms = first_time_pos >= 0.0
+        ? static_cast<int64_t>(std::llround(first_time_pos * 1000.0))
+        : -1;
+    out_timings->audio_track_count = audio_track_count;
   }
 
   WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -845,7 +851,7 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
     return false;
   }
 
-  constexpr size_t kChunkFrames = 4096;
+  constexpr size_t kChunkFrames = 32768;
   std::vector<int16_t> chunk(kChunkFrames * static_cast<size_t>(channels), 0);
   LONGLONG cursor_frames = 0;
   bool write_ok = true;
@@ -876,6 +882,8 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
     } else {
       const size_t frame_bytes = static_cast<size_t>(channels) * sizeof(int16_t);
       std::vector<uint8_t> carry;
+      std::vector<uint8_t> raw;
+      raw.reserve(kChunkFrames * frame_bytes + frame_bytes);
       while (alive->load() && write_ok) {
         int64_t frames_cap = static_cast<int64_t>(kChunkFrames);
         if (max_total_frames > 0) {
@@ -887,7 +895,7 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
             static_cast<DWORD>(static_cast<size_t>(frames_cap) * frame_bytes);
         DWORD bytes_read = 0;
         const size_t carry_size = carry.size();
-        std::vector<uint8_t> raw(carry_size + bytes_to_read);
+        raw.resize(carry_size + bytes_to_read);
         if (carry_size > 0) {
           std::memcpy(raw.data(), carry.data(), carry_size);
         }
@@ -1178,9 +1186,14 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;
+    MpvDecodeTimings timings;
     result.ok = DecodeRangeToRawPcmWithLibmpv(
         decode_params, alive, &result.byte_length, &result.error_code,
-        &result.error_message, &result.actual_start_ms);
+        &result.error_message, &result.actual_start_ms, &timings);
+    result.first_time_pos_ms = timings.first_time_pos_ms;
+    result.audio_track_count = timings.audio_track_count;
+    result.open_ms = timings.open_ms;
+    result.decode_ms = timings.decode_ms;
     return result;
   }
 

@@ -32,6 +32,7 @@ import 'adapters/base_en_lexicon_port_adapter.dart';
 import 'adapters/dictionary_basic_gloss_adapter.dart';
 import 'adapters/media_kit_cas_backend.dart';
 import 'adapters/notifying_personal_familiarity_store_port.dart';
+import 'adapters/persistent_clip_save_task_store.dart';
 import 'adapters/unavailable_blind_gloss_adapters.dart';
 import 'candidate_semantic_pack_worker.dart';
 import 'cas_audio_player.dart';
@@ -44,6 +45,7 @@ import 'platform_bookmarks.dart';
 import 'platform_file_pickers.dart';
 import 'platform_pronunciation_speaker.dart';
 import 'platform_shadow_recorder.dart';
+import 'remote_media_source_resolver.dart';
 import 'track_skip_persistence_adapter.dart';
 
 /// Fills in missing duration/cover metadata for legacy library rows and
@@ -2038,13 +2040,154 @@ List<Override> buildRootProviderOverrides({
     playerActiveLibraryIdProvider
         .overrideWith((ref) => ref.watch(activeStudyLibraryIdProvider)),
     if (storageBundle != null) ...<Override>[
-      clipUseCaseProvider.overrideWith(
-        (ref) => ClipUseCase(
-          audioExtractionPort: ref.watch(audioExtractionPortProvider),
-          learningRecords: ref.watch(learningRecordPortProvider),
-          eventBus: ref.watch(domainEventBusProvider),
+      clipSaveDiagnosticSinkProvider.overrideWith((ref) {
+        final logger = ref.watch(echoLoggerProvider);
+        return (line) {
+          unawaited(logger.info(line));
+        };
+      }),
+      clipSaveTaskStoreProvider.overrideWith(
+        (ref) => PersistentClipSaveTaskStore(
+          globalStorage: storageBundle.globalStorage,
+          storageRoot: ref.watch(appStorageRootProvider),
         ),
       ),
+      clipSaveSourceResolverProvider.overrideWith((ref) {
+        final mediaLibrary = ref.watch(mediaLibraryPortProvider);
+        final remoteConnections = ref.watch(remoteConnectionStoreProvider);
+        final vfsFactory = ref.watch(vfsAdapterFactoryProvider);
+        final streamProxy = ref.watch(localVfsStreamProxyProvider);
+        final preferUnc = ref.watch(smbEnableWindowsUncProvider);
+        return (PersistedClipSaveTask task) async {
+          final itemRes = await mediaLibrary.getMediaItem(
+            task.libraryId,
+            task.mediaId,
+          );
+          if (itemRes.isErr) {
+            return Err<ClipSaveResolvedSource, EchoError>(itemRes.errorOrNull!);
+          }
+          final item = itemRes.valueOrNull;
+          if (item == null) {
+            return const Err<ClipSaveResolvedSource, EchoError>(
+              EchoError(
+                code: EchoErrorCode.fileMoved,
+                message: '原媒体已移除，切片未能完成，请重试',
+              ),
+            );
+          }
+          final scheme = item.sourceScheme;
+          final resolvedRes = await resolvePlayableMediaSource(
+            scheme: scheme,
+            sourceUri: item.sourceUri,
+            title: item.title,
+            sourceConnId: item.sourceConnId,
+            bookmarkService: effectiveBookmarks,
+            remoteConnectionStore: remoteConnections,
+            vfsAdapterFactory: vfsFactory,
+            streamProxy: streamProxy,
+            preferWindowsUnc: preferUnc,
+          );
+          if (resolvedRes.isErr) {
+            return Err<ClipSaveResolvedSource, EchoError>(
+              resolvedRes.errorOrNull!,
+            );
+          }
+          final resolved = resolvedRes.valueOrNull!;
+          final handleRes = MediaSourceHandle.create(
+            uri: resolved.uri,
+            scheme: scheme,
+            httpHeaders: resolved.httpHeaders,
+            bookmarkRef: MediaSourceHandle.isManagedLocalReference(item.sourceUri)
+                ? item.sourceUri
+                : null,
+          );
+          if (handleRes.isErr) {
+            await resolved.release();
+            return Err<ClipSaveResolvedSource, EchoError>(
+              handleRes.errorOrNull!,
+            );
+          }
+          return Ok<ClipSaveResolvedSource, EchoError>(
+            ClipSaveResolvedSource(
+              source: handleRes.valueOrNull!,
+              release: resolved.release,
+            ),
+          );
+        };
+      }),
+      clipSaveDeferredDeleteExecutorProvider.overrideWith(
+        (ref) => ({
+          required StudyLibraryId libraryId,
+          required String mediaId,
+          required SmartDeleteMode mode,
+        }) async {
+          final res = await storageBundle.smartDelete.deleteMedia(
+            libraryId,
+            mediaId,
+            mode,
+          );
+          return res.map((_) {});
+        },
+      ),
+      clipSaveDeferredSeriesDeleteExecutorProvider.overrideWith(
+        (ref) => ({
+          required StudyLibraryId libraryId,
+          required String containerId,
+          required SmartDeleteMode mode,
+        }) async {
+          final res = await storageBundle.smartDelete.deleteSeries(
+            libraryId,
+            containerId,
+            mode,
+          );
+          return res.map((_) {});
+        },
+      ),
+      clipUseCaseProvider.overrideWith(
+        (ref) {
+          final logger = ref.watch(echoLoggerProvider);
+          return ClipUseCase(
+            audioExtractionPort: ref.watch(audioExtractionPortProvider),
+            learningRecords: ref.watch(learningRecordPortProvider),
+            eventBus: ref.watch(domainEventBusProvider),
+            onTiming: ({
+              required libraryId,
+              required mediaId,
+              required sourceScheme,
+              required clipMs,
+              required extractMs,
+              required dbMs,
+              required totalMs,
+            }) {
+              unawaited(
+                logger.info(
+                  '[E131_SAVE_COMMIT] lib=${libraryId.value} media=$mediaId '
+                  'scheme=$sourceScheme clipMs=$clipMs extractMs=$extractMs '
+                  'dbMs=$dbMs totalMs=$totalMs',
+                ),
+              );
+            },
+          );
+        },
+      ),
+      clipSaveCoordinatorProvider.overrideWith((ref) {
+        final useCase = ref.watch(clipUseCaseProvider);
+        if (useCase == null) return null;
+        final coordinator = ClipSaveCoordinator(
+          useCase: useCase,
+          taskStore: ref.watch(clipSaveTaskStoreProvider),
+          sourceResolver: ref.watch(clipSaveSourceResolverProvider),
+          deferredDeleteExecutor:
+              ref.watch(clipSaveDeferredDeleteExecutorProvider),
+          deferredSeriesDeleteExecutor:
+              ref.watch(clipSaveDeferredSeriesDeleteExecutorProvider),
+          onDiagnostic: ref.watch(clipSaveDiagnosticSinkProvider),
+        );
+        ref.onDispose(() {
+          unawaited(coordinator.dispose());
+        });
+        return coordinator;
+      }),
       sentenceFlashcardUseCaseProvider.overrideWith(
         (ref) => SentenceFlashcardUseCase(
           learningRecords: ref.watch(learningRecordPortProvider),

@@ -133,6 +133,10 @@ struct PcmExtractionResult {
   bool ok = false;
   int64_t byte_length = 0;
   int64_t actual_start_ms = 0;
+  int64_t first_time_pos_ms = -1;
+  int64_t audio_track_count = 0;
+  int64_t open_ms = 0;
+  int64_t decode_ms = 0;
   bool peak_limited = false;
   std::string error_code;
   std::string error_message;

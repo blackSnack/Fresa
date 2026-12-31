@@ -1,5 +1,6 @@
 export 'src/application/audio_track_session_controller.dart';
 export 'src/application/blind_gloss_view_model.dart';
+export 'src/application/clip_save_coordinator.dart';
 export 'src/application/clip_use_case.dart';
 export 'src/application/cue_audio_playback.dart';
 export 'src/application/player_models.dart';

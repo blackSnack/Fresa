@@ -15,6 +15,7 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
     let channel = FlutterMethodChannel(
       name: "app.echospeak/photo_picker",
       binaryMessenger: registrar.messenger())
+    PhotoAssetReference.cleanupOrphanedTempExports()
     registrar.addMethodCallDelegate(PhotoPickerPlugin(), channel: channel)
   }
 
