@@ -38,11 +38,29 @@ final class OnceCallback {
 
 /// Thread-safe registry of cancellable in-flight native PhotoKit/AVFoundation
 /// operations keyed by Dart `requestId`.
+///
+/// Tracks `activeIds` synchronously on request entry (`begin`) so:
+/// - A late `cancel(id)` arriving after `finish(id)` is a strict no-op and
+///   never accumulates unbounded tombstones in `cancelledIds`.
+/// - A late `register(id)` racing after `finish(id)` is rejected and never
+///   leaks closures in `cancellers`.
+/// - `cancel(id)` arriving between `begin(id)` and `register(id)` immediately
+///   invokes the canceller when `register(id)` runs.
 final class PhotoRequestRegistry {
   static let shared = PhotoRequestRegistry()
   private let lock = NSLock()
+  private var activeIds: Set<String> = []
   private var cancellers: [String: () -> Void] = [:]
   private var cancelledIds: Set<String> = []
+
+  func begin(_ requestId: String?) {
+    guard let id = requestId, !id.isEmpty else { return }
+    lock.lock()
+    activeIds.insert(id)
+    cancelledIds.remove(id)
+    cancellers.removeValue(forKey: id)
+    lock.unlock()
+  }
 
   func register(_ requestId: String?, cancel: @escaping () -> Void) -> Bool {
     guard let id = requestId, !id.isEmpty else { return true }
@@ -50,6 +68,10 @@ final class PhotoRequestRegistry {
     if cancelledIds.contains(id) {
       lock.unlock()
       cancel()
+      return false
+    }
+    guard activeIds.contains(id) else {
+      lock.unlock()
       return false
     }
     cancellers[id] = cancel
@@ -60,6 +82,7 @@ final class PhotoRequestRegistry {
   func finish(_ requestId: String?) {
     guard let id = requestId, !id.isEmpty else { return }
     lock.lock()
+    activeIds.remove(id)
     cancellers.removeValue(forKey: id)
     cancelledIds.remove(id)
     lock.unlock()
@@ -68,6 +91,10 @@ final class PhotoRequestRegistry {
   func cancel(_ requestId: String) {
     guard !requestId.isEmpty else { return }
     lock.lock()
+    guard activeIds.contains(requestId) else {
+      lock.unlock()
+      return
+    }
     cancelledIds.insert(requestId)
     let cancelFn = cancellers.removeValue(forKey: requestId)
     lock.unlock()
@@ -80,16 +107,83 @@ final class PhotoRequestRegistry {
     defer { lock.unlock() }
     return cancelledIds.contains(id)
   }
+
+  #if targetEnvironment(simulator)
+  func debugCounts() -> [String: Int] {
+    lock.lock()
+    defer { lock.unlock() }
+    return [
+      "active": activeIds.count,
+      "cancellers": cancellers.count,
+      "cancelled": cancelledIds.count,
+    ]
+  }
+  #endif
 }
+
+#if targetEnvironment(simulator)
+final class PhotoDebugCounters {
+  static let shared = PhotoDebugCounters()
+  private let lock = NSLock()
+  private var probePhotoCalls = 0
+  private var probeLocalCalls = 0
+  private var resolveAssetFullCalls = 0
+  private var resolveAssetCheckOnlyCalls = 0
+  private var compositionExportCalls = 0
+
+  func recordProbePhoto() { lock.lock(); probePhotoCalls += 1; lock.unlock() }
+  func recordProbeLocal() { lock.lock(); probeLocalCalls += 1; lock.unlock() }
+  func recordResolveFull() { lock.lock(); resolveAssetFullCalls += 1; lock.unlock() }
+  func recordResolveCheckOnly() { lock.lock(); resolveAssetCheckOnlyCalls += 1; lock.unlock() }
+  func recordCompositionExport() { lock.lock(); compositionExportCalls += 1; lock.unlock() }
+
+  func snapshot(reset: Bool = false) -> [String: Int] {
+    lock.lock()
+    defer { lock.unlock() }
+    let out: [String: Int] = [
+      "probePhotoCalls": probePhotoCalls,
+      "probeLocalCalls": probeLocalCalls,
+      "resolveAssetFullCalls": resolveAssetFullCalls,
+      "resolveAssetCheckOnlyCalls": resolveAssetCheckOnlyCalls,
+      "compositionExportCalls": compositionExportCalls,
+    ]
+    if reset {
+      probePhotoCalls = 0
+      probeLocalCalls = 0
+      resolveAssetFullCalls = 0
+      resolveAssetCheckOnlyCalls = 0
+      compositionExportCalls = 0
+    }
+    return out
+  }
+}
+#endif
 
 enum PhotoAssetReference {
   static let schemePrefix = "phasset://"
   static let tempExportPrefix = "echo_ph_"
+  static let tempSessionsRootName = "echo_ph_sessions"
+  static let currentSessionId = UUID().uuidString
+  static var currentSessionDirName: String { "gen_\(currentSessionId)" }
   static let minExportFreeBytes: Int64 = 200 * 1024 * 1024
   private static let probeQueue = DispatchQueue(
     label: "app.echospeak.photo_metadata_probe",
     qos: .utility
   )
+
+  static var tempSessionsRootDir: URL {
+    FileManager.default.temporaryDirectory
+      .appendingPathComponent(tempSessionsRootName, isDirectory: true)
+  }
+
+  /// Process-generation-isolated directory for temporary `AVComposition` exports
+  /// created by THIS process only (`tmp/echo_ph_sessions/gen_<currentSessionId>/`).
+  /// Because async orphan cleanup exclusively sweeps sibling `gen_*` directories
+  /// from previous processes and legacy flat `tmp/echo_ph_*.{mp4,mov}` files,
+  /// cleanup can never race with or delete active exports from the live process.
+  static var currentSessionTempDir: URL {
+    tempSessionsRootDir.appendingPathComponent(currentSessionDirName, isDirectory: true)
+  }
 
   static func makeUri(assetIdentifier: String, suggestedName: String?, preferredExtension: String?) -> String? {
     guard !assetIdentifier.isEmpty,
@@ -133,22 +227,44 @@ enum PhotoAssetReference {
     return UTType(fallbackTypeId)?.preferredFilenameExtension?.lowercased() ?? "mov"
   }
 
-  /// Removes orphaned `echo_ph_*.{mp4,mov}` regular files left in `tmp/` by
-  /// prior crashes or OS kills on a background utility queue so cold startup
-  /// never stalls the main thread (#334).
-  static func cleanupOrphanedTempExports() {
+  /// Removes orphaned temporary exports left by PREVIOUS processes on a
+  /// background utility queue so cold startup never blocks the main thread:
+  /// 1. Deletes sibling `gen_*` directories under `tmp/echo_ph_sessions/` whose
+  ///    generation ID != `currentSessionDirName` (never touches live exports).
+  /// 2. Deletes legacy flat `tmp/echo_ph_*.{mp4,mov}` regular files from older
+  ///    app versions (safe because the live process writes exclusively inside
+  ///    `currentSessionTempDir`).
+  static func cleanupOrphanedTempExports(completion: (() -> Void)? = nil) {
     probeQueue.async {
       let fm = FileManager.default
       let tmp = fm.temporaryDirectory
-      guard let items = try? fm.contentsOfDirectory(
-        at: tmp, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles
-      ) else { return }
-      for url in items {
-        let name = url.lastPathComponent
-        guard name.hasPrefix(tempExportPrefix), name.hasSuffix(".mp4") || name.hasSuffix(".mov") else { continue }
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-        try? fm.removeItem(at: url)
+      let sessionsRoot = tempSessionsRootDir
+      if let dirs = try? fm.contentsOfDirectory(
+        at: sessionsRoot,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: .skipsHiddenFiles
+      ) {
+        for dirUrl in dirs {
+          let name = dirUrl.lastPathComponent
+          guard name.hasPrefix("gen_"), name != currentSessionDirName else { continue }
+          try? fm.removeItem(at: dirUrl)
+        }
       }
+      if let items = try? fm.contentsOfDirectory(
+        at: tmp,
+        includingPropertiesForKeys: [.isRegularFileKey],
+        options: .skipsHiddenFiles
+      ) {
+        for url in items {
+          let name = url.lastPathComponent
+          guard name.hasPrefix(tempExportPrefix),
+            name.hasSuffix(".mp4") || name.hasSuffix(".mov")
+          else { continue }
+          guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+          try? fm.removeItem(at: url)
+        }
+      }
+      completion?()
     }
   }
 
@@ -165,6 +281,7 @@ enum PhotoAssetReference {
     requestId: String?,
     completion: @escaping ([String: Any]) -> Void
   ) {
+    PhotoRequestRegistry.shared.begin(requestId)
     let clampedWidth = max(120, min(maxWidth, 1024))
     let once = OnceCallback { payload in
       PhotoRequestRegistry.shared.finish(requestId)
@@ -200,6 +317,9 @@ enum PhotoAssetReference {
     requestId: String?,
     once: OnceCallback
   ) {
+    #if targetEnvironment(simulator)
+    PhotoDebugCounters.shared.recordProbePhoto()
+    #endif
     let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     guard status == .authorized || status == .limited else {
       once.fire(["status": "permissionDenied"])
@@ -245,12 +365,9 @@ enum PhotoAssetReference {
       once.fire(payload)
     }
     if phReqId != PHInvalidImageRequestID {
-      let registered = PhotoRequestRegistry.shared.register(requestId) {
+      _ = PhotoRequestRegistry.shared.register(requestId) {
         PHImageManager.default().cancelImageRequest(phReqId)
         once.fire(["status": "cancelled"])
-      }
-      if registered && once.hasFired {
-        PhotoRequestRegistry.shared.finish(requestId)
       }
     }
   }
@@ -262,6 +379,9 @@ enum PhotoAssetReference {
     requestId: String?,
     once: OnceCallback
   ) {
+    #if targetEnvironment(simulator)
+    PhotoDebugCounters.shared.recordProbeLocal()
+    #endif
     probeQueue.async {
       if PhotoRequestRegistry.shared.isCancelled(requestId) || once.hasFired {
         once.fire(["status": "cancelled"])
@@ -333,6 +453,14 @@ enum PhotoAssetReference {
     requestId: String? = nil,
     completion: @escaping ([String: Any]) -> Void
   ) {
+    #if targetEnvironment(simulator)
+    if checkOnly {
+      PhotoDebugCounters.shared.recordResolveCheckOnly()
+    } else {
+      PhotoDebugCounters.shared.recordResolveFull()
+    }
+    #endif
+    PhotoRequestRegistry.shared.begin(requestId)
     let once = OnceCallback { payload in
       PhotoRequestRegistry.shared.finish(requestId)
       completion(payload)
@@ -374,7 +502,7 @@ enum PhotoAssetReference {
         return
       }
       // Edited Photos videos (trim/filter/slow-mo) can return AVComposition
-      // rather than AVURLAsset; stream-export on-demand to purgeable tmp/ only.
+      // rather than AVURLAsset; stream-export on-demand to current-session tmp/ only.
       guard let composition = avAsset else {
         once.fire(["status": "fileMoved"])
         return
@@ -382,12 +510,9 @@ enum PhotoAssetReference {
       exportCompositionToTemp(asset: composition, requestId: requestId, once: once)
     }
     if phReqId != PHInvalidImageRequestID {
-      let registered = PhotoRequestRegistry.shared.register(requestId) {
+      _ = PhotoRequestRegistry.shared.register(requestId) {
         PHImageManager.default().cancelImageRequest(phReqId)
         once.fire(["status": "cancelled"])
-      }
-      if registered && once.hasFired {
-        PhotoRequestRegistry.shared.finish(requestId)
       }
     }
   }
@@ -411,6 +536,9 @@ enum PhotoAssetReference {
     requestId: String?,
     once: OnceCallback
   ) {
+    #if targetEnvironment(simulator)
+    PhotoDebugCounters.shared.recordCompositionExport()
+    #endif
     if PhotoRequestRegistry.shared.isCancelled(requestId) || once.hasFired {
       once.fire(["status": "cancelled"])
       return
@@ -437,7 +565,14 @@ enum PhotoAssetReference {
       once.fire(["status": "fileMoved"])
       return
     }
-    let outUrl = FileManager.default.temporaryDirectory
+    let sessionDir = currentSessionTempDir
+    do {
+      try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+    } catch {
+      once.fire(["status": "fileMoved"])
+      return
+    }
+    let outUrl = sessionDir
       .appendingPathComponent("\(tempExportPrefix)\(UUID().uuidString).\(fileExt)")
     exporter.outputURL = outUrl
     exporter.outputFileType = fileType
@@ -489,19 +624,303 @@ enum PhotoAssetReference {
     args: [String: Any],
     result: @escaping FlutterResult
   ) -> Bool {
-    guard method == "synthesizeDebugTestVideo" else { return false }
-    guard let path = args["path"] as? String, !path.isEmpty else {
-      result(["status": "error", "message": "missing path"])
+    switch method {
+    case "synthesizeDebugTestVideo":
+      guard let path = args["path"] as? String, !path.isEmpty else {
+        result(["status": "error", "message": "missing path"])
+        return true
+      }
+      synthesizeDebugTestVideo(
+        path: path,
+        width: args["width"] as? Int ?? 640,
+        height: args["height"] as? Int ?? 360,
+        durationSec: args["durationSec"] as? Int ?? 6,
+        bitrate: args["bitrate"] as? Int ?? 1_200_000
+      ) { payload in DispatchQueue.main.async { result(payload) } }
       return true
+
+    case "seedSimulatorPhotoAsset":
+      guard let path = args["path"] as? String, !path.isEmpty else {
+        result(["status": "error", "message": "missing path"])
+        return true
+      }
+      seedSimulatorPhotoAsset(
+        path: path,
+        editedPath: args["editedPath"] as? String,
+        suggestedName: args["suggestedName"] as? String
+      ) { payload in DispatchQueue.main.async { result(payload) } }
+      return true
+
+    case "getNativeDebugCounters":
+      let reset = args["reset"] as? Bool ?? false
+      var payload: [String: Any] = PhotoDebugCounters.shared.snapshot(reset: reset)
+      payload["registry"] = PhotoRequestRegistry.shared.debugCounts()
+      result(payload)
+      return true
+
+    case "verifyTempExportCleanupIsolation":
+      verifyTempExportCleanupIsolation { payload in
+        DispatchQueue.main.async { result(payload) }
+      }
+      return true
+
+    case "verifyRequestRegistryRaces":
+      verifyRequestRegistryRaces { payload in
+        DispatchQueue.main.async { result(payload) }
+      }
+      return true
+
+    default:
+      return false
     }
-    synthesizeDebugTestVideo(
-      path: path,
-      width: args["width"] as? Int ?? 640,
-      height: args["height"] as? Int ?? 360,
-      durationSec: args["durationSec"] as? Int ?? 6,
-      bitrate: args["bitrate"] as? Int ?? 1_200_000
-    ) { payload in DispatchQueue.main.async { result(payload) } }
-    return true
+  }
+
+  /// Deterministic concurrency & orphan-cleanup verification on iOS Simulator:
+  /// - Seeds a prior-process session dir (`gen_STALE-PRIOR-*`) AND a legacy flat
+  ///   `tmp/echo_ph_legacy_*.mp4` file, PLUS an active current-process export
+  ///   inside `currentSessionTempDir`.
+  /// - Triggers overlapping async `cleanupOrphanedTempExports()` sweeps while
+  ///   concurrently reading/writing the live current-process file.
+  /// - Proves prior-process & legacy orphans are deleted while the live export
+  ///   is 100% untouched.
+  private static func verifyTempExportCleanupIsolation(
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let fm = FileManager.default
+      let tmp = fm.temporaryDirectory
+      let priorDir = tempSessionsRootDir.appendingPathComponent(
+        "gen_STALE_PRIOR_\(UUID().uuidString)",
+        isDirectory: true
+      )
+      let priorFile = priorDir.appendingPathComponent("\(tempExportPrefix)old_dead.mp4")
+      let legacyFlat = tmp.appendingPathComponent("\(tempExportPrefix)legacy_stale_\(UUID().uuidString).mp4")
+      let liveDir = currentSessionTempDir
+      let liveFile = liveDir.appendingPathComponent("\(tempExportPrefix)active_live_\(UUID().uuidString).mp4")
+      let expectedBytes = Data("LIVE_EXPORT_PAYLOAD_334".utf8)
+
+      do {
+        try fm.createDirectory(at: priorDir, withIntermediateDirectories: true)
+        try Data("DEAD_PRIOR_SESSION".utf8).write(to: priorFile)
+        try Data("DEAD_LEGACY_FLAT".utf8).write(to: legacyFlat)
+        try fm.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        try expectedBytes.write(to: liveFile)
+      } catch {
+        completion(["status": "error", "message": "setup failed: \(error.localizedDescription)"])
+        return
+      }
+
+      let group = DispatchGroup()
+      for _ in 0..<5 {
+        group.enter()
+        cleanupOrphanedTempExports { group.leave() }
+      }
+      var liveSurvivedDuringSweep = true
+      for _ in 0..<20 {
+        if (try? Data(contentsOf: liveFile)) != expectedBytes {
+          liveSurvivedDuringSweep = false
+          break
+        }
+        Thread.sleep(forTimeInterval: 0.002)
+      }
+      group.wait()
+
+      let priorDirDeleted = !fm.fileExists(atPath: priorDir.path)
+      let legacyFlatDeleted = !fm.fileExists(atPath: legacyFlat.path)
+      let liveBytesAfter = try? Data(contentsOf: liveFile)
+      let liveIntactAfter = (liveBytesAfter == expectedBytes)
+      try? fm.removeItem(at: liveFile)
+
+      completion([
+        "status": "ok",
+        "priorDirDeleted": priorDirDeleted,
+        "legacyFlatDeleted": legacyFlatDeleted,
+        "liveSurvivedDuringSweep": liveSurvivedDuringSweep,
+        "liveIntactAfter": liveIntactAfter,
+      ])
+    }
+  }
+
+  /// Deterministic concurrency verification of `PhotoRequestRegistry`:
+  /// exercises 100 rounds of late-cancel after finish, cancel-before-register,
+  /// late-register after finish, and parallel cancel/finish races, asserting
+  /// zero leaked active/canceller/cancelled entries.
+  private static func verifyRequestRegistryRaces(
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let reg = PhotoRequestRegistry.shared
+      var earlyCancelCallbackCount = 0
+      var lateRegisterRejectedCount = 0
+      let iterations = 100
+      let concurrentQueue = DispatchQueue(
+        label: "app.echospeak.registry_race_test",
+        attributes: .concurrent
+      )
+
+      for i in 0..<iterations {
+        // 1. begin -> finish -> late cancel (must NOT accumulate in cancelledIds)
+        let idLateCancel = "race_late_cancel_\(i)"
+        reg.begin(idLateCancel)
+        reg.finish(idLateCancel)
+        reg.cancel(idLateCancel)
+
+        // 2. begin -> cancel -> late register (canceller fires immediately; finish clears all)
+        let idEarlyCancel = "race_early_cancel_\(i)"
+        reg.begin(idEarlyCancel)
+        reg.cancel(idEarlyCancel)
+        let registered = reg.register(idEarlyCancel) {
+          earlyCancelCallbackCount += 1
+        }
+        if !registered {
+          reg.finish(idEarlyCancel)
+        }
+
+        // 3. begin -> finish -> late register (must reject, zero leak)
+        let idLateReg = "race_late_reg_\(i)"
+        reg.begin(idLateReg)
+        reg.finish(idLateReg)
+        if !reg.register(idLateReg, cancel: {}) {
+          lateRegisterRejectedCount += 1
+        }
+
+        // 4. Parallel cancel + finish race
+        let idParallel = "race_parallel_\(i)"
+        reg.begin(idParallel)
+        _ = reg.register(idParallel, cancel: {})
+        let g = DispatchGroup()
+        g.enter()
+        concurrentQueue.async {
+          reg.cancel(idParallel)
+          g.leave()
+        }
+        g.enter()
+        concurrentQueue.async {
+          reg.finish(idParallel)
+          g.leave()
+        }
+        g.wait()
+        // Ensure final cleanup even if finish raced before cancel
+        reg.finish(idParallel)
+      }
+
+      let counts = reg.debugCounts()
+      completion([
+        "status": "ok",
+        "iterations": iterations,
+        "earlyCancelCallbackCount": earlyCancelCallbackCount,
+        "lateRegisterRejectedCount": lateRegisterRejectedCount,
+        "active": counts["active"] ?? -1,
+        "cancellers": counts["cancellers"] ?? -1,
+        "cancelled": counts["cancelled"] ?? -1,
+      ])
+    }
+  }
+
+  /// Inserts a legal synthesized local video into the isolated iOS Simulator
+  /// `PHPhotoLibrary` so automated E2E exercises the real `phasset://` PhotoKit
+  /// pipeline (and optionally applies a real `PHContentEditingOutput` edit).
+  /// Never triggers a blocking OS permission modal; returns `permissionDenied`
+  /// if Photos access was not pre-granted via `simctl privacy grant photos`.
+  private static func seedSimulatorPhotoAsset(
+    path: String,
+    editedPath: String?,
+    suggestedName: String?,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+      completion([
+        "status": "permissionDenied",
+        "authStatusRaw": status.rawValue,
+      ])
+      return
+    }
+    let fileUrl = URL(fileURLWithPath: path)
+    guard FileManager.default.fileExists(atPath: path) else {
+      completion(["status": "error", "message": "source file missing: \(path)"])
+      return
+    }
+    var createdLocalId: String?
+    PHPhotoLibrary.shared().performChanges({
+      let req = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileUrl)
+      createdLocalId = req?.placeholderForCreatedAsset?.localIdentifier
+    }) { success, error in
+      guard success, let localId = createdLocalId, !localId.isEmpty else {
+        completion([
+          "status": "error",
+          "message": error?.localizedDescription ?? "PHAsset creation failed",
+        ])
+        return
+      }
+      guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject else {
+        completion(["status": "error", "message": "created PHAsset not fetchable"])
+        return
+      }
+      let ext = preferredExtension(for: asset, fallbackTypeId: UTType.mpeg4Movie.identifier)
+      let name = suggestedName ?? (path as NSString).lastPathComponent
+      guard let uri = makeUri(assetIdentifier: localId, suggestedName: name, preferredExtension: ext) else {
+        completion(["status": "error", "message": "makeUri failed"])
+        return
+      }
+      let buildResult: (Bool, String?) -> [String: Any] = { edited, editError in
+        let refreshed = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject ?? asset
+        let durMs = refreshed.duration.isFinite && refreshed.duration > 0
+          ? Int((refreshed.duration * 1000.0).rounded())
+          : 0
+        var out: [String: Any] = [
+          "status": "ok",
+          "localIdentifier": localId,
+          "uri": uri,
+          "durationMs": durMs,
+          "edited": edited,
+        ]
+        if let err = editError { out["editError"] = err }
+        return out
+      }
+      guard let editSrcPath = editedPath, !editSrcPath.isEmpty,
+        FileManager.default.fileExists(atPath: editSrcPath)
+      else {
+        completion(buildResult(false, nil))
+        return
+      }
+      let editOpts = PHContentEditingInputRequestOptions()
+      editOpts.isNetworkAccessAllowed = false
+      asset.requestContentEditingInput(with: editOpts) { input, info in
+        guard let contentInput = input else {
+          let errDesc = (info[PHContentEditingInputErrorKey] as? NSError)?.localizedDescription
+            ?? "requestContentEditingInput returned nil"
+          completion(buildResult(false, errDesc))
+          return
+        }
+        let output = PHContentEditingOutput(contentEditingInput: contentInput)
+        output.adjustmentData = PHAdjustmentData(
+          formatIdentifier: "app.echospeak.e2e.edit",
+          formatVersion: "1.0",
+          data: Data("e2e-edited-video".utf8)
+        )
+        do {
+          try? FileManager.default.removeItem(at: output.renderedContentURL)
+          try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: editSrcPath),
+            to: output.renderedContentURL
+          )
+        } catch {
+          completion(buildResult(false, "copy renderedContentURL failed: \(error.localizedDescription)"))
+          return
+        }
+        PHPhotoLibrary.shared().performChanges({
+          let changeReq = PHAssetChangeRequest(for: asset)
+          changeReq.contentEditingOutput = output
+        }) { editSuccess, editErr in
+          if editSuccess {
+            completion(buildResult(true, nil))
+          } else {
+            completion(buildResult(false, editErr?.localizedDescription ?? "commit edit failed"))
+          }
+        }
+      }
+    }
   }
 
   /// Simulator-only debug helper synthesizing a legal valid H.264 MP4 video of

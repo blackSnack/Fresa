@@ -1388,6 +1388,9 @@ jobs:
           ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
             xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
           echo "Installed Runner.app in $(( $(date +%s) - T1 ))s"
+          ci_e2e_stage "simctl_privacy_photos_group_b" "udid=$SIM_UDID"
+          ci_e2e_run_bounded 30 5 "simctl_privacy_photos_group_b" -- \
+            xcrun simctl privacy "$SIM_UDID" grant photos app.echospeak.echoApp
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
         if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_b_suites), ',playback_progress,') }}
