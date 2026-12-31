@@ -344,10 +344,9 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertNotIn("ignored internal bump", text)
         self.assertIn("compare/v0.2.7...v0.2.8", text)
 
-    def test_preview_deduplicates_integration_wrapper_pr_and_classifies_by_prefix(self) -> None:
-        # Case 1: ALL child PRs (#342, #343, #344) present -> wrapper #345 dropped.
-        all_children = [
-            {"title": "feat(integration): F2 batch combining #342 (#334), #343 (#263), and #344 (#131)", "labels": [], "ref": "#345"},
+    def test_renderer_never_drops_unproven_wrappers_and_classifies_by_prefix(self) -> None:
+        # Case 1: collector already expanded #345 -> only verified children + #340 reach renderer.
+        expanded_only = [
             {"title": "fix(library,ios): persist backfill quarantine to break startup crash loop", "labels": [], "ref": "#342"},
             {"title": "fix(subtitle,media): harden sparse auto-align reliability & cross-platform diagnostics", "labels": [], "ref": "#343"},
             {"title": "feat(player): durable non-blocking clip save <=3s (#131) & clipper playhead sync (#341)", "labels": [], "ref": "#344"},
@@ -356,7 +355,7 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         rendered = rn.render_preview_notes(
             tag="v0.2.9",
             prev_tag="v0.2.8",
-            changes=all_children,
+            changes=expanded_only,
             header_md="> 安装步骤与侧载前提请见 [README](https://github.com/blackSnack/Fresa#安装与下载--download--install)。",
         )
         self.assertNotIn("F2 batch combining", rendered)
@@ -366,7 +365,31 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertIn("🛠️ 工程与 CI / Engineering & CI", rendered)
         self.assertIn("compare/v0.2.8...v0.2.9", rendered)
 
-        # Case 2 (review 5108443625): unrelated ignore-for-release item MUST NOT drop wrapper.
+        # Case 2: unproven pure-title wrapper passed WITH all 3 children MUST be preserved by renderer.
+        unproven_pure = [
+            {"title": "feat(integration): F2 batch combining #342 (#334), #343 (#263), and #344 (#131)", "labels": ["integration-pr"], "ref": "#345"},
+            {"title": "fix(library,ios): quarantine", "labels": [], "ref": "#342"},
+            {"title": "fix(subtitle,media): align", "labels": [], "ref": "#343"},
+            {"title": "feat(player): clip save", "labels": [], "ref": "#344"},
+        ]
+        r_unproven = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=unproven_pure, header_md="hdr"
+        )
+        self.assertIn("F2 batch combining #342 (#334), #343 (#263), and #344 (#131)", r_unproven)
+
+        # Case 3: prose-prefix title MUST survive renderer even when all child refs are present.
+        prose_prefix = [
+            {"title": "Fix independent data loss while integrating #342, #343, and #344", "labels": ["integration-pr"], "ref": "#345"},
+            {"title": "fix(library,ios): quarantine", "labels": [], "ref": "#342"},
+            {"title": "fix(subtitle,media): align", "labels": [], "ref": "#343"},
+            {"title": "feat(player): clip save", "labels": [], "ref": "#344"},
+        ]
+        r_prose = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=prose_prefix, header_md="hdr"
+        )
+        self.assertIn("Fix independent data loss while integrating #342, #343, and #344", r_prose)
+
+        # Case 4: unrelated ignore-for-release item is excluded without dropping wrapper.
         with_excluded = [
             {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
             {"title": "internal bump", "labels": ["ignore-for-release"], "ref": "#999"},
@@ -377,39 +400,7 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertIn("batch combining #342 and #343", r_excl)
         self.assertNotIn("internal bump", r_excl)
 
-        # Case 3: partial child PRs (#342 present, #343 missing) -> MUST keep wrapper.
-        partial = [
-            {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
-            {"title": "fix(library): quarantine", "labels": [], "ref": "#342"},
-        ]
-        r_part = rn.render_preview_notes(
-            tag="v0.2.9", prev_tag="v0.2.8", changes=partial, header_md="hdr"
-        )
-        self.assertIn("batch combining #342 and #343", r_part)
-
-        # Case 4: excluded child PR -> MUST keep wrapper.
-        child_excluded = [
-            {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
-            {"title": "fix(library): quarantine", "labels": ["ignore-for-release"], "ref": "#342"},
-            {"title": "fix(media): align", "labels": [], "ref": "#343"},
-        ]
-        r_cex = rn.render_preview_notes(
-            tag="v0.2.9", prev_tag="v0.2.8", changes=child_excluded, header_md="hdr"
-        )
-        self.assertIn("batch combining #342 and #343", r_cex)
-
-        # Case 5: wrapper with unknown/no child refs -> MUST keep wrapper.
-        no_refs = [
-            {"title": "feat(integration): unified release batch", "labels": [], "ref": "#345"},
-            {"title": "fix(other): unrelated fix", "labels": [], "ref": "#350"},
-        ]
-        r_noref = rn.render_preview_notes(
-            tag="v0.2.9", prev_tag="v0.2.8", changes=no_refs, header_md="hdr"
-        )
-        self.assertIn("unified release batch", r_noref)
-
-        # Case 6 (repro ef6a4f1): wrapper with extra integration-only prose MUST survive render_preview_notes
-        # even when every named child PR is also present.
+        # Case 5: wrapper with extra integration-only prose MUST survive render_preview_notes.
         extra_prose = [
             {
                 "title": "F2 integration combining #342, #343, and #344 plus a new integration-only fix",
@@ -672,6 +663,31 @@ class TestReleaseNotesGenerator(unittest.TestCase):
                     repo_root=repo_root,
                     repo="blackSnack/Fresa",
                     pr_fetcher=lambda _repo, num: fake_prs.get(num),
+                )
+            )
+
+            # Case D2: arbitrary prose prefix before integrating/combining -> MUST keep wrapper.
+            self.assertIsNone(
+                rn._try_expand_wrapper_children(
+                    wrapper_item={
+                        "title": "Fix independent data loss while integrating #342, #343, and #344",
+                        "labels": ["integration-pr"],
+                        "ref": "#345",
+                    },
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    repo_root=repo_root,
+                    repo="blackSnack/Fresa",
+                    pr_fetcher=lambda _repo, num: fake_prs.get(num),
+                )
+            )
+            self.assertFalse(
+                rn._is_pure_combination_title(
+                    "Fix independent data loss while integrating #342, #343, and #344"
+                )
+            )
+            self.assertTrue(
+                rn._is_pure_combination_title(
+                    "F2 integration combining #342 (#334), #343 (#263), and #344 (#131)"
                 )
             )
 

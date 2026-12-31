@@ -394,8 +394,9 @@ def parse_commit_entry(subject: str) -> Optional[Dict[str, Any]]:
 
 
 _PURE_COMBINATION_TITLE_RE = re.compile(
-    r"^(?:[A-Za-z0-9_.\-/\s():]+?\s+)?"
-    r"(?:combining|integrating)\s+"
+    r"^(?:feat\(integration\):\s*)?"
+    r"(?:(?:[A-Za-z]{1,4}\d+\s+)?(?:integration|batch|integration\s+batch|release\s+batch)\s+)?"
+    r"combining\s+"
     r"#\d+(?:\s*\(#\d+\))?"
     r"(?:(?:\s*,\s*|\s+and\s+|\s*&\s*)(?:and\s+)?#\d+(?:\s*\(#\d+\))?)*"
     r"\s*$",
@@ -404,8 +405,8 @@ _PURE_COMBINATION_TITLE_RE = re.compile(
 
 
 def _is_pure_combination_title(title: str) -> bool:
-    """Returns True ONLY when the wrapper title names a pure combination of PRs
-    with no extra prose describing integration-only fixes or changes."""
+    """Returns True ONLY for project-generic pure combination wrapper titles
+    with no arbitrary prose prefix or suffix describing integration-only edits."""
     return bool(_PURE_COMBINATION_TITLE_RE.match(title.strip()))
 
 
@@ -748,35 +749,17 @@ def render_preview_notes(
         "engineering": [],
         "other": [],
     }
-    # Pass 1: classify non-excluded, non-wrapper entries and record their refs.
-    included_non_wrapper_refs: set[str] = set()
-    candidates: List[Tuple[Dict[str, Any], str, bool]] = []
+    # Renderer is strictly presentational: collector holds sole authority to
+    # collapse verified integration wrappers via merge-tree proof. Never drop
+    # wrappers here based on title or refs.
     for item in changes:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
         labels = [str(x) for x in (item.get("labels") or [])]
-        is_wrapper = _is_integration_wrapper(title, labels)
         cat = _classify_change(title, labels)
         if cat == "exclude":
             continue
-        if not is_wrapper:
-            ref = str(item.get("ref") or "").strip()
-            for m in re.findall(r"#(\d+)", ref):
-                included_non_wrapper_refs.add(f"#{m}")
-        candidates.append((item, cat, is_wrapper))
-
-    # Pass 2: drop an integration wrapper ONLY when its title is strictly a pure
-    # combination list AND every child PR it names is genuinely present in
-    # included_non_wrapper_refs (never drop unique info or prose).
-    for item, cat, is_wrapper in candidates:
-        if is_wrapper:
-            title = str(item.get("title") or "").strip()
-            own_ref = str(item.get("ref") or "").strip()
-            if _is_pure_combination_title(title):
-                child_refs = _extract_child_pr_refs(title, own_ref)
-                if child_refs and child_refs.issubset(included_non_wrapper_refs):
-                    continue
         buckets[cat].append(item)
 
     sections = [
