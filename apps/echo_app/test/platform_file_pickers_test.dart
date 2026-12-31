@@ -574,5 +574,148 @@ void main() {
         expect(tempExport.existsSync(), isFalse);
       },
     );
+
+    test(
+      'probeNativeMediaMetadata uses PhotoKit/AVFoundation channel without resolveAsset, handles unsupported fallback, cancellation, and Mach memory stats (#334)',
+      () async {
+        final methods = <String>[];
+        String? capturedProbeReqId;
+        String? cancelledReqId;
+        final fakeJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 1, 2]);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+          methods.add(call.method);
+          final args = (call.arguments as Map<Object?, Object?>?) ??
+              const <Object?, Object?>{};
+          if (call.method == 'probeAssetMetadata') {
+            final ref = args['ref'] as String?;
+            capturedProbeReqId = args['requestId'] as String?;
+            if (ref == 'phasset://BIG-4K%2FL0%2F001/Big4K.mov') {
+              return <String, Object?>{
+                'status': 'ok',
+                'durationMs': 185000,
+                'thumbnailBytes': fakeJpeg,
+              };
+            }
+            if (ref == '/tmp/movie.mkv') {
+              return <String, Object?>{'status': 'unsupported'};
+            }
+            if (ref == 'phasset://SLOW-CANCEL%2FL0%2F001/Slow.mov') {
+              await Future<void>.delayed(const Duration(milliseconds: 50));
+              return <String, Object?>{'status': 'cancelled'};
+            }
+          }
+          if (call.method == 'cancelRequest') {
+            cancelledReqId = args['requestId'] as String?;
+            return null;
+          }
+          if (call.method == 'getProcessMemoryStats') {
+            return <String, Object?>{
+              'physFootprintBytes': 42 * 1024 * 1024,
+              'residentBytes': 64 * 1024 * 1024,
+            };
+          }
+          return null;
+        });
+
+        final service = PlatformSecurityBookmarkService(
+          channel: iosSecurityBookmarkChannel,
+          photoChannel: iosPhotoPickerChannel,
+          isIosOverride: true,
+        );
+
+        final okOutcome = await service.probeNativeMediaMetadata(
+          'phasset://BIG-4K%2FL0%2F001/Big4K.mov',
+          captureFrame: true,
+        );
+        expect(okOutcome.supported, isTrue);
+        expect(okOutcome.error, isNull);
+        expect(okOutcome.metadata?.durationMs, 185000);
+        expect(okOutcome.metadata?.firstFrameJpeg, equals(fakeJpeg));
+        expect(methods, isNot(contains('resolveAsset')));
+
+        // Unsupported container (MKV) cleanly signals fallback to libmpv.
+        final mkvOutcome = await service.probeNativeMediaMetadata(
+          '/tmp/movie.mkv',
+          captureFrame: true,
+        );
+        expect(mkvOutcome.supported, isFalse);
+
+        // CancelToken triggers native cancelRequest with matching requestId.
+        final cancelToken = CancelToken();
+        final pending = service.probeNativeMediaMetadata(
+          'phasset://SLOW-CANCEL%2FL0%2F001/Slow.mov',
+          cancelToken: cancelToken,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        cancelToken.cancel('user switched library');
+        final cancelledOutcome = await pending;
+        expect(cancelledOutcome.supported, isTrue);
+        expect(cancelledOutcome.error?.code, EchoErrorCode.cancelled);
+        expect(cancelledReqId, isNotNull);
+        expect(cancelledReqId, capturedProbeReqId);
+
+        // Mach process memory telemetry parses cleanly on iOS.
+        final mem = await service.readProcessMemoryStats();
+        expect(mem, isNotNull);
+        expect(mem!.physFootprintBytes, 42 * 1024 * 1024);
+        expect(mem.residentBytes, 64 * 1024 * 1024);
+      },
+    );
+
+    test(
+      'acquireAccessCancellable maps insufficientSpace to storageError and cleans up temporary export on late cancel (#334)',
+      () async {
+        final tempDir =
+            await Directory.systemTemp.createTemp('echo_ph_cancel_');
+        addTearDown(() async {
+          if (tempDir.existsSync()) await tempDir.delete(recursive: true);
+        });
+        final lateTempFile =
+            File('${tempDir.path}${Platform.pathSeparator}echo_ph_late.mp4')
+              ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(iosPhotoPickerChannel, (call) async {
+          if (call.method == 'resolveAsset') {
+            final ref = (call.arguments as Map<Object?, Object?>?)?['ref'];
+            if (ref == 'phasset://LOW-DISK%2FL0%2F001/BigEdit.mov') {
+              return <String, Object?>{'status': 'insufficientSpace'};
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+            return <String, Object?>{
+              'status': 'resolved',
+              'path': lateTempFile.path,
+              'temporary': true,
+            };
+          }
+          return null;
+        });
+
+        final service = PlatformSecurityBookmarkService(
+          channel: iosSecurityBookmarkChannel,
+          photoChannel: iosPhotoPickerChannel,
+          isIosOverride: true,
+        );
+
+        final lowDisk = await service.acquireAccessCancellable(
+          'phasset://LOW-DISK%2FL0%2F001/BigEdit.mov',
+        );
+        expect(lowDisk.isErr, isTrue);
+        expect(lowDisk.errorOrNull?.code, EchoErrorCode.storageError);
+
+        final token = CancelToken();
+        final future = service.acquireAccessCancellable(
+          'phasset://EDIT-CANCEL%2FL0%2F001/BigEdit.mov',
+          cancelToken: token,
+        );
+        token.cancel('cancelled mid export');
+        final res = await future;
+        expect(res.isErr, isTrue);
+        expect(res.errorOrNull?.code, EchoErrorCode.cancelled);
+        expect(lateTempFile.existsSync(), isFalse);
+      },
+    );
   });
 }

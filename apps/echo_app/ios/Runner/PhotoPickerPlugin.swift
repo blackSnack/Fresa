@@ -17,6 +17,11 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
       binaryMessenger: registrar.messenger())
     PhotoAssetReference.cleanupOrphanedTempExports()
     registrar.addMethodCallDelegate(PhotoPickerPlugin(), channel: channel)
+    #if targetEnvironment(simulator)
+    if ProcessInfo.processInfo.arguments.contains("-echo_ci_request_photos_auth") {
+      PhotoAssetReference.requestSimulatorPhotoAuthForTest()
+    }
+    #endif
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -24,6 +29,17 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
     switch call.method {
     case "pickVideos":
       presentPicker(allowMultiple: args["allowMultiple"] as? Bool ?? true, result: result)
+    case "probeAssetMetadata":
+      guard let ref = args["ref"] as? String, !ref.isEmpty else {
+        result(["status": "fileMoved"])
+        return
+      }
+      PhotoAssetReference.probeMetadata(
+        ref: ref,
+        maxWidth: args["maxWidth"] as? Int ?? 720,
+        captureFrame: args["captureFrame"] as? Bool ?? true,
+        requestId: args["requestId"] as? String
+      ) { payload in DispatchQueue.main.async { result(payload) } }
     case "resolveAsset":
       guard let ref = args["ref"] as? String,
         let assetId = PhotoAssetReference.extractAssetIdentifier(from: ref)
@@ -32,9 +48,21 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
         return
       }
       PhotoAssetReference.resolveCurrentVideo(
-        assetIdentifier: assetId, checkOnly: args["checkOnly"] as? Bool ?? false
+        assetIdentifier: assetId,
+        checkOnly: args["checkOnly"] as? Bool ?? false,
+        requestId: args["requestId"] as? String
       ) { payload in DispatchQueue.main.async { result(payload) } }
+    case "cancelRequest":
+      if let requestId = args["requestId"] as? String, !requestId.isEmpty {
+        PhotoRequestRegistry.shared.cancel(requestId)
+      }
+      result(nil)
+    case "getProcessMemoryStats":
+      result(PhotoAssetReference.processMemoryStats())
     default:
+      #if targetEnvironment(simulator)
+      if PhotoAssetReference.handleDebugMethod(call.method, args: args, result: result) { return }
+      #endif
       result(FlutterMethodNotImplemented)
     }
   }

@@ -1,8 +1,41 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:core_foundation/core_foundation.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:flutter/services.dart';
+
+/// Process memory snapshot reported by iOS Mach `task_vm_info` (`phys_footprint`
+/// is the exact accounting metric iOS Jetsam uses).
+final class IosProcessMemoryStats {
+  const IosProcessMemoryStats({
+    required this.physFootprintBytes,
+    required this.residentBytes,
+  });
+
+  final int physFootprintBytes;
+  final int residentBytes;
+
+  double get physFootprintMb => physFootprintBytes / (1024 * 1024);
+  double get residentMb => residentBytes / (1024 * 1024);
+}
+
+/// Outcome of probing a `phasset://` or local iOS video via native PhotoKit /
+/// AVFoundation without spawning headless `libmpv` or exporting `AVComposition`.
+final class NativeMediaMetadataProbeOutcome {
+  const NativeMediaMetadataProbeOutcome({
+    required this.supported,
+    this.metadata,
+    this.error,
+  });
+
+  /// `false` when the container/platform is unsupported by native AVFoundation
+  /// (e.g. `.mkv` or non-iOS) and callers should fall back to `libmpv`.
+  final bool supported;
+  final MediaMetadata? metadata;
+  final EchoError? error;
+}
 
 /// Platform Security-Scoped Bookmark adapter bridging iOS `SecurityBookmarkPlugin`
 /// via `MethodChannel('app.echospeak/security_bookmark')` while using direct
@@ -30,6 +63,159 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   final LocalPathBookmarkService _localFallback =
       const LocalPathBookmarkService();
   late final DelegatedSecurityBookmarkService _iosDelegate;
+  int _photoRequestSeq = 0;
+
+  bool get supportsNativePhotoMetadataProbe => _isIos;
+
+  String _nextPhotoRequestId(String prefix) =>
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}_${++_photoRequestSeq}';
+
+  Future<void> _cancelPhotoRequest(String requestId) async {
+    try {
+      await _photoChannel.invokeMethod<void>(
+        'cancelRequest',
+        <String, Object?>{'requestId': requestId},
+      );
+    } on MissingPluginException {
+      // Safe no-op in headless/test environments.
+    } on PlatformException {
+      // Safe no-op.
+    }
+  }
+
+  /// Reads Mach `task_vm_info` physical footprint & resident memory on iOS.
+  Future<IosProcessMemoryStats?> readProcessMemoryStats() async {
+    if (!_isIos) return null;
+    try {
+      final raw = await _photoChannel.invokeMapMethod<String, Object?>(
+        'getProcessMemoryStats',
+      );
+      if (raw == null) return null;
+      final phys = (raw['physFootprintBytes'] as num?)?.toInt() ?? -1;
+      final res = (raw['residentBytes'] as num?)?.toInt() ?? -1;
+      if (phys < 0 && res < 0) return null;
+      return IosProcessMemoryStats(
+        physFootprintBytes: phys,
+        residentBytes: res,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Lightweight native iOS metadata + downscaled cover probe backed by
+  /// PhotoKit (`PHAsset.duration` + `PHImageManager.requestImage`) for
+  /// `phasset://` and `AVURLAsset` + hardware `AVAssetImageGenerator` for
+  /// Apple-native local files (`.mp4`/`.mov`/`.m4v`), avoiding headless
+  /// `libmpv` software decoding, full-res `screenshot-raw`, and full-video
+  /// `AVAssetExportSession` during library backfill (#334).
+  Future<NativeMediaMetadataProbeOutcome> probeNativeMediaMetadata(
+    String referenceOrPath, {
+    int maxWidth = 720,
+    bool captureFrame = true,
+    CancelToken? cancelToken,
+  }) async {
+    if (!_isIos) {
+      return const NativeMediaMetadataProbeOutcome(supported: false);
+    }
+    if (cancelToken?.isCancelled ?? false) {
+      return const NativeMediaMetadataProbeOutcome(
+        supported: true,
+        error: EchoError(
+          code: EchoErrorCode.cancelled,
+          message: '元数据探测已取消',
+        ),
+      );
+    }
+    final requestId = _nextPhotoRequestId('probe');
+    void onCancel() {
+      unawaited(_cancelPhotoRequest(requestId));
+    }
+    cancelToken?.addListener(onCancel);
+    try {
+      final raw = await _photoChannel.invokeMapMethod<String, Object?>(
+        'probeAssetMetadata',
+        <String, Object?>{
+          'ref': referenceOrPath,
+          'maxWidth': maxWidth,
+          'captureFrame': captureFrame,
+          'requestId': requestId,
+        },
+      );
+      if (cancelToken?.isCancelled ?? false) {
+        return const NativeMediaMetadataProbeOutcome(
+          supported: true,
+          error: EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '元数据探测已取消',
+          ),
+        );
+      }
+      final status = raw?['status'] as String?;
+      if (status == 'unsupported') {
+        return const NativeMediaMetadataProbeOutcome(supported: false);
+      }
+      if (status == 'cancelled') {
+        return const NativeMediaMetadataProbeOutcome(
+          supported: true,
+          error: EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '元数据探测已取消',
+          ),
+        );
+      }
+      if (status == 'permissionDenied') {
+        return const NativeMediaMetadataProbeOutcome(
+          supported: true,
+          error: EchoError(
+            code: EchoErrorCode.permissionDenied,
+            message: '缺少照片图库访问权限，请在系统设置中授权',
+          ),
+        );
+      }
+      if (status == 'fileMoved') {
+        return const NativeMediaMetadataProbeOutcome(
+          supported: true,
+          error: EchoError(
+            code: EchoErrorCode.fileMoved,
+            message: '原相册视频已删除或不可用',
+          ),
+        );
+      }
+      if (status == 'ok') {
+        final durationMs = (raw?['durationMs'] as num?)?.toInt() ?? 0;
+        final rawThumb = raw?['thumbnailBytes'];
+        final thumbBytes = rawThumb is Uint8List && rawThumb.isNotEmpty
+            ? rawThumb
+            : null;
+        return NativeMediaMetadataProbeOutcome(
+          supported: true,
+          metadata: MediaMetadata(
+            durationMs: durationMs < 0 ? 0 : durationMs,
+            firstFrameJpeg: thumbBytes,
+            thumbnailFailureReason:
+                (captureFrame && thumbBytes == null) ? 'native_no_thumbnail' : null,
+          ),
+        );
+      }
+      return const NativeMediaMetadataProbeOutcome(supported: false);
+    } on MissingPluginException {
+      return const NativeMediaMetadataProbeOutcome(supported: false);
+    } on PlatformException catch (e) {
+      return NativeMediaMetadataProbeOutcome(
+        supported: true,
+        error: EchoError(
+          code: EchoErrorCode.unknown,
+          message: e.message ?? '读取视频元数据失败',
+          cause: e,
+        ),
+      );
+    } finally {
+      cancelToken?.removeListener(onCancel);
+    }
+  }
 
   int get activeAccessCount => _iosDelegate.activeAccessCount;
   int activeAccessCountFor(String resolvedPath) =>
@@ -78,18 +264,63 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
   Future<Result<BookmarkResolveResult, EchoError>> _resolvePhotoAsset(
     String ref, {
     bool checkOnly = false,
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled ?? false) {
+      return const Err<BookmarkResolveResult, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: '已取消读取相册视频',
+        ),
+      );
+    }
+    final requestId = (!checkOnly && cancelToken != null)
+        ? _nextPhotoRequestId('resolve')
+        : null;
+    void onCancel() {
+      if (requestId != null) {
+        unawaited(_cancelPhotoRequest(requestId));
+      }
+    }
+    if (requestId != null) {
+      cancelToken?.addListener(onCancel);
+    }
     try {
       final raw = await _photoChannel.invokeMapMethod<String, Object?>(
         'resolveAsset',
         <String, Object?>{
           'ref': ref,
           if (checkOnly) 'checkOnly': true,
+          if (requestId != null) 'requestId': requestId,
         },
       );
       final statusRaw = raw?['status'] as String?;
       final path = raw?['path'] as String?;
       final isTemporary = raw?['temporary'] == true;
+      if (statusRaw == 'cancelled' || (cancelToken?.isCancelled ?? false)) {
+        if (isTemporary && path != null && path.isNotEmpty) {
+          try {
+            final f = File(path);
+            if (await f.exists()) await f.delete();
+          } on FileSystemException {
+            // Best-effort cleanup on late cancellation race.
+          }
+        }
+        return const Err<BookmarkResolveResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.cancelled,
+            message: '已取消读取相册视频',
+          ),
+        );
+      }
+      if (statusRaw == 'insufficientSpace') {
+        return const Err<BookmarkResolveResult, EchoError>(
+          EchoError(
+            code: EchoErrorCode.storageError,
+            message: '设备可用存储空间不足，无法导出编辑后的相册视频',
+          ),
+        );
+      }
       if (statusRaw == 'resolved' && path != null && path.isNotEmpty) {
         return Ok<BookmarkResolveResult, EchoError>(
           BookmarkResolveResult(
@@ -128,6 +359,10 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
           cause: e,
         ),
       );
+    } finally {
+      if (requestId != null) {
+        cancelToken?.removeListener(onCancel);
+      }
     }
   }
 
@@ -162,13 +397,19 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
     return _iosDelegate.resolveBookmark(storedReference);
   }
 
-  @override
-  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
-    String storedReference,
-  ) async {
+  /// Cancels any in-flight `phasset://` resolution/export when [cancelToken]
+  /// triggers while preserving the exact [SecurityBookmarkService.acquireAccess]
+  /// lease contract.
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccessCancellable(
+    String storedReference, {
+    CancelToken? cancelToken,
+  }) async {
     if (storedReference
         .startsWith(SecurityBookmarkService.photoAssetSchemePrefix)) {
-      final res = await _resolvePhotoAsset(storedReference);
+      final res = await _resolvePhotoAsset(
+        storedReference,
+        cancelToken: cancelToken,
+      );
       if (res.isErr) {
         return Err<BookmarkAccessHandle, EchoError>(res.errorOrNull!);
       }
@@ -214,6 +455,12 @@ final class PlatformSecurityBookmarkService implements SecurityBookmarkService {
     }
     return _iosDelegate.acquireAccess(storedReference);
   }
+
+  @override
+  Future<Result<BookmarkAccessHandle, EchoError>> acquireAccess(
+    String storedReference,
+  ) =>
+      acquireAccessCancellable(storedReference);
 
   /// Resolves a stored reference to a filesystem path without an access lease.
   ///

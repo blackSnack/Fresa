@@ -10,10 +10,14 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/library_backfill_quarantine_store.dart';
+import 'package:echo_app/src/platform_bookmarks.dart';
+import 'package:echo_app/src/platform_file_pickers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -352,6 +356,7 @@ Future<void> _waitForCondition(
   bool Function() predicate, {
   Duration timeout = const Duration(seconds: 30),
   required String reason,
+  String Function()? debugDetails,
 }) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
@@ -359,7 +364,12 @@ Future<void> _waitForCondition(
     await _pumpFrame(tester);
     if (predicate()) return;
   }
-  throw TestFailure('Timed out waiting for condition: $reason');
+  final extra = debugDetails?.call();
+  throw TestFailure(
+    extra == null || extra.isEmpty
+        ? 'Timed out waiting for condition: $reason'
+        : 'Timed out waiting for condition: $reason ($extra)',
+  );
 }
 
 Future<void> _maybeCaptureScreenshot(
@@ -947,6 +957,715 @@ void main() {
         'smbResumed=$resumedSmbMs jaPos=${postRestartJa.lastPositionMs}',
       );
       expect(resumedSmbMs, greaterThanOrEqualTo(preRestartSmb.lastPositionMs - 1500));
+    },
+  );
+
+  testWidgets(
+    'Issue #334: iOS PhotoKit phasset:// multi-size/edited probe, tmp-cleanup & stage-guarded registry race controls, cancellation, in-process root-reopen quarantine recovery, Smart Delete preservation, and 4K playback',
+    timeout: const Timeout(Duration(minutes: 4)),
+    (tester) async {
+      final sep = Platform.pathSeparator;
+      final workDir =
+          await Directory.systemTemp.createTemp('echo_e2e_issue334_');
+      final storageDir = Directory('${workDir.path}${sep}storage')
+        ..createSync(recursive: true);
+      final mediaDir = Directory('${workDir.path}${sep}media')
+        ..createSync(recursive: true);
+
+      EchoCompositionRoot? root1;
+      MediaKitEngineAdapter? transport1;
+      EchoCompositionRoot? root2;
+      MediaKitEngineAdapter? transport2;
+      addTearDown(() async {
+        await root2?.dispose();
+        await transport2?.dispose();
+        await root1?.dispose();
+        await transport1?.dispose();
+        if (workDir.existsSync()) {
+          try {
+            workDir.deleteSync(recursive: true);
+          } catch (_) {}
+        }
+      });
+
+      final bookmarks = PlatformSecurityBookmarkService();
+      Future<double> samplePhysMb(String tag) async {
+        final stats = await bookmarks.readProcessMemoryStats();
+        final mb = stats?.physFootprintMb ?? -1.0;
+        final resMb = stats?.residentMb ?? -1.0;
+        // ignore: avoid_print
+        print(
+          '[E2E_334] MEM tag=$tag physMb=${mb.toStringAsFixed(1)} '
+          'residentMb=${resMb.toStringAsFixed(1)}',
+        );
+        return mb;
+      }
+
+      Future<Map<String, Object?>> readNativeCounters({
+        bool reset = false,
+      }) async {
+        if (!Platform.isIOS) return const <String, Object?>{};
+        final raw = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'getNativeDebugCounters',
+          <String, Object?>{'reset': reset},
+        );
+        return raw ?? const <String, Object?>{};
+      }
+
+      final memBaseline = await samplePhysMb('baseline');
+
+      // 0. Preserve deterministic native concurrency & race guards on iOS Simulator:
+      //    (a) Async cleanupOrphanedTempExports deletes prior-process session
+      //        dirs & legacy flat tmp/echo_ph_* files while leaving concurrent
+      //        live current-session exports 100% untouched.
+      //    (b) PhotoRequestRegistry 100-round race suite leaves 0/0/0.
+      if (Platform.isIOS) {
+        final cleanupRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'verifyTempExportCleanupIsolation',
+        );
+        // ignore: avoid_print
+        print('[E2E_334] TMP_CLEANUP_RACE $cleanupRes');
+        expect(cleanupRes?['status'], 'ok');
+        expect(cleanupRes?['priorDirDeleted'], isTrue);
+        expect(cleanupRes?['legacyFlatDeleted'], isTrue);
+        expect(cleanupRes?['liveSurvivedDuringSweep'], isTrue);
+        expect(cleanupRes?['liveIntactAfter'], isTrue);
+
+        final regRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'verifyRequestRegistryRaces',
+        );
+        // ignore: avoid_print
+        print('[E2E_334] REGISTRY_RACE $regRes');
+        expect(regRes?['status'], 'ok');
+        expect(regRes?['earlyCancelCallbackCount'], regRes?['iterations']);
+        expect(regRes?['lateRegisterRejectedCount'], regRes?['iterations']);
+        expect(regRes?['stage2ExportCancelCount'], regRes?['iterations']);
+        expect(regRes?['stage1StaleOverwriteCount'], 0);
+        expect(regRes?['stage2CancelBeforeLateStage1Count'], regRes?['iterations']);
+        expect(regRes?['stage1PostCancelFireCount'], 0);
+        expect(regRes?['active'], 0);
+        expect(regRes?['cancellers'], 0);
+        expect(regRes?['cancelled'], 0);
+        expect(regRes?['stages'], 0);
+      }
+
+      // 1. Discover our 4 substantial legal synthesized MP4 videos inserted
+      //    into the isolated Simulator PHPhotoLibrary via `simctl addmedia`
+      //    and authorized via real PHPhotoLibrary.requestAuthorization(.readWrite)
+      //    + official XCUITest system consent dialog (never user Photos, never
+      //    editing TCC.db).
+      final photoAssetsByLabel = <String, Map<String, Object?>>{};
+      var editedAssetVerified = false;
+      String? editedAssetError;
+      var fallbackLocal4kPath = '';
+
+      if (Platform.isIOS) {
+        final listRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'listSimulatorPhotoVideoAssets',
+        );
+        // ignore: avoid_print
+        print(
+          '[E2E_334] PHOTOKIT_LIST status=${listRes?['status']} '
+          'authStatusRaw=${listRes?['authStatusRaw']} '
+          'assetCount=${(listRes?['assets'] as List<Object?>?)?.length ?? 0}',
+        );
+        if (listRes?['status'] != 'ok') {
+          // ignore: avoid_print
+          print(
+            '[E2E_334] PHOTOKIT_LIVE_GATE status=ENV_BLOCKED '
+            'reason=photokit_not_authorized(status=${listRes?['status']},'
+            'authStatusRaw=${listRes?['authStatusRaw']})',
+          );
+          fail(
+            'Simulator PHPhotoLibrary not authorized after XCUITest consent '
+            'flow: $listRes',
+          );
+        }
+
+        final appTmpDir = (listRes?['tmpDir'] as String?) ?? '';
+        final editSourceFile =
+            File('$appTmpDir${sep}echo334_edit_source.mp4');
+        expect(
+          editSourceFile.existsSync(),
+          isTrue,
+          reason: 'Expected seeded edit source MP4 at ${editSourceFile.path}',
+        );
+
+        // Preserve real AVMutableComposition export under concurrent orphan sweeps.
+        final compRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'verifyEditedCompositionExportLifecycle',
+          <String, Object?>{'path': editSourceFile.path},
+        );
+        // ignore: avoid_print
+        print('[E2E_334] EDITED_COMPOSITION_EXPORT $compRes');
+        expect(compRes?['status'], 'ok', reason: 'Composition export failed: $compRes');
+        expect(compRes?['inCurrentSessionDir'], isTrue);
+        expect(compRes?['existsAfterSweep'], isTrue);
+        expect((compRes?['exportedBytes'] as num?)?.toInt() ?? 0, greaterThan(10000));
+        expect(compRes?['staleStage1Fired'], isFalse);
+        expect(compRes?['leakedTempFiles'], 0);
+        expect(compRes?['registryActive'], 0);
+        expect(compRes?['registryCancellers'], 0);
+        expect(compRes?['registryCancelled'], 0);
+        expect(compRes?['registryStages'], 0);
+
+        final rawAssets = (listRes!['assets'] as List<Object?>?) ?? const <Object?>[];
+        for (final entry in rawAssets) {
+          final m = (entry as Map<Object?, Object?>).map(
+            (k, v) => MapEntry(k.toString(), v),
+          );
+          final w = (m['pixelWidth'] as num?)?.toInt() ?? 0;
+          final h = (m['pixelHeight'] as num?)?.toInt() ?? 0;
+          final durMs = (m['durationMs'] as num?)?.toInt() ?? 0;
+          final bytes = (m['fileSizeBytes'] as num?)?.toInt() ?? 0;
+          String? label;
+          if (w == 640 && h == 360) {
+            label = 'short_360p_6s';
+          } else if (w == 1280 && h == 720) {
+            label = 'edited_720p_15s';
+          } else if (w == 1920 && h == 1080 && durMs >= 150000) {
+            label = 'long_1080p_180s';
+          } else if (w == 3840 && h == 2160) {
+            label = 'large_4k_45s';
+          }
+          // ignore: avoid_print
+          print(
+            '[E2E_334] PHOTOKIT_ASSET matchedLabel=${label ?? 'other'} '
+            'res=${w}x$h durMs=$durMs bytes=$bytes '
+            '(${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB) '
+            'orig=${m['originalFilename']} uri=${m['uri']}',
+          );
+          if (label != null) {
+            photoAssetsByLabel[label] = m;
+          }
+        }
+
+        for (final reqLabel in const <String>[
+          'short_360p_6s',
+          'edited_720p_15s',
+          'long_1080p_180s',
+          'large_4k_45s',
+        ]) {
+          expect(
+            photoAssetsByLabel.containsKey(reqLabel),
+            isTrue,
+            reason:
+                'Missing expected seeded PHAsset "$reqLabel" in Simulator Photos; '
+                'found=${photoAssetsByLabel.keys.toList()}',
+          );
+        }
+
+        // Verify real substantial byte sizes & durations (no 202KB toy files!).
+        final longMeta = photoAssetsByLabel['long_1080p_180s']!;
+        final large4kMeta = photoAssetsByLabel['large_4k_45s']!;
+        expect(
+          (longMeta['durationMs'] as num).toInt(),
+          greaterThanOrEqualTo(175000),
+          reason: 'Long Photos video must be >=175s (3 min)',
+        );
+        expect(
+          (longMeta['fileSizeBytes'] as num).toInt(),
+          greaterThanOrEqualTo(18 * 1024 * 1024),
+          reason: 'Long Photos video must be >=18 MB',
+        );
+        expect(
+          (large4kMeta['durationMs'] as num).toInt(),
+          greaterThanOrEqualTo(40000),
+          reason: 'Large 4K Photos video must be >=40s',
+        );
+        expect(
+          (large4kMeta['fileSizeBytes'] as num).toInt(),
+          greaterThanOrEqualTo(30 * 1024 * 1024),
+          reason: 'Large 4K Photos video must be >=30 MB',
+        );
+
+        // Apply a real PHContentEditingOutput edit onto `edited_720p_15s`.
+        final editedPhUri = photoAssetsByLabel['edited_720p_15s']!['uri']! as String;
+        final editRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'applySimulatorPhotoEdit',
+          <String, Object?>{
+            'ref': editedPhUri,
+            'editedPath': editSourceFile.path,
+          },
+        );
+        editedAssetVerified = editRes?['edited'] == true;
+        editedAssetError = editRes?['editError'] as String?;
+        // ignore: avoid_print
+        print(
+          '[E2E_334] PHOTOKIT_EDITED status=${editedAssetVerified ? 'PASS' : 'NOT_RUN'} '
+          'uri=$editedPhUri durationMs=${editRes?['durationMs']} '
+          'editError=${editedAssetError ?? 'none'}',
+        );
+
+        // Reset native counters before probing ALL 4 real `phasset://` assets.
+        await readNativeCounters(reset: true);
+
+        for (final label in const <String>[
+          'short_360p_6s',
+          'edited_720p_15s',
+          'long_1080p_180s',
+          'large_4k_45s',
+        ]) {
+          final assetInfo = photoAssetsByLabel[label]!;
+          final phUri = assetInfo['uri']! as String;
+          final probeSw = Stopwatch()..start();
+          final probeOutcome = await bookmarks.probeNativeMediaMetadata(
+            phUri,
+            maxWidth: 720,
+            captureFrame: true,
+          );
+          probeSw.stop();
+          final physAfter = await samplePhysMb('after_phasset_probe_$label');
+          expect(
+            probeOutcome.supported,
+            isTrue,
+            reason: 'Native PhotoKit probe must support $phUri',
+          );
+          expect(
+            probeOutcome.error,
+            isNull,
+            reason: 'Native PhotoKit probe failed for $phUri: ${probeOutcome.error}',
+          );
+          final meta = probeOutcome.metadata!;
+          expect(meta.durationMs, greaterThan(0));
+          expect(meta.firstFrameJpeg, isNotNull);
+          expect(meta.firstFrameJpeg!.length, greaterThan(100));
+          expect(meta.firstFrameJpeg![0], 0xFF);
+          expect(meta.firstFrameJpeg![1], 0xD8);
+          // ignore: avoid_print
+          print(
+            '[E2E_334] PHOTOKIT_PROBE label=$label '
+            'res=${assetInfo['pixelWidth']}x${assetInfo['pixelHeight']} '
+            'bytes=${assetInfo['fileSizeBytes']} '
+            'probeMs=${probeSw.elapsedMilliseconds} '
+            'durationMs=${meta.durationMs} '
+            'thumbBytes=${meta.firstFrameJpeg!.length} '
+            'physMb=${physAfter.toStringAsFixed(1)}',
+          );
+        }
+
+        // Cooperative cancellation on real 4K `phasset://` leaves registry 0/0/0.
+        final large4kUriForCancel =
+            photoAssetsByLabel['large_4k_45s']!['uri']! as String;
+        final cancelledToken = CancelToken()..cancel('e2e_cancel_check');
+        final cancelOutcome = await bookmarks.probeNativeMediaMetadata(
+          large4kUriForCancel,
+          cancelToken: cancelledToken,
+        );
+        expect(cancelOutcome.supported, isTrue);
+        expect(cancelOutcome.error?.code, EchoErrorCode.cancelled);
+
+        final afterDirectProbeCounters = await readNativeCounters();
+        // ignore: avoid_print
+        print('[E2E_334] COUNTERS_AFTER_PHOTOKIT_PROBES $afterDirectProbeCounters');
+        expect(
+          (afterDirectProbeCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
+          greaterThanOrEqualTo(4),
+          reason: 'Must have executed >=4 real PHAsset PhotoKit probes',
+        );
+        expect(
+          (afterDirectProbeCounters['resolveAssetFullCalls'] as num?)?.toInt(),
+          0,
+          reason: 'PhotoKit metadata/cover probes MUST NOT call full resolveAsset',
+        );
+        expect(
+          (afterDirectProbeCounters['compositionExportCalls'] as num?)?.toInt(),
+          0,
+          reason: 'PhotoKit metadata/cover probes MUST NOT trigger AVAssetExportSession',
+        );
+        final regCounts =
+            afterDirectProbeCounters['registry'] as Map<Object?, Object?>?;
+        expect(regCounts?['active'], 0);
+        expect(regCounts?['cancellers'], 0);
+        expect(regCounts?['cancelled'], 0);
+        expect(regCounts?['stages'], 0);
+
+        // If PHContentEditingOutput succeeded, also verify playback-time
+        // acquireAccess + deterministic release on the edited PHAsset.
+        if (editedAssetVerified) {
+          final editedAccess = await bookmarks.acquireAccess(editedPhUri);
+          expect(
+            editedAccess.isOk,
+            isTrue,
+            reason: 'Edited PHAsset acquireAccess failed: ${editedAccess.errorOrNull}',
+          );
+          final editedPath = editedAccess.valueOrNull!.resolvedPath;
+          expect(File(editedPath).existsSync(), isTrue);
+          await editedAccess.valueOrNull!.release();
+          final afterEditedResolve = await readNativeCounters();
+          // ignore: avoid_print
+          print(
+            '[E2E_334] EDITED_RESOLVE path=$editedPath '
+            'counters=$afterEditedResolve',
+          );
+        }
+      } else {
+        final videoBytes = await _loadSyntheticVideoBytes();
+        final fallbackFile = File('${mediaDir.path}${sep}synth_large_4k.mp4')
+          ..writeAsBytesSync(videoBytes, flush: true);
+        fallbackLocal4kPath = fallbackFile.path;
+      }
+
+      // 2. Session 1: verify instant (<500ms) REAL `phasset://` short-video
+      //    import return, seed an unclosed in-flight backfill sentinel on the
+      //    REAL 3-minute (~30MB) `long_1080p_180s` `phasset://` (simulating
+      //    abrupt crash mid-probe) + real flashcard, plus REAL 4K 45s (~55MB)
+      //    & edited `phasset://` entries for Session 2 root-reopen.
+      transport1 = MediaKitEngineAdapter();
+      // Under LiveTestWidgetsFlutterBinding (onlyPumps), VideoController defers
+      // native texture creation to addPostFrameCallback; pump frames so
+      // transport1 initializes cleanly before root1.dispose() instead of timing
+      // out in waitForVideoControllerInitializationIfAttached and racing root2.
+      await _waitForCondition(
+        tester,
+        () => transport1!.videoController.id.value != null,
+        timeout: const Duration(seconds: 15),
+        reason: 'Session 1 MediaKitEngineAdapter VideoController must initialize before dispose',
+        debugDetails: () => 'vcId=${transport1?.videoController.id.value}',
+      );
+      root1 = await bootstrapEchoCompositionRoot(
+        storageRoot: storageDir,
+        playbackTransport: transport1,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _MinimalEnDict(),
+        },
+        hostOs: Platform.isIOS
+            ? HostOperatingSystem.ios
+            : HostOperatingSystem.windows,
+        hostFormFactor: Platform.isIOS
+            ? DeviceFormFactor.phone
+            : DeviceFormFactor.desktop,
+        animateDictationBreathing: false,
+      );
+      await root1.bundle.globalStorage.setSetting(
+        SettingsRepository.onboardingCompletedKey,
+        jsonEncode(true),
+      );
+      await root1.bundle.globalStorage.setSetting(
+        SettingsRepository.coverAutoScrapeKey,
+        jsonEncode(false),
+      );
+
+      final shortUri = Platform.isIOS
+          ? photoAssetsByLabel['short_360p_6s']!['uri']! as String
+          : 'phasset://E2E-SHORT%2FL0%2F001/ShortClip.mov';
+      final editedUri = Platform.isIOS
+          ? photoAssetsByLabel['edited_720p_15s']!['uri']! as String
+          : fallbackLocal4kPath;
+      final longUri = Platform.isIOS
+          ? photoAssetsByLabel['long_1080p_180s']!['uri']! as String
+          : fallbackLocal4kPath;
+      final large4kUri = Platform.isIOS
+          ? photoAssetsByLabel['large_4k_45s']!['uri']! as String
+          : fallbackLocal4kPath;
+
+      await readNativeCounters(reset: true);
+      final importPort1 = root1.bundle.importDataFor(
+        StudyLibraryId.en,
+        bookmarkService: bookmarks,
+      );
+      final shortImportSw = Stopwatch()..start();
+      final shortPhRes = await importPort1.importPickedFiles(
+        PickedLocalFiles(filePaths: <String>[shortUri]),
+        fallbackMediaType: 'video',
+        targetLanguageCode: 'en',
+      );
+      shortImportSw.stop();
+      expect(shortPhRes.isOk, isTrue);
+      expect(shortPhRes.valueOrNull!.importedMediaIds, hasLength(1));
+      final shortMediaId = shortPhRes.valueOrNull!.importedMediaIds.single;
+      expect(shortImportSw.elapsedMilliseconds, lessThan(500));
+
+      final interruptedItem = (await root1.bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Interrupted Long 3m Photo',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: longUri,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+      final interruptedMediaId = interruptedItem.id;
+
+      // Persist a real flashcard tied to the interrupted 3-minute Photos entry
+      // to verify startup recovery NEVER wipes DB or deletes learning records.
+      final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final savedCard = await root1.bundle.learningRecords.saveFlashcard(
+        StudyLibraryId.en,
+        FlashcardRecord(
+          id: UuidV4.generate(),
+          languageCode: 'en',
+          mediaId: interruptedMediaId,
+          cardType: 'word',
+          frontText: 'resilient',
+          backMeaning: 'able to recover quickly',
+          dueAt: nowMs,
+          updatedAt: nowMs,
+        ),
+      );
+      expect(savedCard.isOk, isTrue);
+
+      // Simulate abrupt process death mid-probe: markInFlight persisted,
+      // clearInFlight never called before root1 exits.
+      final quarantine1 = FileLibraryBackfillQuarantineStore(
+        storageRoot: storageDir,
+      );
+      final marked = await quarantine1.markInFlight('en', interruptedMediaId);
+      expect(marked, isTrue);
+
+      final editedItem = (await root1.bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Synthetic Edited Photo',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: editedUri,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      final large4kItem = (await root1.bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Synthetic 4K 45s Photo',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: large4kUri,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      await root1.dispose();
+      root1 = null;
+      await transport1.dispose();
+      transport1 = null;
+
+      // 3. Session 2 (IN-PROCESS COMPOSITION-ROOT / SQLITE / QUARANTINE REOPEN;
+      //    note: disposes root1 & re-opens fresh EchoCompositionRoot + SQLite +
+      //    FileLibraryBackfillQuarantineStore against storageDir inside the same
+      //    test process — does NOT substitute for OS-level SIGKILL/Jetsam crash
+      //    + physical device process relaunch): app boots cleanly, quarantines
+      //    the interrupted 3-minute `phasset://` entry without deleting DB/media/
+      //    learning records, completes native PhotoKit backfill on short +
+      //    edited + large 4K `phasset://` entries with ZERO resolveAsset /
+      //    AVAssetExportSession, allows Smart Delete of the bad entry while
+      //    preserving records & original PHAsset in Photos, and plays the real
+      //    4K 45s (~55MB) `phasset://` video!
+      await readNativeCounters(reset: true);
+      transport2 = MediaKitEngineAdapter();
+      root2 = await bootstrapEchoCompositionRoot(
+        storageRoot: storageDir,
+        playbackTransport: transport2,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _MinimalEnDict(),
+        },
+        hostOs: Platform.isIOS
+            ? HostOperatingSystem.ios
+            : HostOperatingSystem.windows,
+        hostFormFactor: Platform.isIOS
+            ? DeviceFormFactor.phone
+            : DeviceFormFactor.desktop,
+        animateDictationBreathing: false,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: root2.container,
+          child: const EchoApp(),
+        ),
+      );
+      await _waitForCondition(
+        tester,
+        () => transport2!.videoController.id.value != null,
+        timeout: const Duration(seconds: 15),
+        reason: 'Session 2 MediaKitEngineAdapter VideoController must initialize after pumpWidget',
+        debugDetails: () => 'vcId=${transport2?.videoController.id.value}',
+      );
+      // ignore: avoid_print
+      print('[E2E_334] SESSION2_TRANSPORT vcId=${transport2.videoController.id.value}');
+      await _waitForFinder(tester, find.text('Synthetic 4K 45s Photo'));
+
+      await _waitForCondition(
+        tester,
+        () {
+          final st = root2!.container.read(libraryBackfillStateProvider);
+          return st.phaseFor(interruptedMediaId) ==
+                  LibraryBackfillPhase.failed &&
+              st.phaseFor(shortMediaId) == LibraryBackfillPhase.completed &&
+              st.phaseFor(editedItem.id) == LibraryBackfillPhase.completed &&
+              st.phaseFor(large4kItem.id) == LibraryBackfillPhase.completed;
+        },
+        timeout: const Duration(seconds: 35),
+        reason:
+            'Cold restart must quarantine interrupted 3m phasset:// entry and '
+            'complete native PhotoKit backfill on short + edited + 4K phasset://',
+      );
+
+      if (Platform.isIOS) {
+        final afterBackfillCounters = await readNativeCounters();
+        // ignore: avoid_print
+        print('[E2E_334] COUNTERS_AFTER_ROOT_REOPEN_BACKFILL $afterBackfillCounters');
+        expect(
+          (afterBackfillCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
+          greaterThanOrEqualTo(3),
+          reason: 'Root-reopen backfill must run >=3 real PHAsset PhotoKit probes',
+        );
+        expect(
+          (afterBackfillCounters['resolveAssetFullCalls'] as num?)?.toInt(),
+          0,
+          reason: 'Root-reopen backfill MUST NOT call full resolveAsset',
+        );
+        expect(
+          (afterBackfillCounters['compositionExportCalls'] as num?)?.toInt(),
+          0,
+          reason: 'Root-reopen backfill MUST NOT trigger AVAssetExportSession',
+        );
+        final regAfterBackfill =
+            afterBackfillCounters['registry'] as Map<Object?, Object?>?;
+        expect(regAfterBackfill?['active'], 0);
+        expect(regAfterBackfill?['cancellers'], 0);
+        expect(regAfterBackfill?['cancelled'], 0);
+        expect(regAfterBackfill?['stages'], 0);
+      }
+
+      // Verify interrupted 3-minute entry stayed unprobed (durationMs == 0)
+      // while both its DB row and flashcard are 100% preserved in SQLite.
+      final preservedMedia = (await root2.bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        interruptedMediaId,
+      ))
+          .valueOrNull;
+      expect(preservedMedia, isNotNull);
+      expect(preservedMedia!.durationMs, 0);
+      final preservedCards = (await root2.bundle.learningRecords.listFlashcards(
+        StudyLibraryId.en,
+      ))
+          .valueOrNull!;
+      expect(
+        preservedCards.any((c) => c.frontText == 'resilient'),
+        isTrue,
+        reason: 'Crash-loop recovery must never delete learning records',
+      );
+
+      // Verify Smart Delete of the quarantined bad `phasset://` entry succeeds
+      // while keeping learning records AND the original 3-minute PHAsset intact.
+      final deleteBad = await root2.bundle.smartDelete.deleteMedia(
+        StudyLibraryId.en,
+        interruptedMediaId,
+        SmartDeleteMode.keepLearningRecords,
+      );
+      expect(deleteBad.isOk, isTrue, reason: '${deleteBad.errorOrNull}');
+      await root2.container
+          .read(libraryBackfillQuarantineStoreProvider)
+          ?.remove('en', interruptedMediaId);
+      if (Platform.isIOS) {
+        final origPhotoStillExists = await bookmarks.exists(longUri);
+        expect(
+          origPhotoStillExists.valueOrNull,
+          isTrue,
+          reason: 'Smart Delete must NEVER delete the original PHAsset in Photos',
+        );
+      }
+      final postDeleteCards = (await root2.bundle.learningRecords.listFlashcards(
+        StudyLibraryId.en,
+      ))
+          .valueOrNull!;
+      expect(
+        postDeleteCards.any((c) => c.frontText == 'resilient'),
+        isTrue,
+        reason: 'Smart Delete keepLearningRecords must preserve flashcards',
+      );
+
+      // Verify real 4K 45s `phasset://` video persisted real duration & cover hash.
+      final probed4k = (await root2.bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        large4kItem.id,
+      ))
+          .valueOrNull!;
+      expect(probed4k.durationMs, greaterThanOrEqualTo(40000));
+      expect(probed4k.coverBlobHash, isNotNull);
+
+      final memAfterBackfill = await samplePhysMb('after_root_reopen_backfill');
+
+      // Open the REAL 4K 45s (~55MB) `phasset://` video in real
+      // MediaKitEngineAdapter and confirm PhotoKit resolution + playback.
+      await _tapFinder(
+        tester,
+        find.byKey(ValueKey<String>('library_card_${large4kItem.id}')),
+        label: 'library_card_4k',
+      );
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta_4k',
+      );
+      await _waitForFinder(tester, find.byType(IntensivePlayerView));
+      await _waitForCondition(
+        tester,
+        () {
+          final playingUri = transport2!.currentState.source?.uri ?? '';
+          return playingUri.isNotEmpty &&
+              !MediaSourceHandle.isManagedLocalReference(playingUri) &&
+              transport2.currentState.duration.inMilliseconds >= 40000;
+        },
+        timeout: const Duration(seconds: 30),
+        reason: 'Real libmpv must resolve and open 45s 4K phasset:// video',
+        debugDetails: () {
+          final s = transport2!.currentState;
+          return 'vcId=${transport2.videoController.id.value} '
+              'uri=${s.source?.uri} durMs=${s.duration.inMilliseconds} '
+              'posMs=${s.position.inMilliseconds} err=${s.errorMessage}';
+        },
+      );
+      await transport2.play();
+      await _waitForCondition(
+        tester,
+        () => transport2!.currentState.position.inMilliseconds >= 500,
+        timeout: const Duration(seconds: 25),
+        reason: 'Real libmpv must advance playback on 45s 4K phasset:// video',
+        debugDetails: () {
+          final s = transport2!.currentState;
+          return 'vcId=${transport2.videoController.id.value} '
+              'uri=${s.source?.uri} durMs=${s.duration.inMilliseconds} '
+              'posMs=${s.position.inMilliseconds} playing=${s.isPlaying} '
+              'err=${s.errorMessage}';
+        },
+      );
+      final memAfterPlay = await samplePhysMb('after_4k_phasset_playback');
+      final finalCounters = await readNativeCounters();
+      if (Platform.isIOS) {
+        expect(
+          (finalCounters['resolveAssetFullCalls'] as num?)?.toInt() ?? 0,
+          greaterThanOrEqualTo(1),
+          reason: 'Playing real 4K phasset:// must resolve through PhotoKit on demand',
+        );
+      }
+
+      // ignore: avoid_print
+      print(
+        '[E2E_334] SUMMARY photoKitLive=PASS '
+        'shortImportMs=${shortImportSw.elapsedMilliseconds} '
+        'longBytes=${photoAssetsByLabel['long_1080p_180s']?['fileSizeBytes']} '
+        'longDurMs=${photoAssetsByLabel['long_1080p_180s']?['durationMs']} '
+        '4kBytes=${photoAssetsByLabel['large_4k_45s']?['fileSizeBytes']} '
+        '4kDurationMs=${probed4k.durationMs} '
+        '4kPlayPosMs=${transport2.currentState.position.inMilliseconds} '
+        'editedAssetVerified=$editedAssetVerified '
+        'memBaselineMb=${memBaseline.toStringAsFixed(1)} '
+        'memBackfillMb=${memAfterBackfill.toStringAsFixed(1)} '
+        'memPlayMb=${memAfterPlay.toStringAsFixed(1)} '
+        'finalCounters=$finalCounters',
+      );
     },
   );
 }

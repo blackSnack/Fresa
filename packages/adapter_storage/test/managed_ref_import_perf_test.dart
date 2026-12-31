@@ -121,4 +121,24 @@ void main() {
     expect(probe.callCount, 0);
     expect(bmSw.elapsedMilliseconds, lessThan(500));
   });
+
+  test(
+      'LocalMediaScanner skips disk scans for opaque managed refs while still matching explicit co-selected subtitles (#334)',
+      () {
+    const phRef = 'phasset://ASSET-10S%2FL0%2F001/Clip10s.mov';
+    expect(LocalMediaScanner.findMatchingSidecarSubtitle(phRef), isNull);
+    expect(
+      LocalMediaScanner.findMatchingSidecarSubtitle(
+        phRef,
+        companionSubtitlePaths: const <String>['/tmp/Clip10s.en.srt'],
+      ),
+      '/tmp/Clip10s.en.srt',
+    );
+    expect(
+      LocalMediaScanner.findMatchingSidecarSubtitle(
+        'local-bookmark://OPAQUE_TOKEN',
+      ),
+      isNull,
+    );
+  });
 }

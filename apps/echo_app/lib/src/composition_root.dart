@@ -679,6 +679,33 @@ Future<Result<MediaMetadata, EchoError>> _probeMediaSource({
   LocalVfsStreamProxy? streamProxy,
   CancelToken? cancelToken,
 }) async {
+  final platformBookmarks = bookmarkService is PlatformSecurityBookmarkService
+      ? bookmarkService
+      : null;
+
+  // On iOS, probe `phasset://` directly via PhotoKit (`PHAsset.duration` +
+  // downscaled `PHImageManager.requestImage`) without resolving/exporting an
+  // `AVComposition`, downloading iCloud videos, or spawning headless `libmpv`
+  // (#334).
+  if (scheme == MediaSourceScheme.local &&
+      MediaSourceHandle.isPhotoAssetReference(sourceUri) &&
+      platformBookmarks != null &&
+      platformBookmarks.supportsNativePhotoMetadataProbe) {
+    final nativeOutcome = await platformBookmarks.probeNativeMediaMetadata(
+      sourceUri,
+      captureFrame: captureFrame,
+      cancelToken: cancelToken,
+    );
+    if (nativeOutcome.supported) {
+      if (nativeOutcome.error != null) {
+        return Err<MediaMetadata, EchoError>(nativeOutcome.error!);
+      }
+      if (nativeOutcome.metadata != null) {
+        return Ok<MediaMetadata, EchoError>(nativeOutcome.metadata!);
+      }
+    }
+  }
+
   final resolvedRes = await resolvePlayableMediaSource(
     scheme: scheme,
     sourceUri: sourceUri,
@@ -696,6 +723,26 @@ Future<Result<MediaMetadata, EchoError>> _probeMediaSource({
   }
   final resolved = resolvedRes.valueOrNull!;
   try {
+    // On iOS, prefer hardware-accelerated AVFoundation (`AVURLAsset` +
+    // downscaled `AVAssetImageGenerator`) for Apple-native local containers
+    // (`.mp4`/`.mov`/`.m4v`) before falling back to headless `libmpv` (`.mkv`).
+    if (scheme == MediaSourceScheme.local &&
+        platformBookmarks != null &&
+        platformBookmarks.supportsNativePhotoMetadataProbe) {
+      final nativeOutcome = await platformBookmarks.probeNativeMediaMetadata(
+        resolved.uri,
+        captureFrame: captureFrame,
+        cancelToken: cancelToken,
+      );
+      if (nativeOutcome.supported) {
+        if (nativeOutcome.error != null) {
+          return Err<MediaMetadata, EchoError>(nativeOutcome.error!);
+        }
+        if (nativeOutcome.metadata != null) {
+          return Ok<MediaMetadata, EchoError>(nativeOutcome.metadata!);
+        }
+      }
+    }
     if (probe is FrameThumbnailMetadataProbe) {
       return await probe.probe(
         resolved.uri,

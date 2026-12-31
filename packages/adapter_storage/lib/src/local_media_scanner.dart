@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:path/path.dart' as p;
 
@@ -82,6 +83,12 @@ final class LocalMediaScanner {
       }
     }
     if (bestCompanion != null) return bestCompanion;
+
+    // Opaque managed references (phasset:// / local-bookmark://) are not
+    // filesystem paths; skip redundant disk existence/directory scans (#334).
+    if (MediaSourceHandle.isManagedLocalReference(mediaPath)) {
+      return null;
+    }
 
     final dir = p.dirname(mediaPath);
     final mediaStem = p.basenameWithoutExtension(mediaPath).toLowerCase();

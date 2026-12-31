@@ -2069,6 +2069,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (!mounted) return;
     delRes.fold(
       onOk: (report) {
+        final quarantine = ref.read(libraryBackfillQuarantineStoreProvider);
+        if (quarantine != null) {
+          unawaited(quarantine.remove(activeLibraryId.value, mediaId));
+        }
         setState(() => _selectedMediaId = null);
         ref.read(libraryRefreshTickProvider.notifier).state++;
         showEchoToast(
@@ -2129,6 +2133,16 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     if (!mounted) return;
     delRes.fold(
       onOk: (_) {
+        final quarantine = ref.read(libraryBackfillQuarantineStoreProvider);
+        if (quarantine != null) {
+          unawaited(
+            quarantine.remove(
+              activeLibraryId.value,
+              '$containerId:${episodeIds.length}',
+            ),
+          );
+          unawaited(quarantine.remove(activeLibraryId.value, containerId));
+        }
         setState(() => _selectedContainerId = null);
         ref.read(libraryRefreshTickProvider.notifier).state++;
         showEchoToast(context, '已移除剧集（原始本地文件未受影响）');

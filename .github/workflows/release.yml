@@ -534,7 +534,7 @@ jobs:
           echo "GROUP_A_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "GROUP_A_FIXTURE_PREP_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: Boot iOS Simulator ONCE & install Runner.app ONCE
-        timeout-minutes: 12
+        timeout-minutes: 15
         working-directory: apps/echo_app
         shell: bash
         run: |
@@ -862,6 +862,8 @@ jobs:
           test -x "$FFMPEG"
           "$FFMPEG" -y -v error -f lavfi -i "color=c=black:s=320x180:r=24:d=40" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=40" \
             -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 "$FIX_DIR/echo_ios_progress_40s.mkv"
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+            prepare-fixtures --ffmpeg "$FFMPEG" --out-dir "$FIX_DIR/photos334"
           CACHED_MKV="$HOME/.cache/echo-fixtures/echo_ios_131_32min.mkv"
           if [ ! -s "$CACHED_MKV" ]; then
             "$FFMPEG" -y -v error -f lavfi -i "color=c=black:s=160x90:r=1:d=20" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=20" \
@@ -874,7 +876,7 @@ jobs:
           echo "GROUP_B_FIXTURE_DIR=$FIX_DIR" >> "$GITHUB_ENV"
           echo "GROUP_B_FIXTURE_PREP_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: Boot iOS Simulator ONCE & install Runner.app ONCE
-        timeout-minutes: 12
+        timeout-minutes: 15
         working-directory: apps/echo_app
         shell: bash
         run: |
@@ -894,6 +896,14 @@ jobs:
           ci_e2e_stage "simctl_install_group_b" "udid=$SIM_UDID"
           ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
             xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
+          ci_e2e_stage "simctl_photos_seed_and_auth_group_b" "udid=$SIM_UDID"
+          ci_e2e_run_bounded 360 15 "simctl_photos_seed_and_auth_group_b" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+              seed-and-authorize \
+              --udid "$SIM_UDID" \
+              --bundle-id app.echospeak.echoApp \
+              --app-path "$GROUP_B_APP_PATH" \
+              --fixtures-dir "$GROUP_B_FIXTURE_DIR/photos334"
       - name: 'Run Release Group B.1: Playback progress persistence E2E'
         timeout-minutes: 8
         working-directory: apps/echo_app

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:adapter_media/adapter_media.dart';
 import 'package:adapter_providers/adapter_providers.dart';
@@ -7,11 +6,13 @@ import 'package:adapter_sources/adapter_sources.dart';
 import 'package:adapter_storage/adapter_storage.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
+import 'package:echo_app/src/platform_bookmarks.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -1323,6 +1324,202 @@ void main() {
           .valueOrNull!;
       expect((await store.deleteConnection(webdav.id)).isOk, isTrue);
       expect(evicted, isEmpty);
+    },
+  );
+
+  test(
+    'iOS phasset:// metadata backfill uses native PhotoKit probe directly without calling resolveAsset or libmpv (#334)',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const photoChannel = MethodChannel('app.echospeak/photo_picker_test_334');
+      const bmChannel =
+          MethodChannel('app.echospeak/security_bookmark_test_334');
+      final nativeJpeg =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22]);
+      final invokedMethods = <String>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(photoChannel, (call) async {
+        invokedMethods.add(call.method);
+        if (call.method == 'probeAssetMetadata') {
+          return <String, Object?>{
+            'status': 'ok',
+            'durationMs': 420000,
+            'thumbnailBytes': nativeJpeg,
+          };
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(photoChannel, null);
+      });
+
+      const phRef = 'phasset://LARGE-VIDEO%2FL0%2F001/BigLecture.mov';
+      final item = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        const NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'BigLecture',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: phRef,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      final probe = _FakeProbe(
+        (_, __) async => fail('libmpv probe must not run for iOS phasset://'),
+      );
+      final bookmarks = PlatformSecurityBookmarkService(
+        channel: bmChannel,
+        photoChannel: photoChannel,
+        isIosOverride: true,
+      );
+
+      final changed = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: probe,
+        entry: LibraryEntry(
+          id: item.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: item.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: item.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: phRef,
+        ),
+        bookmarkService: bookmarks,
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+      );
+
+      expect(changed, isTrue);
+      expect(invokedMethods, <String>['probeAssetMetadata']);
+      expect(probe.probedUris, isEmpty);
+
+      final updated = (await bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        item.id,
+      ))
+          .valueOrNull!;
+      expect(updated.durationMs, 420000);
+      expect(updated.coverBlobHash, isNotNull);
+      expect(
+        (await bundle.assetLedger.readAssetBytes(
+          StudyLibraryId.en,
+          updated.coverBlobHash!,
+        ))
+            .valueOrNull,
+        equals(nativeJpeg),
+      );
+    },
+  );
+
+  test(
+    'iOS local unsupported container (.mkv) cleanly falls back from native probe to libmpv (#334)',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const photoChannel =
+          MethodChannel('app.echospeak/photo_picker_test_334_mkv');
+      const bmChannel =
+          MethodChannel('app.echospeak/security_bookmark_test_334_mkv');
+      final fallbackJpeg =
+          Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0, 0x33, 0x44]);
+      final invokedMethods = <String>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(photoChannel, (call) async {
+        invokedMethods.add(call.method);
+        if (call.method == 'probeAssetMetadata') {
+          return <String, Object?>{'status': 'unsupported'};
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(photoChannel, null);
+      });
+
+      final mkvPath = '${tempDir.path}${Platform.pathSeparator}lesson.mkv';
+      File(mkvPath).writeAsBytesSync(<int>[1, 2, 3, 4]);
+      final item = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'LessonMkv',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: mkvPath,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      final probe = _FakeProbe(
+        (_, __) async => Ok<MediaMetadata, EchoError>(
+          MediaMetadata(durationMs: 91000, firstFrameJpeg: fallbackJpeg),
+        ),
+      );
+      final bookmarks = PlatformSecurityBookmarkService(
+        channel: bmChannel,
+        photoChannel: photoChannel,
+        isIosOverride: true,
+      );
+
+      final changed = await backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: probe,
+        entry: LibraryEntry(
+          id: item.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: item.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: item.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: mkvPath,
+        ),
+        bookmarkService: bookmarks,
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+      );
+
+      expect(changed, isTrue);
+      expect(invokedMethods, <String>['probeAssetMetadata']);
+      expect(probe.probedUris, <String>[mkvPath]);
+
+      final updated = (await bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        item.id,
+      ))
+          .valueOrNull!;
+      expect(updated.durationMs, 91000);
+      expect(updated.coverBlobHash, isNotNull);
     },
   );
 }
