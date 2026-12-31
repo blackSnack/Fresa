@@ -344,6 +344,27 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertNotIn("ignored internal bump", text)
         self.assertIn("compare/v0.2.7...v0.2.8", text)
 
+    def test_preview_deduplicates_integration_wrapper_pr_and_classifies_by_prefix(self) -> None:
+        changes = [
+            {"title": "feat(integration): F2 batch combining #342 (#334), #343 (#263), and #344 (#131)", "labels": [], "ref": "#345"},
+            {"title": "fix(library,ios): persist backfill quarantine to break startup crash loop", "labels": [], "ref": "#342"},
+            {"title": "fix(subtitle,media): harden sparse auto-align reliability & cross-platform diagnostics", "labels": [], "ref": "#343"},
+            {"title": "feat(player): durable non-blocking clip save <=3s (#131) & clipper playhead sync (#341)", "labels": [], "ref": "#344"},
+            {"title": "ci(release,docs): separate install guide, surface 4-value audio status", "labels": [], "ref": "#340"},
+        ]
+        rendered = rn.render_preview_notes(
+            tag="v0.2.9",
+            prev_tag="v0.2.8",
+            changes=changes,
+            header_md="> 安装步骤与侧载前提请见 [README](https://github.com/blackSnack/Fresa#安装与下载--download--install)。",
+        )
+        self.assertNotIn("F2 batch combining", rendered)
+        self.assertNotIn("Other Changes", rendered)
+        self.assertIn("✨ 新功能 / New Features", rendered)
+        self.assertIn("🐛 问题修复 / Bug Fixes", rendered)
+        self.assertIn("🛠️ 工程与 CI / Engineering & CI", rendered)
+        self.assertIn("compare/v0.2.8...v0.2.9", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

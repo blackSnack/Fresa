@@ -319,6 +319,14 @@ def build_manifest_and_notes(
     return manifest, notes_md
 
 
+def _is_integration_wrapper(title: str, labels: Sequence[str]) -> bool:
+    norm_labels = {lbl.strip().lower() for lbl in labels if lbl.strip()}
+    if "integration-pr" in norm_labels:
+        return True
+    low = title.strip().lower()
+    return bool(re.match(r"^(feat\(integration\):|merge pr #\d+:)", low))
+
+
 def _classify_change(title: str, labels: Sequence[str]) -> str:
     norm_labels = {lbl.strip().lower() for lbl in labels if lbl.strip()}
     if norm_labels & {"ignore-for-release", "duplicate", "wontfix"}:
@@ -354,11 +362,20 @@ def render_preview_notes(
         "engineering": [],
         "other": [],
     }
+    has_non_integration = any(
+        not _is_integration_wrapper(
+            str(it.get("title") or ""), [str(x) for x in (it.get("labels") or [])]
+        )
+        for it in changes
+        if str(it.get("title") or "").strip()
+    )
     for item in changes:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
         labels = [str(x) for x in (item.get("labels") or [])]
+        if has_non_integration and _is_integration_wrapper(title, labels):
+            continue
         cat = _classify_change(title, labels)
         if cat == "exclude":
             continue
