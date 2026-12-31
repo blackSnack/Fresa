@@ -6,9 +6,10 @@
 GeneratedPluginRegistrant* text eol=lf
 generated_plugin* text eol=lf
 
-# GitHub Actions workflows
+# GitHub Actions workflows & release notes config
 .github/workflows/*.yml text eol=lf
 .github/workflows/*.yaml text eol=lf
+.github/release.yml text eol=lf
 
 # POSIX shell scripts
 *.sh text eol=lf

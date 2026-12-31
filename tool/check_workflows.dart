@@ -84,6 +84,12 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
   final parsedByName = <String, YamlMap>{};
   for (final file in files) {
     final name = _basename(file.path);
+    final rawBytes = file.readAsBytesSync();
+    if (rawBytes.contains(13)) {
+      violations.add(
+        '$name: contains CRLF (\\r) line endings; workflow YAML must use pure LF',
+      );
+    }
     final content = file.readAsStringSync();
     final dynamic doc;
     try {
@@ -105,6 +111,28 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
       continue;
     }
     parsedByName[name] = doc;
+  }
+
+  // Validate optional GitHub Release notes config (.github/release.yml) if present.
+  final releaseConfigFile = File(
+    '${repoRoot.path}${Platform.pathSeparator}.github${Platform.pathSeparator}release.yml',
+  );
+  if (releaseConfigFile.existsSync()) {
+    if (releaseConfigFile.readAsBytesSync().contains(13)) {
+      violations.add(
+        '.github/release.yml: contains CRLF (\\r) line endings; must use pure LF',
+      );
+    }
+    try {
+      final cfg = loadYaml(releaseConfigFile.readAsStringSync());
+      if (cfg is! YamlMap || cfg['changelog'] is! YamlMap) {
+        violations.add(
+          '.github/release.yml: must be a YAML mapping containing "changelog"',
+        );
+      }
+    } on YamlException catch (e) {
+      violations.add('.github/release.yml: invalid YAML syntax: ${e.message}');
+    }
   }
 
   for (final wfName in _requiredArchGuardWorkflows) {
@@ -187,7 +215,8 @@ void _checkArchGuardStep(
 
   final requiredCommands = <String>[
     ..._requiredArchGuardCommands,
-    if (wfName == 'ci.yml') ..._requiredCiWorkflowGuardCommands,
+    if (wfName == 'ci.yml' || wfName == 'release.yml')
+      ..._requiredCiWorkflowGuardCommands,
   ];
   for (final cmd in requiredCommands) {
     final idx = lines.indexOf(cmd);
@@ -331,6 +360,27 @@ void _checkReleaseFullGate(
     if (!needsList.contains(req)) {
       violations.add(
         '$wfName: publish-release must need "$req" when full release verification is configured',
+      );
+    }
+  }
+  final steps = pub['steps'];
+  if (steps is YamlList) {
+    final pubRun = steps
+        .whereType<YamlMap>()
+        .map((s) => s['run']?.toString() ?? '')
+        .join('\n');
+    if (pubRun.contains('## 安装说明')) {
+      violations.add(
+        '$wfName: publish-release must not duplicate "## 安装说明" install tutorial '
+        '(centralize installation guide in README.md and use tool/ci/release_notes.py)',
+      );
+    }
+    if (!pubRun.contains('tool/ci/release_notes.py') ||
+        !pubRun.contains('--expected-sha') ||
+        !pubRun.contains('--ios-summary')) {
+      violations.add(
+        '$wfName: publish-release must invoke tool/ci/release_notes.py with '
+        '--expected-sha and --ios-summary (fail-closed manifest & honest 4-value audio status)',
       );
     }
   }
