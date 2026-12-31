@@ -118,7 +118,7 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertIn("needs-physical-device", notes)
         self.assertIn("9cdbdfd79ac7e85f4e24720193909aa34cdb77cf", notes)
 
-    def test_true_pass_audio_gate_records_pass_without_physical_block(self) -> None:
+    def test_simulator_pass_audio_gate_never_infers_physical_device_pass(self) -> None:
         self.summary_path.write_text(json.dumps(_make_summary(clip_env_blocked=False)), encoding="utf-8")
         manifest, notes = rn.build_manifest_and_notes(
             tag="v0.2.9",
@@ -131,9 +131,106 @@ class TestReleaseNotesGenerator(unittest.TestCase):
             ios_summary_path=self.summary_path,
         )
         audio = manifest["real_device_audio_acceptance"]
-        self.assertEqual(audio["status"], "PASS")
-        self.assertFalse(audio["needs_physical_device"])
+        self.assertEqual(manifest["ios_gate_verdicts"]["clip_save"], "PASS")
+        self.assertEqual(audio["ios_simulator_audio_gate"], "PASS")
+        self.assertEqual(audio["status"], "NOT_RUN")
+        self.assertTrue(audio["needs_physical_device"])
+        self.assertIn("NOT_RUN", notes)
+        self.assertIn("needs-physical-device", notes)
         self.assertNotIn("ENV_BLOCKED", notes)
+
+    def test_alex_review_negative_regressions_all_fail_closed(self) -> None:
+        base_kwargs = dict(
+            tag="v0.2.8",
+            expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+            expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+            run_id="52850837380",
+            run_url="https://github.com/blackSnack/Fresa/actions/runs/52850837380",
+            win_zip=self.win_zip,
+            ios_ipa=self.ios_ipa,
+            ios_summary_path=self.summary_path,
+        )
+
+        # Case 1: gates={} while top-level status=PASS -> must fail-closed
+        s1 = _make_summary()
+        s1["gates"] = {}
+        self.summary_path.write_text(json.dumps(s1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing non-empty gates mapping"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 1b: missing a single required gate from gates -> must fail-closed
+        s1b = _make_summary()
+        del s1b["gates"]["smb_align"]
+        self.summary_path.write_text(json.dumps(s1b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "required gate 'smb_align' missing"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 1c: required_gates missing canonical release gate -> must fail-closed
+        s1c = _make_summary()
+        s1c["required_gates"] = ["package-ios"]
+        self.summary_path.write_text(json.dumps(s1c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "required_gates missing canonical release gates"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2: top-level PASS but single gate smb_align evidence_status=FAIL -> must fail-closed
+        s2 = _make_summary()
+        s2["gates"]["smb_align"]["evidence_status"] = "FAIL"
+        self.summary_path.write_text(json.dumps(s2), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'smb_align' evidence_status='FAIL'"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2b: single gate verified=False or missing evidence_status -> never default PASS
+        s2b = _make_summary()
+        s2b["gates"]["issue296"]["verified"] = False
+        self.summary_path.write_text(json.dumps(s2b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'issue296' verified=False"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s2c = _make_summary()
+        del s2c["gates"]["issue296"]["evidence_status"]
+        self.summary_path.write_text(json.dumps(s2c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing or invalid evidence_status"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2d: non-clip_save ENV_BLOCKED rejected; malformed clip_save ENV_BLOCKED rejected
+        s2d = _make_summary()
+        s2d["gates"]["playback_progress"]["evidence_status"] = "ENV_BLOCKED"
+        self.summary_path.write_text(json.dumps(s2d), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "only 'PASS' allowed"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s2e = _make_summary(clip_env_blocked=True)
+        s2e["gates"]["clip_save"]["sim_steps_1_to_6"] = "FAIL"
+        self.summary_path.write_text(json.dumps(s2e), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "neither PASS nor legal simulator ENV_BLOCKED"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 3: empty run_id in summary or argument, or run_id mismatch -> must fail-closed
+        s3 = _make_summary(run_id="")
+        self.summary_path.write_text(json.dumps(s3), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing non-empty run_id"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s3b = _make_summary()
+        self.summary_path.write_text(json.dumps(s3b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "run_id is empty"):
+            rn.build_manifest_and_notes(**{**base_kwargs, "run_id": ""})
+
+        with self.assertRaisesRegex(ValueError, "run_id mismatch"):
+            rn.build_manifest_and_notes(**{**base_kwargs, "run_id": "99999999999"})
+
+        # Case 3b: per-gate sha/tree/run_id mismatch or non-empty top-level failures -> fail-closed
+        s3c = _make_summary()
+        s3c["gates"]["smb_align"]["sha"] = "0" * 40
+        self.summary_path.write_text(json.dumps(s3c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'smb_align' sha mismatch"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s3d = _make_summary()
+        s3d["failures"] = ["unexpected error"]
+        self.summary_path.write_text(json.dumps(s3d), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "contains failures"):
+            rn.build_manifest_and_notes(**base_kwargs)
 
     def test_fail_closed_on_sha_mismatch_or_non_pass_summary_or_missing_asset(self) -> None:
         # Non-PASS summary
