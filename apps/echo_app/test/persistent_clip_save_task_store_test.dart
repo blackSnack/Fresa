@@ -49,7 +49,7 @@ void main() {
         storageRoot: tmp,
       );
 
-      final task = const PersistedClipSaveTask(
+      const task = PersistedClipSaveTask(
         taskId: 't_1',
         clipId: 'clip_1',
         cardId: 'card_1',
