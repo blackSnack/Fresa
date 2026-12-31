@@ -1,6 +1,6 @@
 /// Concrete per-library SQLite/WAL storage adapter owning table writes,
 /// transactions, explicit `asset_blob_refs` ledger, and single-transaction
-/// Smart Delete (ADR-0005, ADR-0007, ADR-0008).
+/// Smart Delete (ADR-0006, ADR-0007, ADR-0008).
 ///
 /// Drift database objects and generated row classes remain strictly confined
 /// inside `adapter_storage` and `core_database`.

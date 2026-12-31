@@ -7,7 +7,7 @@
 ## 0. 本票的范围
 
 - **决定**：分层与端口归属、依赖方向硬规则、供应商与替换语义、未来接缝边界、守卫方案与落地节奏、可替换性证明方式。
-- **不决定**：设备身份与平台策略内部（[#122](https://github.com/blackSnack/Fresa/issues/122)，ADR-0005）、逐页可见状态与默认值（[#120](https://github.com/blackSnack/Fresa/issues/120)）、学习语库归属与切库闭环（[#121](https://github.com/blackSnack/Fresa/issues/121)，ADR-0005）、F2 词典与运行形态（[#117](https://github.com/blackSnack/Fresa/issues/117)/[#118](https://github.com/blackSnack/Fresa/issues/118)/[#125](https://github.com/blackSnack/Fresa/issues/125)）。
+- **不决定**：设备身份与平台策略内部（[#122](https://github.com/blackSnack/Fresa/issues/122)，ADR-0005）、逐页可见状态与默认值（[#120](https://github.com/blackSnack/Fresa/issues/120)）、学习语库归属与切库闭环（[#121](https://github.com/blackSnack/Fresa/issues/121)，ADR-0006）、F2 词典与运行形态（[#117](https://github.com/blackSnack/Fresa/issues/117)/[#118](https://github.com/blackSnack/Fresa/issues/118)/[#125](https://github.com/blackSnack/Fresa/issues/125)）。
 - 本票**不产出业务代码**。
 
 ## 1. 模块与分层
@@ -104,7 +104,7 @@ flowchart TB
 
 ### 1.4 存储端口的库标识
 
-每个存储端口方法**显式携带学习库标识**，不读全局“当前库”。`adapter_storage` 按标识打开对应物理库，用完释放临时连接；这使切库中途或迟到的任务不会写到新库（与 ADR-0005 的归属规则一致）。具体连接池与装配顺序留给 [#124](https://github.com/blackSnack/Fresa/issues/124) 与实施票。
+每个存储端口方法**显式携带学习库标识**，不读全局“当前库”。`adapter_storage` 按标识打开对应物理库，用完释放临时连接；这使切库中途或迟到的任务不会写到新库（与 ADR-0006 的归属规则一致）。具体连接池与装配顺序留给 [#124](https://github.com/blackSnack/Fresa/issues/124) 与实施票。
 
 ## 2. 依赖方向硬规则
 

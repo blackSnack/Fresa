@@ -17,7 +17,7 @@ import 'storage_mappers.dart';
 /// Split-DB [LanguageProfileService] writing authoritative profiles,
 /// `vocab.prefs.<lang>`, and manual word flashcards into `study_<lang>.sqlite`
 /// while syncing read-only display mirrors to `global.sqlite`
-/// (ADR-0005, ADR-0007, ADR-0008).
+/// (ADR-0006, ADR-0007, ADR-0008).
 final class SqliteLanguageProfileServiceAdapter
     implements LanguageProfileService {
   const SqliteLanguageProfileServiceAdapter({
@@ -809,7 +809,7 @@ final class SqliteFlashcardRepositoryAdapter implements FlashcardRepository {
 
 /// Split-DB [SettingsPort] storing global preferences in `global.sqlite` and
 /// per-language profiles, `vocab.prefs.<lang>`, `dictation.config.<lang>`, and
-/// dictation media lists in `study_<lang>.sqlite` (ADR-0005, ADR-0007, ADR-0008).
+/// dictation media lists in `study_<lang>.sqlite` (ADR-0006, ADR-0007, ADR-0008).
 final class SqliteSettingsPortAdapter implements SettingsPort {
   const SqliteSettingsPortAdapter({
     required this.pool,

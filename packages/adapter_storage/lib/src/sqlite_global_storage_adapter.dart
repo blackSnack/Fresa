@@ -10,7 +10,7 @@ import 'database_connection_pool.dart';
 import 'sqlite_error_mapper.dart';
 import 'storage_mappers.dart';
 
-/// Concrete `global.sqlite` adapter implementing [GlobalStoragePort] (ADR-0005, ADR-0008).
+/// Concrete `global.sqlite` adapter implementing [GlobalStoragePort] (ADR-0006, ADR-0008).
 final class SqliteGlobalStorageAdapter implements GlobalStoragePort {
   SqliteGlobalStorageAdapter({
     required this.pool,

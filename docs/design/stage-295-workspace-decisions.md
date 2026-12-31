@@ -1,6 +1,6 @@
 # Stage 2.95 多语言工作区决策收口
 
-2026-12-24 · [总规划 #116](https://github.com/blackSnack/Fresa/issues/116) · [#121 逐项记录](https://github.com/blackSnack/Fresa/issues/121#issuecomment-7986460253) · [架构决策](../adr/0005-study-library-ownership.md) · [既有行为](stage-295-ui-rulings.md)
+2026-12-24 · [总规划 #116](https://github.com/blackSnack/Fresa/issues/116) · [#121 逐项记录](https://github.com/blackSnack/Fresa/issues/121#issuecomment-7986460253) · [ADR-0006 架构决策](../adr/0006-study-library-ownership.md) · [既有行为](stage-295-ui-rulings.md)
 
 本轮止于需求和架构约定。D1 至 D43 中 D5、D6 已撤回。下列内容按后续裁定合并，覆盖旧问题描述中的冲突表述。未进入本轮 V7 原型设计、开发或产品验收。
 

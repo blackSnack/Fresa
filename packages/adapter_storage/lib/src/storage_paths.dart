@@ -4,7 +4,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:path/path.dart' as p;
 
 /// Filesystem path layout and safe async deletion utilities for split SQLite
-/// databases and isolated per-library CAS asset pools (ADR-0005, ADR-0008).
+/// databases and isolated per-library CAS asset pools (ADR-0006, ADR-0008).
 ///
 /// Performs asynchronous file deletions only (zero synchronous disk deletes).
 final class StoragePaths {
@@ -32,7 +32,7 @@ final class StoragePaths {
   Directory get semanticResourcePacksDir =>
       Directory(p.join(rootDir.path, 'SemanticResourcePacks'));
 
-  /// Relative CAS path scoped strictly to [libraryId] (ADR-0005).
+  /// Relative CAS path scoped strictly to [libraryId] (ADR-0006).
   static String buildLibraryAssetRelPath({
     required StudyLibraryId libraryId,
     required String sha256,

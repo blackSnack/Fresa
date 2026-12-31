@@ -1,7 +1,7 @@
 # ADR-0008: 分库存储生命周期、库内资产账本与后台隔离执行
 
 - **Status**: Accepted (2026-12-25)
-- **Context**: Stage 2.95 规划地图（[#116](https://github.com/blackSnack/Fresa/issues/116)）决策票 [#124](https://github.com/blackSnack/Fresa/issues/124)。在 [学习语库归属](0005-study-library-ownership.md) 确定“全局库 + 每学习语独立物理库 + 库内派生资产隔离”及 [ADR-0007](0007-layer-ports-and-composition-root.md) 确定“表写所有权唯一归 `adapter_storage`”之后，核查 `master` 基线发现四类高风险数据与性能隐患：
+- **Context**: Stage 2.95 规划地图（[#116](https://github.com/blackSnack/Fresa/issues/116)）决策票 [#124](https://github.com/blackSnack/Fresa/issues/124)。在 [ADR-0006 学习语库归属](0006-study-library-ownership.md) 确定“全局库 + 每学习语独立物理库 + 库内派生资产隔离”及 [ADR-0007](0007-layer-ports-and-composition-root.md) 确定“表写所有权唯一归 `adapter_storage`”之后，核查 `master` 基线发现四类高风险数据与性能隐患：
   1. `asset_blobs.ref_count` 为手工加减整型且无事务保护：剧集与首集封面共用 `ref_count = 1`（删首集误删剧集封面）、切片/闪卡/听写三表共占 1 个引用、`keepLearningRecords` 泄漏封面、`deleteWithRecords` 漏释放独立闪卡资产、`deleteSeries` 拆成 N+1 个事务且在提交外执行 `deleteSync()`。
   2. `remote_connections` 移至 `global.sqlite` 后，SQLite 外键无法跨文件级联到各 `study_<lang>.sqlite`。
   3. `EchoDatabase.openFile` 使用主线程同步 `NativeDatabase(file)` 且未启用 WAL 与 `busy_timeout`，在分库切换与后台任务临时写回时会阻塞 UI 帧率或引发锁冲突。

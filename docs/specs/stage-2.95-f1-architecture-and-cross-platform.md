@@ -2,7 +2,7 @@
 
 - **规划地图**: [Wayfinder: Echo Speak Stage 2.95 规划与架构路线图](https://github.com/blackSnack/Fresa/issues/116)
 - **唯一代码基线**: `master` (`9de13ef`, 当前规划工作树 `0939fb9`)
-- **适用 ADR 与设计裁定**: ADR-0001–ADR-0004、ADR-0005（设备身份与平台能力边界）、ADR-0005（学习语库归属）、ADR-0007（四层端口与组合根）、ADR-0008（分库存储生命周期与资产账本）、`#120` 逐页 UI 裁定、`#121` 多语言工作区收口、`#123` 四层端口、`#124` 解耦与行为保留边界、`#126` 验收与交付门禁
+- **适用 ADR 与设计裁定**: ADR-0001–ADR-0004、ADR-0005（设备身份与平台能力边界）、ADR-0006（学习语库归属）、ADR-0007（四层端口与组合根）、ADR-0008（分库存储生命周期与资产账本）、`#120` 逐页 UI 裁定、`#121` 多语言工作区收口、`#123` 四层端口、`#124` 解耦与行为保留边界、`#126` 验收与交付门禁
 - **交付层级**: Feature Spec（本 Issue 贴 `spec`，**不贴 `ready-for-agent`**；具体实施由直挂本 Spec 的平铺 Tickets 推进）
 
 ---
@@ -69,7 +69,7 @@
 1. **四层端口与包结构（ADR-0007）**：新增 `engine_library`、`engine_playback`、`adapter_storage`、`adapter_media`、`adapter_sources`、`adapter_providers` 6 个 Melos 包；在 `core_foundation` 沉淀跨端口纯 Dart 领域模型与共享词汇；将所有 `feature_*` 按 `ui/` 与无 Flutter `application/` 分层；`engine_*` 剥离所有 Drift/`core_database`/SDK/跨 engine 依赖；`apps/echo_app` 成为唯一组合根，端口占位未覆盖一律抛错；同步收紧 `AGENTS.md` §2 并校验 `engine_sync` 未来接缝签名（本轮不实现）。
 2. **AST 零豁免架构守卫（#123、#126 §5）**：将 `tool/check_architecture.dart` 升级为 `package:analyzer` AST 检查，实现全部 16 条生产规则 + 2 条 `feature_*/test/` 防走后门规则，每条配正负双向夹具（`tool/arch_guard_test.dart`），零 waiver/零 baseline/零注释豁免，按规则随清零 PR 棘轮转严并删除旧正则守卫。
 3. **设备身份与跨端独立布局（ADR-0005、#122、#126 §2）**：集中 `DeviceClass` 信号源，迁移导航骨架/弹层/播放器全屏外观至设备身份，清零散落 `Platform.is*` 与宽度冒充身份（含 `engine_vfs` SMB UNC 构造注入），锁 Windows 最小窗宽 `640×480` 与 iPad 分屏零溢出，新增 `设置 → 诊断` `kDebugMode` 4 组逻辑视口预设与 `--dart-define` 注入。
-4. **分库存储、资产账本与非阻塞宿主（ADR-0005 归属、ADR-0008、#121、#124 §6）**：新建 `global.sqlite` + 每学习语 `study_<lang>.sqlite` Schema（不做旧 v4 迁移），以 `asset_blob_refs` 替代整型 `ref_count`，字幕载荷迁出 `app_settings`，取消假 `dictation-anchor-<lang>` 闪卡行；`adapter_storage` 全面使用后台 Isolate + WAL + `busy_timeout=5000` + 连接复用；单事务 Smart Delete 硬删 `media_items` + UUIDv4 + 提交后异步 `File.delete()`；`main.dart` 正式接线、冷启动延后清扫、先验后切失败回滚。
+4. **分库存储、资产账本与非阻塞宿主（ADR-0006 归属、ADR-0008、#121、#124 §6）**：新建 `global.sqlite` + 每学习语 `study_<lang>.sqlite` Schema（不做旧 v4 迁移），以 `asset_blob_refs` 替代整型 `ref_count`，字幕载荷迁出 `app_settings`，取消假 `dictation-anchor-<lang>` 闪卡行；`adapter_storage` 全面使用后台 Isolate + WAL + `busy_timeout=5000` + 连接复用；单事务 Smart Delete 硬删 `media_items` + UUIDv4 + 提交后异步 `File.delete()`；`main.dart` 正式接线、冷启动延后清扫、先验后切失败回滚。
 5. **五语工作区、UI 裁定与任务中心（#120、#121、V7 清单）**：五语基础包（`en`/`es`/`ja`/`zh`/`ko` 与起始级 `A1`/`A1`/`N5`/`HSK1`/`TOPIK 1`）、切库单次确认、仅当前语徽章可改级与自身标签、阶梯初始语种修复、母语改释义语言不联动 UI locale、假 ASR 静态未安装、字幕页通用偏好上移、资料库/导入页头与按类型重名拦截、新增 `我的 → 任务中心` 与 D22–D24 跨切库后台写回。
 6. **来源、供应商、媒体内核、音频仲裁、字幕与学习解耦（#124）**：
    - `adapter_sources`：SSRF 校验、iOS 安全书签成对释放（全路径含 OSDB 哈希）、RSS 全局源管理与订阅/单集分离（播客隐藏 `+ 添加分集`）、删除全局连接静态全语提示与读时「来源不可用」+ 重关联；

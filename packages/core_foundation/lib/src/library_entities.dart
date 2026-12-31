@@ -24,7 +24,7 @@ int _bytesHash(Uint8List? bytes) {
 Uint8List? _freezeBytes(Uint8List? bytes) =>
     bytes == null ? null : Uint8List.fromList(bytes);
 
-/// Supported protocols for global `remote_connections` (ADR-0005).
+/// Supported protocols for global `remote_connections` (ADR-0006).
 enum RemoteProtocol {
   smb('smb'),
   webdav('webdav'),

@@ -1,6 +1,8 @@
-# 学习语库、共享来源与后台任务的归属
+# ADR-0006: 学习语库、共享来源与后台任务的归属
 
-2026-12-24 · Stage 2.95 已确认的架构方向 · [决策与验收场景](../design/stage-295-workspace-decisions.md)
+2026-12-24 · Stage 2.95 已确认的架构方向 · [决策与验收场景](../design/stage-295-workspace-decisions.md) · [ADR 索引](INDEX.md)
+
+> **重编说明（#318）**：本文档原误编为 `0005-study-library-ownership.md`，与同日创建的 [ADR-0005 设备身份与平台能力边界](0005-device-identity-and-platform-capability-boundary.md) 重号；已统一重编为 **ADR-0006**，并由零豁免架构守卫强制 `docs/adr/` 编号唯一性。
 
 同一部影片可以用不同配音学习。每个学习语使用独立物理库，用户明确导入才建立条目。库内统一展示已导入的影音，改变字幕或音轨不会移动或隐藏条目。这样既能复用大文件，也能独立保存学习进度和材料。
 

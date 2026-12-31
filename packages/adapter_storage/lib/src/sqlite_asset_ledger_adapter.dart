@@ -13,7 +13,7 @@ import 'storage_mappers.dart';
 import 'storage_paths.dart';
 
 /// Concrete [AssetLedgerPort] owning per-library CAS files and explicit
-/// `asset_blob_refs` rows (ADR-0005, ADR-0008).
+/// `asset_blob_refs` rows (ADR-0006, ADR-0008).
 final class SqliteAssetLedgerAdapter implements AssetLedgerPort {
   SqliteAssetLedgerAdapter({
     required this.pool,
