@@ -5,6 +5,18 @@ import 'package:feature_library/feature_library.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final class _InMemoryQuarantineStore implements LibraryBackfillQuarantineStore {
+  _InMemoryQuarantineStore({
+    this.isHealthy = true,
+    this.failMarkInFlight = false,
+    this.failPromote = false,
+  });
+
+  @override
+  bool isHealthy;
+  bool failMarkInFlight;
+  bool failPromote;
+  int promoteCalls = 0;
+
   final Map<String, Set<String>> inFlight = <String, Set<String>>{};
   final Map<String, Set<String>> quarantined = <String, Set<String>>{};
 
@@ -17,8 +29,20 @@ final class _InMemoryQuarantineStore implements LibraryBackfillQuarantineStore {
       Set<String>.unmodifiable(quarantined[libraryCode] ?? const <String>{});
 
   @override
-  Future<void> markInFlight(String libraryCode, String key) async {
+  Future<Set<String>?> promoteInFlightToQuarantine(String libraryCode) async {
+    promoteCalls++;
+    if (!isHealthy || failPromote) return null;
+    final stale = inFlight.remove(libraryCode);
+    if (stale == null || stale.isEmpty) return const <String>{};
+    quarantined.putIfAbsent(libraryCode, () => <String>{}).addAll(stale);
+    return Set<String>.unmodifiable(stale);
+  }
+
+  @override
+  Future<bool> markInFlight(String libraryCode, String key) async {
+    if (!isHealthy || failMarkInFlight) return false;
     inFlight.putIfAbsent(libraryCode, () => <String>{}).add(key);
+    return true;
   }
 
   @override
@@ -69,7 +93,7 @@ LibraryEntryVm _videoEntry({
 
 void main() {
   test(
-      'crashed mid-probe entry is promoted to persistent quarantine on restart while healthy entries still backfill',
+      'crashed mid-probe entry is atomically promoted to persistent quarantine on restart while healthy entries still backfill',
       () async {
     final store = _InMemoryQuarantineStore();
     final badEntry = _videoEntry(
@@ -83,10 +107,8 @@ void main() {
       sourceUri: 'phasset://GOOD-SHORT%2FL0%2F001/Short10s.mov',
     );
 
-    // Simulate process #1 crashing/Jetsam-killed mid-probe on bad_long_video.
     await store.markInFlight('en', 'bad_long_video');
 
-    // Process #2 starts fresh with an empty in-memory controller state.
     final probedIds = <String>[];
     final controller = LibraryBackfillController(
       initialLibraryCode: 'en',
@@ -109,7 +131,7 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
-    // Bad entry was quarantined, skipped on startup, and surfaced as failed.
+    expect(store.promoteCalls, 1);
     expect(probedIds, <String>['good_short_video']);
     expect(store.readInFlightKeys('en'), isEmpty);
     expect(store.readQuarantinedKeys('en'), <String>{'bad_long_video'});
@@ -121,34 +143,115 @@ void main() {
       controller.state.phaseFor('good_short_video'),
       LibraryBackfillPhase.completed,
     );
+  });
 
-    // Process #3 restarts again: bad_long_video stays quarantined.
-    final probedOnLaunch3 = <String>[];
-    final controller3 = LibraryBackfillController(
+  test('markInFlight persistence failure fails closed and NEVER starts probe',
+      () async {
+    final store = _InMemoryQuarantineStore(failMarkInFlight: true);
+    final entry = _videoEntry(
+      id: 'risky_video',
+      title: 'Risky4K',
+      sourceUri: 'phasset://RISKY%2FL0%2F001/Risky4K.mov',
+    );
+    var probeStarted = false;
+    final controller = LibraryBackfillController(
       initialLibraryCode: 'en',
       quarantineStore: store,
       readActions: () => LibraryUiActions(
         libraryPort: _StubLibraryPort(),
         backfiller: (entry, {cancelToken, onPartialUpdate}) async {
-          probedOnLaunch3.add(entry.id);
+          probeStarted = true;
           return true;
         },
       ),
       onInvalidateCover: (_) {},
       onRefreshLibrary: () {},
     );
-    addTearDown(controller3.dispose);
+    addTearDown(controller.dispose);
 
-    controller3.scheduleForEntries(<LibraryEntryVm>[badEntry], libraryCode: 'en');
+    controller.scheduleForEntries(<LibraryEntryVm>[entry], libraryCode: 'en');
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(probedOnLaunch3, isEmpty);
+
+    expect(probeStarted, isFalse);
     expect(
-      controller3.state.phaseFor('bad_long_video'),
+      controller.state.phaseFor('risky_video'),
       LibraryBackfillPhase.failed,
     );
   });
 
-  test('normal completion and library-switch cancellation clear inFlight without quarantining',
+  test('unhealthy corrupt quarantine store fails closed and skips all auto-probes',
+      () async {
+    final store = _InMemoryQuarantineStore(isHealthy: false);
+    final entry = _videoEntry(
+      id: 'any_video',
+      title: 'AnyClip',
+      sourceUri: 'phasset://ANY%2FL0%2F001/AnyClip.mov',
+    );
+    var probeStarted = false;
+    final controller = LibraryBackfillController(
+      initialLibraryCode: 'en',
+      quarantineStore: store,
+      readActions: () => LibraryUiActions(
+        libraryPort: _StubLibraryPort(),
+        backfiller: (entry, {cancelToken, onPartialUpdate}) async {
+          probeStarted = true;
+          return true;
+        },
+      ),
+      onInvalidateCover: (_) {},
+      onRefreshLibrary: () {},
+    );
+    addTearDown(controller.dispose);
+
+    controller.scheduleForEntries(<LibraryEntryVm>[entry], libraryCode: 'en');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(probeStarted, isFalse);
+    expect(
+      controller.state.phaseFor('any_video'),
+      LibraryBackfillPhase.failed,
+    );
+  });
+
+  test('promoteInFlightToQuarantine failure fails closed before any subsequent probe',
+      () async {
+    final store = _InMemoryQuarantineStore(failPromote: true);
+    store.inFlight['en'] = <String>{'stale_bad'};
+    final goodEntry = _videoEntry(
+      id: 'good_video',
+      title: 'Good',
+      sourceUri: 'phasset://GOOD%2FL0%2F001/Good.mov',
+    );
+    var probeStarted = false;
+    final controller = LibraryBackfillController(
+      initialLibraryCode: 'en',
+      quarantineStore: store,
+      readActions: () => LibraryUiActions(
+        libraryPort: _StubLibraryPort(),
+        backfiller: (entry, {cancelToken, onPartialUpdate}) async {
+          probeStarted = true;
+          return true;
+        },
+      ),
+      onInvalidateCover: (_) {},
+      onRefreshLibrary: () {},
+    );
+    addTearDown(controller.dispose);
+
+    controller.scheduleForEntries(
+      <LibraryEntryVm>[goodEntry],
+      libraryCode: 'en',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(probeStarted, isFalse);
+    expect(
+      controller.state.phaseFor('good_video'),
+      LibraryBackfillPhase.failed,
+    );
+  });
+
+  test('normal library-switch cancellation clears inFlight without quarantining',
       () async {
     final store = _InMemoryQuarantineStore();
     final slowStarted = Completer<void>();
@@ -179,7 +282,6 @@ void main() {
     await slowStarted.future;
     expect(store.readInFlightKeys('en'), <String>{'slow_video'});
 
-    // Switch library cancels work; once the task unwinds, inFlight is cleared.
     controller.syncActiveLibrary('es');
     slowRelease.complete();
     await Future<void>.delayed(const Duration(milliseconds: 50));

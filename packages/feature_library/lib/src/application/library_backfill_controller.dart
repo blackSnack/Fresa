@@ -65,9 +65,24 @@ final class LibraryBackfillState {
 /// across process restarts so a native crash or Jetsam kill mid-probe cannot
 /// trap the app in an endless startup crash loop (#334).
 abstract interface class LibraryBackfillQuarantineStore {
+  /// Returns `true` when persisted state loaded cleanly. When `false`
+  /// (corrupt state file or unreadable storage), callers MUST fail closed and
+  /// skip automatic startup probes.
+  bool get isHealthy;
+
   Set<String> readInFlightKeys(String libraryCode);
   Set<String> readQuarantinedKeys(String libraryCode);
-  Future<void> markInFlight(String libraryCode, String key);
+
+  /// Atomically promotes all stale in-flight keys for [libraryCode] into
+  /// persistent quarantine in a single serialized write. Returns the promoted
+  /// keys on success, or `null` if persistence failed (fail-closed).
+  Future<Set<String>?> promoteInFlightToQuarantine(String libraryCode);
+
+  /// Durably marks [key] as in-flight before a probe starts.
+  /// Returns `true` ONLY when persistence succeeded; on `false`, the caller
+  /// MUST NOT start the probe.
+  Future<bool> markInFlight(String libraryCode, String key);
+
   Future<void> clearInFlight(String libraryCode, String key);
   Future<void> quarantine(String libraryCode, String key);
   Future<void> remove(String libraryCode, String key);
@@ -104,6 +119,7 @@ final class LibraryBackfillController
   CancelToken _activeCancelToken = CancelToken();
   Future<void> _chain = Future<void>.value();
   bool _disposed = false;
+  bool _quarantineFailClosed = false;
 
   static String backfillKey(LibraryEntryVm entry) =>
       entry.isContainer ? '${entry.id}:${entry.episodeCount}' : entry.id;
@@ -165,6 +181,22 @@ final class LibraryBackfillController
       () => <String>{},
     );
     _recoverQuarantinedKeysIfNeeded(targetLibrary, attempted, entries);
+    if (_quarantineFailClosed) {
+      for (final entry in entries) {
+        if (!isEligibleForBackfill(entry)) continue;
+        final key = backfillKey(entry);
+        attempted.add(key);
+        if (needsVisibleProgress(entry)) {
+          _setPhase(
+            libraryCode: targetLibrary,
+            generation: _generation,
+            entryId: entry.id,
+            phase: LibraryBackfillPhase.failed,
+          );
+        }
+      }
+      return;
+    }
     final generation = _generation;
     final cancelToken = _activeCancelToken;
 
@@ -192,6 +224,16 @@ final class LibraryBackfillController
         }
         var markedInFlight = false;
         try {
+          if (_quarantineFailClosed) {
+            _setPhase(
+              libraryCode: targetLibrary,
+              generation: generation,
+              entryId: entry.id,
+              phase: LibraryBackfillPhase.failed,
+            );
+            return;
+          }
+
           final coverHash = entry.coverBlobHash;
           final coverPresent = coverHash != null &&
               coverHash.isNotEmpty &&
@@ -228,7 +270,19 @@ final class LibraryBackfillController
 
           final store = _quarantineStore;
           if (store != null) {
-            await store.markInFlight(targetLibrary, key);
+            final persisted = await store.markInFlight(targetLibrary, key);
+            if (!persisted) {
+              // Fail closed: never launch a potentially crashing probe if the
+              // in-flight guard could not be durably persisted.
+              _quarantineFailClosed = true;
+              _setPhase(
+                libraryCode: targetLibrary,
+                generation: generation,
+                entryId: entry.id,
+                phase: LibraryBackfillPhase.failed,
+              );
+              return;
+            }
             markedInFlight = true;
           }
 
@@ -294,8 +348,9 @@ final class LibraryBackfillController
     }
   }
 
-  /// Promotes any in-flight keys left behind by a previous crashed/Jetsam'd
-  /// process into persistent quarantine and skips re-probing them on startup.
+  /// Atomically promotes any in-flight keys left behind by a previous
+  /// crashed/Jetsam'd process into persistent quarantine in a single serialized
+  /// chain step before any probe can run.
   void _recoverQuarantinedKeysIfNeeded(
     String libraryCode,
     Set<String> attempted,
@@ -303,14 +358,34 @@ final class LibraryBackfillController
   ) {
     final store = _quarantineStore;
     if (store == null) return;
+    if (!store.isHealthy) {
+      _quarantineFailClosed = true;
+      return;
+    }
     final firstVisit = _recoveredLibraries.add(libraryCode);
-    if (firstVisit) {
-      final staleInFlight = store.readInFlightKeys(libraryCode);
+    final staleInFlight =
+        firstVisit ? store.readInFlightKeys(libraryCode) : const <String>{};
+    if (firstVisit && staleInFlight.isNotEmpty) {
       for (final key in staleInFlight) {
-        unawaited(store.quarantine(libraryCode, key));
-        unawaited(store.clearInFlight(libraryCode, key));
         attempted.add(key);
       }
+      for (final entry in entries) {
+        final key = backfillKey(entry);
+        if (staleInFlight.contains(key)) {
+          _setPhase(
+            libraryCode: libraryCode,
+            generation: _generation,
+            entryId: entry.id,
+            phase: LibraryBackfillPhase.failed,
+          );
+        }
+      }
+      _chain = _chain.then((_) async {
+        final promoted = await store.promoteInFlightToQuarantine(libraryCode);
+        if (promoted == null) {
+          _quarantineFailClosed = true;
+        }
+      });
     }
     final quarantined = store.readQuarantinedKeys(libraryCode);
     if (quarantined.isEmpty) return;
