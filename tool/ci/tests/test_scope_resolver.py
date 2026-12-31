@@ -183,8 +183,9 @@ class TestScopeResolverOnRealRepo(unittest.TestCase):
         plan = sr.resolve_scope(
             REPO_ROOT,
             event="pull_request",
-            changed_files=[".github/workflows/release.yml"],
+            changed_files=[".github/workflows/release.yml", ".github/release.yml"],
         )
+        self.assertEqual(plan["unmapped_paths"], [])
         self.assertTrue(plan["run_arch_guard"])
         self.assertTrue(plan["run_ci_py_tests"])
         self.assertFalse(plan["run_windows"])

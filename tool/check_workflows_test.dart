@@ -181,6 +181,10 @@ $verifyTimeout    runs-on: windows-latest
           if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
           dart test tool/arch_guard_test.dart
           if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart run tool/check_workflows.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+          dart test tool/check_workflows_test.dart
+          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
   verify-backend:
 $backendTimeout    runs-on: ubuntu-latest
     steps:
@@ -345,9 +349,9 @@ concurrency:
 
     test('missing arch guard fail-closed exit check is still rejected', () {
       final yml = _validReleaseYml().replaceFirst(
-        '          dart test tool/arch_guard_test.dart\n',
         '          dart test tool/arch_guard_test.dart\n'
-            '          dart run tool/check_workflows.dart\n',
+            '          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }\n',
+        '          dart test tool/arch_guard_test.dart\n',
       );
       final violations = violationsWith(yml);
       expect(violations, isNotEmpty);
@@ -357,6 +361,76 @@ concurrency:
           'command "dart test tool/arch_guard_test.dart" is fail-open',
         ),
       );
+    });
+
+    test('release.yml verify missing workflow guard commands is rejected', () {
+      final yml = _validReleaseYml().replaceFirst(
+        '          dart run tool/check_workflows.dart\n'
+            '          if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }\n',
+        '',
+      );
+      final violations = violationsWith(yml);
+      expect(
+        violations.join('\n'),
+        contains(
+          'Architecture dependency guard missing command '
+          '"dart run tool/check_workflows.dart"',
+        ),
+      );
+    });
+
+    test('CRLF line endings in workflow YAML are rejected', () {
+      final crlfRelease = _validReleaseYml().replaceAll('\n', '\r\n');
+      final violations = violationsWith(crlfRelease);
+      expect(
+        violations.join('\n'),
+        contains('contains CRLF (\\r) line endings; workflow YAML must use pure LF'),
+      );
+    });
+
+    test('.github/release.yml valid config passes; invalid YAML or CRLF fails', () {
+      _writeWorkflow(root, 'ci.yml', _validCiYml);
+      _writeWorkflow(root, 'release.yml', _validReleaseYml());
+      final relCfg = File(
+        '${root.path}${Platform.pathSeparator}.github${Platform.pathSeparator}release.yml',
+      );
+      relCfg.writeAsStringSync('changelog:\n  categories:\n    - title: Fixes\n');
+      expect(_check(root), isEmpty);
+
+      relCfg.writeAsStringSync('changelog:\r\n  categories:\r\n    - title: Fixes\r\n');
+      expect(
+        _check(root).join('\n'),
+        contains('.github/release.yml: contains CRLF'),
+      );
+
+      relCfg.writeAsStringSync('not_changelog: true\n');
+      expect(
+        _check(root).join('\n'),
+        contains('.github/release.yml: must be a YAML mapping containing "changelog"'),
+      );
+    });
+
+    test('pwsh -NoProfile fail-closed shim aborts before command 2 on exit 1', () {
+      final pwshExe = Platform.isWindows ? 'pwsh' : 'pwsh';
+      final probe = Process.runSync(pwshExe, <String>['-NoProfile', '-Command', 'exit 0']);
+      if (probe.exitCode != 0) {
+        return; // pwsh unavailable on host
+      }
+      final markerFile = File(
+        '${root.path}${Platform.pathSeparator}cmd2_ran.txt',
+      );
+      final script = '''
+\$ErrorActionPreference = 'Stop'
+& { exit 1 }
+if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+Set-Content -Path '${markerFile.path}' -Value 'ran'
+''';
+      final res = Process.runSync(
+        pwshExe,
+        <String>['-NoProfile', '-Command', script],
+      );
+      expect(res.exitCode, isNonZero);
+      expect(markerFile.existsSync(), isFalse);
     });
   });
 
@@ -721,8 +795,15 @@ concurrency:
       expect(joined, contains('build-windows aggregation job must invoke aggregate-windows with --expected-sha'));
     });
 
-    test('release.yml with verify-ios-e2e must gate publish-release on it', () {
-      final yml = _validReleaseYml().replaceFirst(
+    test('release.yml with verify-ios-e2e must gate publish-release on it and use release_notes.py', () {
+      final yml = _validReleaseYml(
+        publishBash: '''
+      - name: Compute checksums and publish GitHub Release
+        run: |
+          set -euo pipefail
+          python3 tool/ci/release_notes.py generate --expected-sha a --ios-summary b
+''',
+      ).replaceFirst(
         '  publish-release:\n    needs: [package-windows, package-ios]\n',
         '  verify-ios-e2e:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n  publish-release:\n    needs: [verify, verify-backend, package-windows, package-ios]\n',
       );
@@ -730,6 +811,22 @@ concurrency:
       _writeWorkflow(root, 'release.yml', yml);
       final v = _check(root);
       expect(v.join('\n'), contains('publish-release must need "verify-ios-e2e"'));
+
+      final dupYml = _validReleaseYml(
+        publishBash: '''
+      - name: Compute checksums and publish GitHub Release
+        run: |
+          set -euo pipefail
+          echo "## 安装说明" > release_notes.md
+''',
+      ).replaceFirst(
+        '  publish-release:\n    needs: [package-windows, package-ios]\n',
+        '  verify-ios-e2e:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@v4\n  publish-release:\n    needs: [verify, verify-backend, package-windows, package-ios, verify-ios-e2e]\n',
+      );
+      _writeWorkflow(root, 'release.yml', dupYml);
+      final v2 = _check(root).join('\n');
+      expect(v2, contains('must not duplicate "## 安装说明"'));
+      expect(v2, contains('must invoke tool/ci/release_notes.py'));
     });
   });
 

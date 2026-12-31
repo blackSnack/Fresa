@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Unit tests for tool/ci/release_notes.py (Ref #333, #310)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CI_DIR = Path(__file__).resolve().parent.parent
+if str(CI_DIR) not in sys.path:
+    sys.path.insert(0, str(CI_DIR))
+
+import release_notes as rn  # noqa: E402
+
+
+def _make_summary(
+    *,
+    status: str = "PASS",
+    sha: str = "9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+    tree: str = "3cda316179e3a756b1b980fc8be71ce4a10be244",
+    run_id: str = "52850837380",
+    clip_env_blocked: bool = True,
+) -> dict:
+    clip_gate: dict
+    if clip_env_blocked:
+        clip_gate = {
+            "job": "ios-e2e-group-b",
+            "suite": "clip_save",
+            "evidence_status": "ENV_BLOCKED",
+            "verified": True,
+            "sim_steps_1_to_6": "PASS",
+            "real_audio_gate_ios_sim": "ENV_BLOCKED",
+            "physical_device_audio_acceptance_required": True,
+            "env_blocked_reason": (
+                "upstream media_kit_libs_ios_video 1.1.4 disables ao on iossimulator "
+                "(enabled on ios-arm64; real device audio acceptance required)"
+            ),
+        }
+    else:
+        clip_gate = {
+            "job": "ios-e2e-group-b",
+            "suite": "clip_save",
+            "evidence_status": "PASS",
+            "verified": True,
+        }
+    return {
+        "schema_version": 1,
+        "job": "build-ios",
+        "sha": sha,
+        "short_sha": sha[:7],
+        "tree_sha": tree,
+        "run_id": run_id,
+        "status": status,
+        "required_gates": [
+            "package-ios",
+            "smb_align",
+            "issue296",
+            "subtitle_layout",
+            "playback_progress",
+            "clip_save",
+        ],
+        "gates": {
+            "package-ios": {"evidence_status": "PASS", "verified": True},
+            "smb_align": {"evidence_status": "PASS", "verified": True},
+            "issue296": {"evidence_status": "PASS", "verified": True},
+            "subtitle_layout": {"evidence_status": "PASS", "verified": True},
+            "playback_progress": {"evidence_status": "PASS", "verified": True},
+            "clip_save": clip_gate,
+        },
+        "failures": [],
+    }
+
+
+class TestReleaseNotesGenerator(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="fresa_rel_notes_")
+        self.tmp = Path(self._tmp.name)
+        self.win_zip = self.tmp / "EchoSpeak-v0.2.8-windows-x64.zip"
+        self.ios_ipa = self.tmp / "EchoSpeak-v0.2.8-ios-unsigned.ipa"
+        self.win_zip.write_bytes(b"PK\x03\x04dummy-win-zip")
+        self.ios_ipa.write_bytes(b"PK\x03\x04dummy-ios-ipa")
+        self.summary_path = self.tmp / "ios_gate_summary.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_env_blocked_sim_audio_is_honestly_surfaced_and_install_tutorial_is_not_duplicated(self) -> None:
+        self.summary_path.write_text(json.dumps(_make_summary(clip_env_blocked=True)), encoding="utf-8")
+        manifest, notes = rn.build_manifest_and_notes(
+            tag="v0.2.8",
+            expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+            expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+            run_id="52850837380",
+            run_url="https://github.com/blackSnack/Fresa/actions/runs/52850837380",
+            win_zip=self.win_zip,
+            ios_ipa=self.ios_ipa,
+            ios_summary_path=self.summary_path,
+        )
+
+        self.assertEqual(manifest["schema_version"], 2)
+        self.assertEqual(manifest["ios_e2e_status"], "PASS")
+        self.assertEqual(manifest["ios_gate_verdicts"]["clip_save"], "ENV_BLOCKED")
+        audio = manifest["real_device_audio_acceptance"]
+        self.assertEqual(audio["status"], "ENV_BLOCKED")
+        self.assertTrue(audio["needs_physical_device"])
+        self.assertEqual(audio["ios_simulator_audio_gate"], "ENV_BLOCKED")
+        self.assertEqual(audio["windows_real_libmpv_audio_test"], "PASS")
+
+        # Concise README link replaces duplicated install tutorial (#333)
+        self.assertIn("https://github.com/blackSnack/Fresa#安装与下载--download--install", notes)
+        self.assertNotIn("## 安装说明", notes)
+        self.assertNotIn("Sideloadly", notes)
+        # Honest 4-value real-device audio notice (#310)
+        self.assertIn("ENV_BLOCKED", notes)
+        self.assertIn("needs-physical-device", notes)
+        self.assertIn("9cdbdfd79ac7e85f4e24720193909aa34cdb77cf", notes)
+
+    def test_simulator_pass_audio_gate_never_infers_physical_device_pass(self) -> None:
+        self.summary_path.write_text(json.dumps(_make_summary(clip_env_blocked=False)), encoding="utf-8")
+        manifest, notes = rn.build_manifest_and_notes(
+            tag="v0.2.9",
+            expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+            expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+            run_id="52850837380",
+            run_url="https://github.com/blackSnack/Fresa/actions/runs/52850837380",
+            win_zip=self.win_zip,
+            ios_ipa=self.ios_ipa,
+            ios_summary_path=self.summary_path,
+        )
+        audio = manifest["real_device_audio_acceptance"]
+        self.assertEqual(manifest["ios_gate_verdicts"]["clip_save"], "PASS")
+        self.assertEqual(audio["ios_simulator_audio_gate"], "PASS")
+        self.assertEqual(audio["status"], "NOT_RUN")
+        self.assertTrue(audio["needs_physical_device"])
+        self.assertIn("NOT_RUN", notes)
+        self.assertIn("needs-physical-device", notes)
+        self.assertNotIn("ENV_BLOCKED", notes)
+
+    def test_alex_review_negative_regressions_all_fail_closed(self) -> None:
+        base_kwargs = dict(
+            tag="v0.2.8",
+            expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+            expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+            run_id="52850837380",
+            run_url="https://github.com/blackSnack/Fresa/actions/runs/52850837380",
+            win_zip=self.win_zip,
+            ios_ipa=self.ios_ipa,
+            ios_summary_path=self.summary_path,
+        )
+
+        # Case 1: gates={} while top-level status=PASS -> must fail-closed
+        s1 = _make_summary()
+        s1["gates"] = {}
+        self.summary_path.write_text(json.dumps(s1), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing non-empty gates mapping"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 1b: missing a single required gate from gates -> must fail-closed
+        s1b = _make_summary()
+        del s1b["gates"]["smb_align"]
+        self.summary_path.write_text(json.dumps(s1b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "required gate 'smb_align' missing"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 1c: required_gates missing canonical release gate -> must fail-closed
+        s1c = _make_summary()
+        s1c["required_gates"] = ["package-ios"]
+        self.summary_path.write_text(json.dumps(s1c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "required_gates missing canonical release gates"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2: top-level PASS but single gate smb_align evidence_status=FAIL -> must fail-closed
+        s2 = _make_summary()
+        s2["gates"]["smb_align"]["evidence_status"] = "FAIL"
+        self.summary_path.write_text(json.dumps(s2), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'smb_align' evidence_status='FAIL'"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2b: single gate verified=False or missing evidence_status -> never default PASS
+        s2b = _make_summary()
+        s2b["gates"]["issue296"]["verified"] = False
+        self.summary_path.write_text(json.dumps(s2b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'issue296' verified=False"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s2c = _make_summary()
+        del s2c["gates"]["issue296"]["evidence_status"]
+        self.summary_path.write_text(json.dumps(s2c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing or invalid evidence_status"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 2d: non-clip_save ENV_BLOCKED rejected; malformed clip_save ENV_BLOCKED rejected
+        s2d = _make_summary()
+        s2d["gates"]["playback_progress"]["evidence_status"] = "ENV_BLOCKED"
+        self.summary_path.write_text(json.dumps(s2d), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "only 'PASS' allowed"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s2e = _make_summary(clip_env_blocked=True)
+        s2e["gates"]["clip_save"]["sim_steps_1_to_6"] = "FAIL"
+        self.summary_path.write_text(json.dumps(s2e), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "neither PASS nor legal simulator ENV_BLOCKED"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        # Case 3: empty run_id in summary or argument, or run_id mismatch -> must fail-closed
+        s3 = _make_summary(run_id="")
+        self.summary_path.write_text(json.dumps(s3), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing non-empty run_id"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s3b = _make_summary()
+        self.summary_path.write_text(json.dumps(s3b), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "run_id is empty"):
+            rn.build_manifest_and_notes(**{**base_kwargs, "run_id": ""})
+
+        with self.assertRaisesRegex(ValueError, "run_id mismatch"):
+            rn.build_manifest_and_notes(**{**base_kwargs, "run_id": "99999999999"})
+
+        # Case 3b: per-gate sha/tree/run_id mismatch or non-empty top-level failures -> fail-closed
+        s3c = _make_summary()
+        s3c["gates"]["smb_align"]["sha"] = "0" * 40
+        self.summary_path.write_text(json.dumps(s3c), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gate 'smb_align' sha mismatch"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+        s3d = _make_summary()
+        s3d["failures"] = ["unexpected error"]
+        self.summary_path.write_text(json.dumps(s3d), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "contains failures"):
+            rn.build_manifest_and_notes(**base_kwargs)
+
+    def test_fail_closed_on_sha_mismatch_or_non_pass_summary_or_missing_asset(self) -> None:
+        # Non-PASS summary
+        self.summary_path.write_text(json.dumps(_make_summary(status="FAIL")), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            rn.build_manifest_and_notes(
+                tag="v0.2.8",
+                expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+                run_id="52850837380",
+                run_url="https://example.invalid/run/1",
+                win_zip=self.win_zip,
+                ios_ipa=self.ios_ipa,
+                ios_summary_path=self.summary_path,
+            )
+
+        # SHA mismatch
+        self.summary_path.write_text(json.dumps(_make_summary(sha="deadbeef" * 5)), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            rn.build_manifest_and_notes(
+                tag="v0.2.8",
+                expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+                run_id="52850837380",
+                run_url="https://example.invalid/run/1",
+                win_zip=self.win_zip,
+                ios_ipa=self.ios_ipa,
+                ios_summary_path=self.summary_path,
+            )
+
+        # Missing asset
+        self.summary_path.write_text(json.dumps(_make_summary()), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            rn.build_manifest_and_notes(
+                tag="v0.2.8",
+                expected_sha="9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                expected_tree="3cda316179e3a756b1b980fc8be71ce4a10be244",
+                run_id="52850837380",
+                run_url="https://example.invalid/run/1",
+                win_zip=self.tmp / "nonexistent.zip",
+                ios_ipa=self.ios_ipa,
+                ios_summary_path=self.summary_path,
+            )
+
+    def test_cli_generate_and_preview_diff_categorize_changes(self) -> None:
+        self.summary_path.write_text(json.dumps(_make_summary(clip_env_blocked=True)), encoding="utf-8")
+        manifest_out = self.tmp / "RELEASE_VERIFICATION_MANIFEST.json"
+        notes_out = self.tmp / "release_notes.md"
+        rc = rn.main(
+            [
+                "generate",
+                "--tag",
+                "v0.2.8",
+                "--expected-sha",
+                "9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                "--expected-tree",
+                "3cda316179e3a756b1b980fc8be71ce4a10be244",
+                "--run-id",
+                "52850837380",
+                "--run-url",
+                "https://github.com/blackSnack/Fresa/actions/runs/52850837380",
+                "--win-zip",
+                str(self.win_zip),
+                "--ios-ipa",
+                str(self.ios_ipa),
+                "--ios-summary",
+                str(self.summary_path),
+                "--manifest-out",
+                str(manifest_out),
+                "--notes-out",
+                str(notes_out),
+            ]
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(manifest_out.is_file())
+        self.assertTrue(notes_out.is_file())
+
+        changes_json = self.tmp / "changes.json"
+        changes_json.write_text(
+            json.dumps(
+                [
+                    {"title": "feat(player): top-align phone portrait subtitles", "labels": ["enhancement"], "ref": "#338"},
+                    {"title": "fix(import): skip blocking libmpv metadata probe on raw phasset://", "labels": ["bug"], "ref": "#337"},
+                    {"title": "ci: modular selective testing", "labels": ["ci"], "ref": "#336"},
+                    {"title": "ignored internal bump", "labels": ["ignore-for-release"], "ref": "#999"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        preview_out = self.tmp / "preview.md"
+        rc2 = rn.main(
+            [
+                "preview-diff",
+                "--tag",
+                "v0.2.8",
+                "--prev-tag",
+                "v0.2.7",
+                "--changes-json",
+                str(changes_json),
+                "--header-file",
+                str(notes_out),
+                "--out",
+                str(preview_out),
+            ]
+        )
+        self.assertEqual(rc2, 0)
+        text = preview_out.read_text(encoding="utf-8")
+        self.assertIn("✨ 新功能 / New Features", text)
+        self.assertIn("🐛 问题修复 / Bug Fixes", text)
+        self.assertIn("🛠️ 工程与 CI / Engineering & CI", text)
+        self.assertNotIn("ignored internal bump", text)
+        self.assertIn("compare/v0.2.7...v0.2.8", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

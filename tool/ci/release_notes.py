@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Fail-closed release verification manifest & concise Release Notes generator.
+
+Single source of truth for `.github/workflows/release.yml` (`publish-release`)
+and local maintainer previews (Ref #333, #310):
+  1. Verifies required release assets (`windows-x64.zip`, `ios-unsigned.ipa`)
+     and `ios_gate_summary.json` (`status == PASS`, matching `sha`, `tree_sha`,
+     and `run_id` when provided) fail-closed before writing any output.
+  2. Propagates honest 4-value per-gate verdicts and iOS real-device audio
+     acceptance status (`ENV_BLOCKED` when Simulator `clip_save` real-audio
+     probe was blocked by upstream `media_kit_libs_ios_video` disabling `ao` on
+     `iossimulator`, requiring physical `ios-arm64` acceptance).
+  3. Renders concise Release Notes pointing to `README.md` for Windows / iOS
+     installation instructions instead of duplicating install tutorials on every
+     release, leaving the version changelog focused on real user-facing changes.
+
+Stdlib-only; runs identically on Linux, macOS, and Windows.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+README_INSTALL_ANCHOR = "#安装与下载--download--install"
+DEFAULT_REPO = "blackSnack/Fresa"
+REQUIRED_RELEASE_IOS_GATES: Tuple[str, ...] = (
+    "package-ios",
+    "smb_align",
+    "issue296",
+    "subtitle_layout",
+    "playback_progress",
+    "clip_save",
+)
+VALID_VERDICTS = frozenset({"PASS", "FAIL", "NOT_RUN", "ENV_BLOCKED"})
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1048576), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_legal_clip_save_sim_env_blocked(clip_gate: Dict[str, Any]) -> bool:
+    return (
+        clip_gate.get("evidence_status") == "ENV_BLOCKED"
+        and clip_gate.get("verified") is True
+        and clip_gate.get("sim_steps_1_to_6") == "PASS"
+        and clip_gate.get("real_audio_gate_ios_sim") == "ENV_BLOCKED"
+        and clip_gate.get("physical_device_audio_acceptance_required") is True
+    )
+
+
+def _validate_ios_summary_fail_closed(
+    ios_summary: Any,
+    *,
+    expected_sha: str,
+    expected_tree: str,
+    expected_run_id: str,
+) -> Tuple[List[str], Dict[str, str], Dict[str, Any]]:
+    if not isinstance(ios_summary, dict):
+        raise ValueError("ios_gate_summary.json root must be an object")
+    if ios_summary.get("status") != "PASS":
+        raise ValueError(f"iOS E2E summary status is not PASS: {ios_summary.get('status')!r}")
+    if ios_summary.get("sha") != expected_sha:
+        raise ValueError(
+            f"iOS E2E summary sha mismatch: {ios_summary.get('sha')!r} != {expected_sha!r}"
+        )
+    if ios_summary.get("tree_sha") != expected_tree:
+        raise ValueError(
+            f"iOS E2E summary tree_sha mismatch: {ios_summary.get('tree_sha')!r} != {expected_tree!r}"
+        )
+    summary_run_id = str(ios_summary.get("run_id") or "").strip()
+    if not summary_run_id:
+        raise ValueError("iOS E2E summary missing non-empty run_id")
+    if summary_run_id != expected_run_id:
+        raise ValueError(
+            f"iOS E2E summary run_id mismatch: {summary_run_id!r} != {expected_run_id!r}"
+        )
+
+    failures = ios_summary.get("failures")
+    if failures is not None:
+        if not isinstance(failures, list):
+            raise ValueError("iOS E2E summary failures must be a list")
+        if failures:
+            raise ValueError(f"iOS E2E summary contains failures: {failures!r}")
+
+    raw_required = ios_summary.get("required_gates")
+    if not isinstance(raw_required, list) or not raw_required:
+        raise ValueError("iOS E2E summary missing non-empty required_gates list")
+    required_gates: List[str] = []
+    for item in raw_required:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"iOS E2E summary contains invalid required_gates entry: {item!r}")
+        required_gates.append(item.strip())
+
+    missing_canonical = [g for g in REQUIRED_RELEASE_IOS_GATES if g not in required_gates]
+    if missing_canonical:
+        raise ValueError(
+            f"iOS E2E summary required_gates missing canonical release gates: {missing_canonical}"
+        )
+
+    gates = ios_summary.get("gates")
+    if not isinstance(gates, dict) or not gates:
+        raise ValueError("iOS E2E summary missing non-empty gates mapping")
+
+    gate_errors: List[str] = []
+    gate_verdicts: Dict[str, str] = {}
+
+    # Every required gate must be present in `gates`, verified, and strictly validated.
+    for req_gate in required_gates:
+        if req_gate not in gates:
+            gate_errors.append(f"required gate {req_gate!r} missing from gates")
+
+    for gate_name, info in gates.items():
+        gname = str(gate_name)
+        if not isinstance(info, dict):
+            gate_errors.append(f"gate {gname!r} entry must be an object")
+            continue
+        if info.get("verified") is not True:
+            gate_errors.append(f"gate {gname!r} verified={info.get('verified')!r} (expected True)")
+        g_errs = info.get("errors")
+        if g_errs:
+            gate_errors.append(f"gate {gname!r} has non-empty errors: {g_errs!r}")
+        if "sha" in info and info.get("sha") != expected_sha:
+            gate_errors.append(f"gate {gname!r} sha mismatch: {info.get('sha')!r} != {expected_sha!r}")
+        if "tree_sha" in info and info.get("tree_sha") != expected_tree:
+            gate_errors.append(
+                f"gate {gname!r} tree_sha mismatch: {info.get('tree_sha')!r} != {expected_tree!r}"
+            )
+        if "run_id" in info and str(info.get("run_id") or "").strip() != expected_run_id:
+            gate_errors.append(
+                f"gate {gname!r} run_id mismatch: {info.get('run_id')!r} != {expected_run_id!r}"
+            )
+
+        ev_raw = info.get("evidence_status")
+        if not isinstance(ev_raw, str) or ev_raw not in VALID_VERDICTS:
+            gate_errors.append(
+                f"gate {gname!r} missing or invalid evidence_status={ev_raw!r} (fail-closed; never default PASS)"
+            )
+            continue
+
+        if gname == "clip_save":
+            if ev_raw == "PASS":
+                gate_verdicts[gname] = "PASS"
+            elif _is_legal_clip_save_sim_env_blocked(info):
+                gate_verdicts[gname] = "ENV_BLOCKED"
+            else:
+                gate_errors.append(
+                    f"gate 'clip_save' evidence_status={ev_raw!r} is neither PASS nor legal "
+                    "simulator ENV_BLOCKED exception (requires sim_steps_1_to_6=PASS, "
+                    "real_audio_gate_ios_sim=ENV_BLOCKED, physical_device_audio_acceptance_required=true)"
+                )
+        else:
+            if ev_raw != "PASS":
+                gate_errors.append(
+                    f"gate {gname!r} evidence_status={ev_raw!r} (only 'PASS' allowed)"
+                )
+            else:
+                gate_verdicts[gname] = "PASS"
+
+    if gate_errors:
+        raise ValueError("iOS E2E gate validation failed: " + "; ".join(gate_errors))
+
+    clip_gate = gates["clip_save"]
+    audio_acceptance = _extract_real_device_audio_status(clip_gate)
+    return required_gates, gate_verdicts, audio_acceptance
+
+
+def _extract_real_device_audio_status(clip_gate: Dict[str, Any]) -> Dict[str, Any]:
+    if _is_legal_clip_save_sim_env_blocked(clip_gate):
+        reason = str(
+            clip_gate.get("env_blocked_reason")
+            or "upstream media_kit_libs_ios_video 1.1.4 disables ao on iossimulator "
+            "(enabled on ios-arm64; physical device audio acceptance required)"
+        )
+        return {
+            "status": "ENV_BLOCKED",
+            "needs_physical_device": True,
+            "ios_simulator_audio_gate": "ENV_BLOCKED",
+            "ios_simulator_steps_1_to_6": "PASS",
+            "windows_real_libmpv_audio_test": "PASS",
+            "reason": reason,
+        }
+
+    # Simulator PASS does NOT prove physical ios-arm64 audio acceptance.
+    return {
+        "status": "NOT_RUN",
+        "needs_physical_device": True,
+        "ios_simulator_audio_gate": "PASS",
+        "ios_simulator_steps_1_to_6": "PASS",
+        "windows_real_libmpv_audio_test": "PASS",
+        "reason": (
+            "iOS Simulator clip_save audio gate passed, but physical ios-arm64 "
+            "device audio acceptance was not run in CI (simulator pass cannot "
+            "be inferred as physical device audio acceptance)"
+        ),
+    }
+
+
+def build_manifest_and_notes(
+    *,
+    tag: str,
+    expected_sha: str,
+    expected_tree: str,
+    run_id: str,
+    run_url: str,
+    win_zip: Path,
+    ios_ipa: Path,
+    ios_summary_path: Path,
+    repo: str = DEFAULT_REPO,
+) -> Tuple[Dict[str, Any], str]:
+    clean_tag = tag.strip()
+    clean_sha = expected_sha.strip()
+    clean_tree = expected_tree.strip()
+    clean_run_id = str(run_id).strip()
+    clean_run_url = run_url.strip()
+
+    errors: List[str] = []
+    if not clean_tag:
+        errors.append("tag is empty")
+    if not clean_sha:
+        errors.append("expected_sha is empty")
+    if not clean_tree:
+        errors.append("expected_tree is empty")
+    if not clean_run_id:
+        errors.append("run_id is empty")
+    if not clean_run_url:
+        errors.append("run_url is empty")
+    if not win_zip.is_file() or win_zip.stat().st_size <= 0:
+        errors.append(f"missing or empty Windows release asset: {win_zip}")
+    if not ios_ipa.is_file() or ios_ipa.stat().st_size <= 0:
+        errors.append(f"missing or empty iOS release asset: {ios_ipa}")
+    if not ios_summary_path.is_file():
+        errors.append(f"missing verified iOS E2E gate summary: {ios_summary_path}")
+    if errors:
+        raise ValueError("; ".join(errors))
+
+    try:
+        ios_summary = json.loads(ios_summary_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ValueError(f"unreadable ios_gate_summary.json: {exc}") from exc
+
+    required_gates, gate_verdicts, audio_acceptance = _validate_ios_summary_fail_closed(
+        ios_summary,
+        expected_sha=clean_sha,
+        expected_tree=clean_tree,
+        expected_run_id=clean_run_id,
+    )
+
+    win_name = win_zip.name
+    ios_name = ios_ipa.name
+    win_sha256 = _sha256_file(win_zip)
+    ios_sha256 = _sha256_file(ios_ipa)
+
+    manifest: Dict[str, Any] = {
+        "schema_version": 2,
+        "tag": clean_tag,
+        "sha": clean_sha,
+        "tree_sha": clean_tree,
+        "run_id": clean_run_id,
+        "run_url": clean_run_url,
+        "verified_at": _utc_now(),
+        "assets": {
+            win_name: win_sha256,
+            ios_name: ios_sha256,
+        },
+        "ios_e2e_status": ios_summary["status"],
+        "ios_required_gates": required_gates,
+        "ios_gate_verdicts": gate_verdicts,
+        "real_device_audio_acceptance": audio_acceptance,
+    }
+
+    install_url = f"https://github.com/{repo}{README_INSTALL_ANCHOR}"
+    lines: List[str] = [
+        f"> 安装步骤与侧载前提请见 [README 安装与下载指南]({install_url})（Windows x64 便携版 / iOS 未签名 `.ipa`）。",
+        "",
+        "### 下载产物",
+        f"- **Windows (x64 便携版)**：`{win_name}`",
+        f"- **iPhone / iPad (未签名 `.ipa`)**：`{ios_name}`",
+        "- **校验与追溯**：`SHA256SUMS.txt`、`RELEASE_VERIFICATION_MANIFEST.json`",
+        "",
+        "### 验收状态与已知限制（4-Value）",
+        "- **PASS**：全量单元/架构/工作流守卫、后端网关、Windows x64 便携包（含真实 `libmpv-2.dll` / SMB / SFX 测试）、iOS Release IPA 封装、iOS Simulator 5 项 E2E（`smb_align` / `issue296` / `subtitle_layout` / `playback_progress` / `#131 clip_save` Steps 1–6）。",
+    ]
+    if audio_acceptance["status"] == "ENV_BLOCKED":
+        lines.append(
+            f"- **ENV_BLOCKED（待真机验收 / `needs-physical-device`）**："
+            f"iOS 真机实际音频输出验收（`#131` Test #2）。原因：{audio_acceptance['reason']}。"
+        )
+    else:
+        lines.append(
+            f"- **{audio_acceptance['status']}（待真机验收 / `needs-physical-device`）**："
+            f"iOS Simulator `#131` 音频门禁通过，但物理 `ios-arm64` 真机音频输出验收未在 CI 执行（{audio_acceptance['reason']}）。"
+        )
+    lines.extend(
+        [
+            "",
+            "### 发布验证追溯",
+            f"- 基线 SHA：`{clean_sha}` | Tree：`{clean_tree}` | Run：{clean_run_url}",
+            "",
+            "---",
+        ]
+    )
+    notes_md = "\n".join(lines) + "\n"
+    return manifest, notes_md
+
+
+def _classify_change(title: str, labels: Sequence[str]) -> str:
+    norm_labels = {lbl.strip().lower() for lbl in labels if lbl.strip()}
+    if norm_labels & {"ignore-for-release", "duplicate", "wontfix"}:
+        return "exclude"
+    if norm_labels & {"enhancement", "feature"}:
+        return "features"
+    if norm_labels & {"bug"}:
+        return "fixes"
+    if norm_labels & {"ci", "chore", "documentation"}:
+        return "engineering"
+
+    low = title.strip().lower()
+    if re.match(r"^feat(\([^)]+\))?:", low):
+        return "features"
+    if re.match(r"^fix(\([^)]+\))?:", low):
+        return "fixes"
+    if re.match(r"^(ci|chore|docs|build|refactor|test|perf)(\([^)]+\))?:", low):
+        return "engineering"
+    return "other"
+
+
+def render_preview_notes(
+    *,
+    tag: str,
+    prev_tag: str,
+    changes: Sequence[Dict[str, Any]],
+    header_md: str,
+    repo: str = DEFAULT_REPO,
+) -> str:
+    buckets: Dict[str, List[Dict[str, Any]]] = {
+        "features": [],
+        "fixes": [],
+        "engineering": [],
+        "other": [],
+    }
+    for item in changes:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        labels = [str(x) for x in (item.get("labels") or [])]
+        cat = _classify_change(title, labels)
+        if cat == "exclude":
+            continue
+        buckets[cat].append(item)
+
+    sections = [
+        ("features", "✨ 新功能 / New Features"),
+        ("fixes", "🐛 问题修复 / Bug Fixes"),
+        ("engineering", "🛠️ 工程与 CI / Engineering & CI"),
+        ("other", "📦 其他变更 / Other Changes"),
+    ]
+    out: List[str] = [header_md.rstrip(), "", "## What's Changed"]
+    any_item = False
+    for key, heading in sections:
+        items = buckets[key]
+        if not items:
+            continue
+        any_item = True
+        out.append("")
+        out.append(f"### {heading}")
+        for it in items:
+            title = str(it.get("title") or "").strip()
+            ref = str(it.get("ref") or "").strip()
+            suffix = f" ({ref})" if ref else ""
+            out.append(f"- {title}{suffix}")
+    if not any_item:
+        out.append("")
+        out.append("- No user-facing changes recorded in this range.")
+    if prev_tag:
+        out.append("")
+        out.append(
+            f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}"
+        )
+    return "\n".join(out) + "\n"
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Fail-closed release manifest & notes generator")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_gen = sub.add_parser("generate", help="Generate RELEASE_VERIFICATION_MANIFEST.json and release_notes.md")
+    p_gen.add_argument("--tag", required=True)
+    p_gen.add_argument("--expected-sha", required=True)
+    p_gen.add_argument("--expected-tree", required=True)
+    p_gen.add_argument("--run-id", required=True)
+    p_gen.add_argument("--run-url", required=True)
+    p_gen.add_argument("--win-zip", required=True)
+    p_gen.add_argument("--ios-ipa", required=True)
+    p_gen.add_argument("--ios-summary", required=True)
+    p_gen.add_argument("--manifest-out", required=True)
+    p_gen.add_argument("--notes-out", required=True)
+    p_gen.add_argument("--repo", default=DEFAULT_REPO)
+
+    p_prev = sub.add_parser("preview-diff", help="Render categorized release notes preview from JSON change list")
+    p_prev.add_argument("--tag", required=True)
+    p_prev.add_argument("--prev-tag", default="")
+    p_prev.add_argument("--changes-json", required=True)
+    p_prev.add_argument("--header-file", required=True)
+    p_prev.add_argument("--out", default="")
+    p_prev.add_argument("--repo", default=DEFAULT_REPO)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "generate":
+        try:
+            manifest, notes_md = build_manifest_and_notes(
+                tag=args.tag,
+                expected_sha=args.expected_sha,
+                expected_tree=args.expected_tree,
+                run_id=args.run_id,
+                run_url=args.run_url,
+                win_zip=Path(args.win_zip),
+                ios_ipa=Path(args.ios_ipa),
+                ios_summary_path=Path(args.ios_summary),
+                repo=args.repo,
+            )
+        except ValueError as exc:
+            print(f"::error::release_notes.py generate failed: {exc}", file=sys.stderr)
+            return 1
+
+        manifest_path = Path(args.manifest_out)
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+        notes_path = Path(args.notes_out)
+        notes_path.parent.mkdir(parents=True, exist_ok=True)
+        notes_path.write_text(notes_md, encoding="utf-8", newline="\n")
+        return 0
+
+    if args.cmd == "preview-diff":
+        changes = json.loads(Path(args.changes_json).read_text(encoding="utf-8"))
+        header_md = Path(args.header_file).read_text(encoding="utf-8")
+        rendered = render_preview_notes(
+            tag=args.tag,
+            prev_tag=args.prev_tag,
+            changes=changes,
+            header_md=header_md,
+            repo=args.repo,
+        )
+        if args.out:
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(rendered, encoding="utf-8", newline="\n")
+        else:
+            sys.stdout.write(rendered)
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

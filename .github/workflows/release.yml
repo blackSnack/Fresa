@@ -1129,53 +1129,18 @@ jobs:
           test -s "$ios_ipa" || { echo "::error::Missing required iOS release asset: $ios_ipa"; exit 1; }
           test -s "dist/ios_gate_summary.json" || { echo "::error::Missing verified iOS E2E gate summary"; exit 1; }
           (cd dist && sha256sum "EchoSpeak-${tag}-windows-x64.zip" "EchoSpeak-${tag}-ios-unsigned.ipa" > SHA256SUMS.txt)
-          python3 - "$tag" "$CHECKOUT_SHA" "$TREE_SHA" "$EVIDENCE_RUN_ID" "$EVIDENCE_RUN_URL" <<'PY'
-          import datetime, hashlib, json, sys
-          tag, sha, tree, run_id, run_url = sys.argv[1:6]
-          def s256(p):
-              h = hashlib.sha256()
-              with open(p, "rb") as fh:
-                  for chunk in iter(lambda: fh.read(1048576), b""):
-                      h.update(chunk)
-              return h.hexdigest()
-          ios_summary = json.load(open("dist/ios_gate_summary.json", encoding="utf-8"))
-          assert ios_summary.get("status") == "PASS", f"iOS E2E summary not PASS: {ios_summary}"
-          assert ios_summary.get("sha") == sha and ios_summary.get("tree_sha") == tree
-          manifest = {
-              "schema_version": 1,
-              "tag": tag,
-              "sha": sha,
-              "tree_sha": tree,
-              "run_id": run_id,
-              "run_url": run_url,
-              "verified_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "assets": {
-                  f"EchoSpeak-{tag}-windows-x64.zip": s256(f"dist/EchoSpeak-{tag}-windows-x64.zip"),
-                  f"EchoSpeak-{tag}-ios-unsigned.ipa": s256(f"dist/EchoSpeak-{tag}-ios-unsigned.ipa"),
-              },
-              "ios_e2e_status": ios_summary["status"],
-              "ios_required_gates": ios_summary.get("required_gates", []),
-          }
-          with open("dist/RELEASE_VERIFICATION_MANIFEST.json", "w", encoding="utf-8") as fh:
-              json.dump(manifest, fh, indent=2)
-          PY
-
-          printf '%s\n' \
-            "## 安装说明" \
-            "" \
-            "### Windows (x64 免安装便携版)" \
-            "1. 下载 \`EchoSpeak-${tag}-windows-x64.zip\` 并解压到任意文件夹。" \
-            "2. 双击运行 \`echo_app.exe\`（本地数据库、精听切片与设置持久化保存在用户 \`AppData\` 目录）。" \
-            "" \
-            "### iPhone / iPad (unsigned \`.ipa\`)" \
-            "1. 下载 \`EchoSpeak-${tag}-ios-unsigned.ipa\`。" \
-            "2. 在电脑通过 **Sideloadly** 或 **AltStore / SideStore**（免费 Apple ID 即可，7 天续签）安装到真机即可体验。" \
-            "" \
-            "### 全量发布验证追溯" \
-            "- 基线 SHA: \`${CHECKOUT_SHA}\` | Tree: \`${TREE_SHA}\` | Run: ${EVIDENCE_RUN_URL}" \
-            "- 附 \`SHA256SUMS.txt\` 与 \`RELEASE_VERIFICATION_MANIFEST.json\`（全量单测 + 后端 + Windows 原生 libmpv/SMB/SFX + iOS 5 套件 E2E 同 SHA 校验通过）。" \
-            "" \
-            "---" > release_notes.md
+          python3 tool/ci/release_notes.py generate \
+            --tag "$tag" \
+            --expected-sha "$CHECKOUT_SHA" \
+            --expected-tree "$TREE_SHA" \
+            --run-id "$EVIDENCE_RUN_ID" \
+            --run-url "$EVIDENCE_RUN_URL" \
+            --win-zip "$win_zip" \
+            --ios-ipa "$ios_ipa" \
+            --ios-summary "dist/ios_gate_summary.json" \
+            --manifest-out "dist/RELEASE_VERIFICATION_MANIFEST.json" \
+            --notes-out "release_notes.md" \
+            --repo "${{ github.repository }}"
 
           prerelease_flag=""
           if echo "$tag" | grep -q '-'; then

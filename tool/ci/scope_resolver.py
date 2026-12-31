@@ -908,7 +908,7 @@ def resolve_scope(
             reasons.append("workflow_self_change:ci.yml")
             continue
 
-        if f.startswith(".github/workflows/"):
+        if f.startswith(".github/workflows/") or f == ".github/release.yml":
             run_arch_guard = True
             run_ci_py_tests = True
             reasons.append(f"workflow_change:{os.path.basename(f)}")

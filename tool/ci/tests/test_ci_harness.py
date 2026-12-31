@@ -95,16 +95,18 @@ class TestSyntaxLineEndingsAndPortability(unittest.TestCase):
         sh_files = sorted(CI_DIR.glob("*.sh"))
         self.assertGreaterEqual(len(sh_files), 2)
         for sh_file in sh_files:
+            # Pipe script bytes over stdin so bash -n works identically across
+            # Linux, macOS, Git Bash, and Windows WSL bash.exe without path translation bugs.
             res = subprocess.run(
-                ["bash", "-n", str(sh_file)],
+                ["bash", "-n"],
+                input=sh_file.read_bytes(),
                 capture_output=True,
-                text=True,
                 timeout=10,
             )
             self.assertEqual(
                 res.returncode,
                 0,
-                f"bash -n failed for {sh_file.name}: {res.stderr}",
+                f"bash -n failed for {sh_file.name}: {res.stderr.decode('utf-8', errors='replace')}",
             )
 
     def test_no_hardcoded_local_machine_paths(self) -> None:
