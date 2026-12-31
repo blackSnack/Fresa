@@ -1258,9 +1258,40 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     result: @escaping FlutterResult
   ) {
     registerExtraction(extractionId)
+    var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    let endBgTask: () -> Void = {
+      DispatchQueue.main.async {
+        if bgTaskId != .invalid {
+          let idToEnd = bgTaskId
+          bgTaskId = .invalid
+          UIApplication.shared.endBackgroundTask(idToEnd)
+        }
+      }
+    }
+    bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "echo.clip.extract") { [weak self] in
+      self?.expireExtractionInBackground(extractionId)
+      if bgTaskId != .invalid {
+        let idToEnd = bgTaskId
+        bgTaskId = .invalid
+        UIApplication.shared.endBackgroundTask(idToEnd)
+      }
+    }
     DispatchQueue.global(qos: .userInitiated).async {
       defer {
         self.finishExtraction(extractionId)
+        endBgTask()
+      }
+      if self.isExtractionBackgroundExpired(extractionId) {
+        DispatchQueue.main.async {
+          result(
+            FlutterError(
+              code: "BACKGROUND_EXPIRED",
+              message: "锁屏或后台时间过长，切片保存已中止，请返回后重试",
+              details: nil
+            )
+          )
+        }
+        return
       }
       if self.isExtractionCancelled(extractionId) {
         DispatchQueue.main.async {
@@ -1328,6 +1359,19 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       }
 
       let encodeStartTime = CFAbsoluteTimeGetCurrent()
+
+      if self.isExtractionBackgroundExpired(extractionId) {
+        DispatchQueue.main.async {
+          result(
+            FlutterError(
+              code: "BACKGROUND_EXPIRED",
+              message: "锁屏或后台时间过长，切片保存已中止，请返回后重试",
+              details: nil
+            )
+          )
+        }
+        return
+      }
 
       if self.isExtractionCancelled(extractionId) {
         DispatchQueue.main.async {
@@ -1402,11 +1446,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
             return false
           }
           waitTicks += 1
-          if waitTicks > 2000 { // 10s guard preventing background thread hang
+          if waitTicks > 10000 { // 10s guard preventing background thread hang
             writeFailed = true
             return false
           }
-          Thread.sleep(forTimeInterval: 0.005)
+          Thread.sleep(forTimeInterval: 0.001)
         }
         guard let sb = Self.makePcmSampleBuffer(
           samples: chunk,
@@ -1452,33 +1496,44 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           }
           defer { try? inFh.close() }
           let frameBytes = channels * 2
-          let chunkBytes = 4096 * frameBytes
+          let chunkBytes = 32768 * frameBytes
           var carry = Data()
+          var combined = Data()
+          combined.reserveCapacity(chunkBytes + frameBytes)
           while cursorFrames < maxTotalFrames {
             if self.isExtractionCancelled(extractionId) { break }
-            let raw = inFh.readData(ofLength: chunkBytes)
-            if raw.isEmpty { break }
-            var combined = carry
-            combined.append(raw)
-            let usableFrames = combined.count / frameBytes
-            let usableBytes = usableFrames * frameBytes
-            carry = usableBytes < combined.count ? combined.subdata(in: usableBytes..<combined.count) : Data()
-            if usableFrames == 0 { continue }
-            let sampleCount = usableFrames * channels
-            var samples = [Int16](repeating: 0, count: sampleCount)
-            _ = samples.withUnsafeMutableBufferPointer { dst in
-              combined.copyBytes(
-                to: dst,
-                from: combined.startIndex..<(combined.startIndex + usableBytes)
+            let okChunk = autoreleasepool { () -> Bool in
+              let raw = inFh.readData(ofLength: chunkBytes)
+              if raw.isEmpty { return false }
+              combined.removeAll(keepingCapacity: true)
+              if !carry.isEmpty {
+                combined.append(carry)
+                carry.removeAll(keepingCapacity: true)
+              }
+              combined.append(raw)
+              let usableFrames = combined.count / frameBytes
+              let usableBytes = usableFrames * frameBytes
+              if usableBytes < combined.count {
+                carry.append(combined.subdata(in: usableBytes..<combined.count))
+              }
+              if usableFrames == 0 { return true }
+              let sampleCount = usableFrames * channels
+              var samples = [Int16](repeating: 0, count: sampleCount)
+              _ = samples.withUnsafeMutableBufferPointer { dst in
+                combined.copyBytes(
+                  to: dst,
+                  from: combined.startIndex..<(combined.startIndex + usableBytes)
+                )
+              }
+              Self.applyGainAndLimiter(
+                samples: &samples,
+                gainDb: gainDb,
+                preventClipping: preventClipping,
+                peakLimited: &peakLimited
               )
+              return appendSamples(samples)
             }
-            Self.applyGainAndLimiter(
-              samples: &samples,
-              gainDb: gainDb,
-              preventClipping: preventClipping,
-              peakLimited: &peakLimited
-            )
-            if !appendSamples(samples) { break }
+            if !okChunk { break }
           }
         } else {
           guard let (reader, out) = self.openPcmReader(
@@ -1535,6 +1590,21 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
             return
           }
         }
+      }
+
+      if self.isExtractionBackgroundExpired(extractionId) {
+        writer.cancelWriting()
+        try? FileManager.default.removeItem(at: outUrl)
+        DispatchQueue.main.async {
+          result(
+            FlutterError(
+              code: "BACKGROUND_EXPIRED",
+              message: "锁屏或后台时间过长，切片保存已中止，请返回后重试",
+              details: nil
+            )
+          )
+        }
+        return
       }
 
       if self.isExtractionCancelled(extractionId) {

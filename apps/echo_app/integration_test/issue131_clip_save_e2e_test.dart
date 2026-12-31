@@ -166,7 +166,8 @@ Future<({
   Map<String, String> authHeaders,
   void Function(bool stall) setStall,
   void Function() releaseStalled,
-})> _startMockWebDavServer(Uint8List mediaBytes) async {
+})> _startMockWebDavServer(File mediaFile) async {
+  final mediaLength = await mediaFile.length();
   final expectedAuth =
       'Basic ${base64Encode(utf8.encode('echo_user:echo_secret_131'))}';
   var stallRequests = false;
@@ -198,35 +199,38 @@ Future<({
     req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
     if (req.method == 'HEAD') {
       req.response.statusCode = HttpStatus.ok;
-      req.response.headers.contentLength = mediaBytes.length;
+      req.response.headers.contentLength = mediaLength;
       await req.response.close();
       return;
     }
     final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+    var safeStart = 0;
+    var safeEnd = mediaLength - 1;
     if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
       final spec = rangeHeader.substring('bytes='.length).split(',').first.trim();
       final parts = spec.split('-');
       final start = int.tryParse(parts[0]) ?? 0;
       final end = parts.length > 1 && parts[1].isNotEmpty
-          ? (int.tryParse(parts[1]) ?? (mediaBytes.length - 1))
-          : (mediaBytes.length - 1);
-      final safeStart = start.clamp(0, mediaBytes.length - 1);
-      final safeEnd = end.clamp(safeStart, mediaBytes.length - 1);
-      final slice = Uint8List.sublistView(mediaBytes, safeStart, safeEnd + 1);
+          ? (int.tryParse(parts[1]) ?? (mediaLength - 1))
+          : (mediaLength - 1);
+      safeStart = start.clamp(0, mediaLength - 1);
+      safeEnd = end.clamp(safeStart, mediaLength - 1);
       req.response.statusCode = HttpStatus.partialContent;
       req.response.headers.set(
         HttpHeaders.contentRangeHeader,
-        'bytes $safeStart-$safeEnd/${mediaBytes.length}',
+        'bytes $safeStart-$safeEnd/$mediaLength',
       );
-      req.response.headers.contentLength = slice.length;
-      req.response.add(slice);
-      await req.response.close();
-      return;
+    } else {
+      req.response.statusCode = HttpStatus.ok;
     }
-    req.response.statusCode = HttpStatus.ok;
-    req.response.headers.contentLength = mediaBytes.length;
-    req.response.add(mediaBytes);
-    await req.response.close();
+    req.response.headers.contentLength = safeEnd - safeStart + 1;
+    req.response.bufferOutput = false;
+    try {
+      await req.response.addStream(mediaFile.openRead(safeStart, safeEnd + 1));
+      await req.response.close();
+    } catch (_) {
+      // Client closed the range request early after reading header/Cues/segment.
+    }
   });
 
   final base = 'http://127.0.0.1:${server.port}';
@@ -516,7 +520,7 @@ void main() {
       );
       await localMkvFile.writeAsBytes(sourceBytes, flush: true);
 
-      final webdav = await _startMockWebDavServer(sourceBytes);
+      final webdav = await _startMockWebDavServer(localMkvFile);
       addTearDown(() async {
         await webdav.server.close(force: true);
       });
@@ -713,92 +717,88 @@ void main() {
 
         beforeTapConfirm?.call();
 
-        // Tap "保存".
+        // Tap "保存" -> modal MUST dismiss immediately (non-blocking enqueue).
+        final coordinator =
+            root.container.read(clipSaveCoordinatorProvider)!;
+        final outcomes = <ClipSaveOutcome>[];
+        final outcomeSub = coordinator.outcomes.listen(outcomes.add);
+        final confirmSw = Stopwatch()..start();
         await tester.tap(
           find.byKey(const ValueKey<String>('trim_confirm_btn')),
         );
-        await _guardedPump(tester, const Duration(milliseconds: 50));
+        await _pumpUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey<String>('trim_save_modal'))
+              .evaluate()
+              .isEmpty,
+          timeout: const Duration(seconds: 5),
+        );
+        final perceivedCloseMs = confirmSw.elapsedMilliseconds;
         // ignore: avoid_print
-        print('[E131]   -> confirm_tapped (${request.sourceScheme})');
+        print(
+          '[E131]   -> confirm_tapped (${request.sourceScheme}) '
+          'perceivedCloseMs=$perceivedCloseMs',
+        );
         _e131Phase =
             'extraction_in_flight(${request.sourceScheme}:$expectedTitle)';
 
-        // Simulate iPhone keyboard sliding down while extraction is in flight.
+        // Simulate iPhone keyboard sliding down while extraction runs in background.
         viewInsetsBottom.value = 0.0;
         await _pumpFrames(tester, count: 4);
 
-        if (cancelInFlight) {
-          expect(
-            find.byKey(const ValueKey<String>('trim_save_modal')),
-            findsOneWidget,
-          );
-          await tester.tap(
-            find.byKey(const ValueKey<String>('trim_cancel_btn')),
-          );
-          await _pumpUntil(
-            tester,
-            () => find
-                .byKey(const ValueKey<String>('trim_save_modal'))
-                .evaluate()
-                .isEmpty,
-            timeout: const Duration(seconds: 5),
-          );
-          expect(
-            find.byKey(const ValueKey<String>('trim_save_modal')),
-            findsNothing,
-          );
-          return;
-        }
+        try {
+          if (cancelInFlight) {
+            coordinator.cancelAll(
+              'e2e_cancel_in_flight',
+              true,
+            );
+            await coordinator.waitForIdle().timeout(const Duration(seconds: 15));
+            expect(outcomes, isNotEmpty);
+            expect(outcomes.last.isCancelled, isTrue);
+            return;
+          }
 
-        if (expectSuccess) {
+          // Wait for actual background extraction + atomic DB commit.
           await _pumpUntil(
             tester,
-            () => find
-                .byKey(const ValueKey<String>('trim_save_modal'))
-                .evaluate()
-                .isEmpty,
+            () => outcomes.isNotEmpty,
             timeout: const Duration(seconds: 45),
           );
-          expect(
-            find.byKey(const ValueKey<String>('clipper_status_text')),
-            findsNothing,
-            reason: 'Expected clip save to succeed without modal error text',
-          );
-          expect(
-            find.byKey(const ValueKey<String>('trim_save_modal')),
-            findsNothing,
-          );
+          expect(outcomes, isNotEmpty);
+          final outcome = outcomes.last;
           // ignore: avoid_print
-          print('[E131]   -> save_done (${request.sourceScheme})');
-          _e131Phase = 'post_save';
-        } else {
-          await _pumpUntil(
-            tester,
-            () => find
-                .byKey(const ValueKey<String>('clipper_status_text'))
-                .evaluate()
-                .isNotEmpty,
-            timeout: const Duration(seconds: 30),
+          print(
+            '[E131]   -> bg_done (${request.sourceScheme}) '
+            'status=${outcome.status.name} perceivedCloseMs=$perceivedCloseMs '
+            'workMs=${outcome.workElapsedMs} totalMs=${outcome.totalElapsedMs}',
           );
-          final errText = tester
-              .widget<Text>(
-                find.byKey(const ValueKey<String>('clipper_status_text')),
-              )
-              .data!;
-          expect(errText, isNot('保存切片失败，请重试'));
-          expect(errText, isNotEmpty);
-          // Dismiss error modal cleanly.
-          await tester.tap(
-            find.byKey(const ValueKey<String>('trim_cancel_btn')),
-          );
-          await _pumpUntil(
-            tester,
-            () => find
-                .byKey(const ValueKey<String>('trim_save_modal'))
-                .evaluate()
-                .isEmpty,
-            timeout: const Duration(seconds: 5),
-          );
+          if (expectSuccess) {
+            expect(
+              outcome.isSuccess,
+              isTrue,
+              reason:
+                  'Expected background clip save to succeed, got ${outcome.status} (${outcome.error})',
+            );
+            if (Platform.isWindows) {
+              expect(
+                outcome.totalElapsedMs,
+                lessThanOrEqualTo(3000),
+                reason:
+                    'Windows #131 SLA: save must finish & persist within 3000ms (actual=${outcome.totalElapsedMs}ms, scheme=${request.sourceScheme})',
+              );
+            }
+            // ignore: avoid_print
+            print('[E131]   -> save_done (${request.sourceScheme})');
+            _e131Phase = 'post_save';
+          } else {
+            expect(outcome.isFailure, isTrue);
+            expect(outcome.error, isNotNull);
+            expect(outcome.error!.message, isNot('保存切片失败，请重试'));
+            expect(outcome.error!.message, isNotEmpty);
+          }
+        } finally {
+          await outcomeSub.cancel();
         }
       }
 

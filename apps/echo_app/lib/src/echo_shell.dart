@@ -44,6 +44,8 @@ class _EchoShellState extends ConsumerState<EchoShell>
       GlobalKey<_LibraryTabHostState>();
   StreamSubscription<LanguageChangedEvent>? _langSub;
   StreamSubscription<ClipCreatedEvent>? _clipSub;
+  StreamSubscription<ClipSaveOutcome>? _clipSaveOutcomeSub;
+  ClipSaveOutcome? _deferredClipSaveOutcome;
   StreamSubscription<FlashcardSavedEvent>? _flashcardSavedSub;
   StreamSubscription<MediaDetachedEvent>? _detachSub;
   StreamSubscription<FlashcardReviewedEvent>? _reviewSub;
@@ -130,7 +132,9 @@ class _EchoShellState extends ConsumerState<EchoShell>
     });
     unawaited(_logger.info('[SMB_DIAG] shell_init session=$_shellSessionId'));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_hydrateSavedAudioOutputRouting());
+      if (!mounted) return;
+      unawaited(_hydrateSavedAudioOutputRouting());
+      unawaited(ref.read(clipSaveCoordinatorProvider)?.recoverPendingTasks());
     });
     final bus = ref.read(domainEventBusProvider);
     _langSub = bus.on<LanguageChangedEvent>().listen((event) {
@@ -157,6 +161,10 @@ class _EchoShellState extends ConsumerState<EchoShell>
       ref.read(flashcardRefreshTickProvider.notifier).state++;
       ref.read(dictationRefreshTickProvider.notifier).state++;
     });
+    _clipSaveOutcomeSub =
+        ref.read(clipSaveCoordinatorProvider)?.outcomes.listen(
+              _handleClipSaveOutcome,
+            );
     _flashcardSavedSub = bus.on<FlashcardSavedEvent>().listen((event) {
       if (!mounted) return;
       if (event.libraryId != ref.read(activeStudyLibraryIdProvider)) return;
@@ -337,6 +345,32 @@ class _EchoShellState extends ConsumerState<EchoShell>
     }
   }
 
+  void _handleClipSaveOutcome(ClipSaveOutcome outcome) {
+    if (!mounted) return;
+    if (outcome.isCancelled) return;
+    if (_isAppBackgrounded) {
+      // Defer toast until foreground resume so transient notifications are not
+      // lost while the screen is locked or app is backgrounded (#131).
+      _deferredClipSaveOutcome = outcome;
+      return;
+    }
+    _showClipSaveOutcomeToast(outcome);
+  }
+
+  void _showClipSaveOutcomeToast(ClipSaveOutcome outcome) {
+    if (!mounted) return;
+    if (outcome.isSuccess) {
+      showEchoToast(context, '已保存切片：${outcome.title}');
+    } else if (outcome.isFailure) {
+      final msg = outcome.error?.message.trim();
+      showEchoToast(
+        context,
+        (msg == null || msg.isEmpty) ? '切片保存失败，请重试' : '切片保存失败：$msg',
+        isError: true,
+      );
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final isBackground = state == AppLifecycleState.paused ||
@@ -389,6 +423,13 @@ class _EchoShellState extends ConsumerState<EchoShell>
           ),
     );
     if (state == AppLifecycleState.resumed) {
+      final deferredClip = _deferredClipSaveOutcome;
+      _deferredClipSaveOutcome = null;
+      if (deferredClip != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _showClipSaveOutcomeToast(deferredClip);
+        });
+      }
       _resetLoopbackAutoRecoveryBudget();
       final wasBackgrounded = _backgroundedWithProxy;
       final hadPendingError = _pendingLoopbackErrorRecovery;
@@ -723,6 +764,7 @@ class _EchoShellState extends ConsumerState<EchoShell>
     _playbackRegistry.detach(_readActivePlaybackSnapshot);
     unawaited(_langSub?.cancel());
     unawaited(_clipSub?.cancel());
+    unawaited(_clipSaveOutcomeSub?.cancel());
     unawaited(_flashcardSavedSub?.cancel());
     unawaited(_detachSub?.cancel());
     unawaited(_reviewSub?.cancel());
@@ -1575,9 +1617,20 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   void releaseActiveProxyUri() {
     final uri = _activeProxyUri;
     _activeProxyUri = null;
-    if (uri != null) {
-      _streamProxy.unregister(uri);
+    if (uri == null) return;
+    final coordinator = ref.read(clipSaveCoordinatorProvider);
+    final uriText = uri.toString();
+    if (coordinator != null && coordinator.hasInFlightForSourceUri(uriText)) {
+      // Keep the loopback proxy entry registered until any in-flight
+      // background clip save referencing it finishes (#131).
+      unawaited(
+        coordinator.waitForSourceUriIdle(uriText).then((_) {
+          _streamProxy.unregister(uri);
+        }),
+      );
+      return;
     }
+    _streamProxy.unregister(uri);
   }
 
   void updateTrackedProxyUri(
@@ -1993,6 +2046,22 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     );
     if (mode == null || !mounted) return;
 
+    final coordinator = ref.read(clipSaveCoordinatorProvider);
+    final activeLibraryId = ref.read(activeStudyLibraryIdProvider);
+    if (coordinator != null &&
+        coordinator.deferDeleteIfInFlight(
+          libraryId: activeLibraryId,
+          mediaId: mediaId,
+          mode: mode,
+        )) {
+      setState(() => _selectedMediaId = null);
+      showEchoToast(
+        context,
+        '已安排移除，当前切片保存完成后自动释放（原始本地文件未受影响）',
+      );
+      return;
+    }
+
     final delRes = await service.deleteMedia(mediaId: mediaId, mode: mode);
     if (!mounted) return;
     delRes.fold(
@@ -2030,6 +2099,27 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       isSeries: true,
     );
     if (mode == null || !mounted) return;
+
+    final coordinator = ref.read(clipSaveCoordinatorProvider);
+    final activeLibraryId = ref.read(activeStudyLibraryIdProvider);
+    final episodeIds = detailRes.valueOrNull?.episodes
+            .map((e) => e.id)
+            .toList(growable: false) ??
+        const <String>[];
+    if (coordinator != null &&
+        coordinator.deferSeriesDeleteIfInFlight(
+          libraryId: activeLibraryId,
+          containerId: containerId,
+          episodeIds: episodeIds,
+          mode: mode,
+        )) {
+      setState(() => _selectedContainerId = null);
+      showEchoToast(
+        context,
+        '已安排移除剧集，当前切片保存完成后自动释放（原始本地文件未受影响）',
+      );
+      return;
+    }
 
     final delRes =
         await service.deleteSeries(containerId: containerId, mode: mode);

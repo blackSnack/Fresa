@@ -14,6 +14,7 @@ import 'package:riverpod/riverpod.dart';
 
 import 'audio_track_session_controller.dart';
 import 'blind_gloss_view_model.dart';
+import 'clip_save_coordinator.dart';
 import 'clip_use_case.dart';
 import 'player_models.dart';
 import 'player_subtitle_ops.dart';
@@ -1037,6 +1038,49 @@ final audioExtractorProvider = Provider<AudioExtractor>(
 /// overridden at the composition root (`apps/echo_app`) against
 /// [AudioExtractionPort] and [LearningRecordPort] (#124 §5, #154).
 final clipUseCaseProvider = Provider<ClipUseCase?>((ref) => null);
+
+/// Optional diagnostic sink for [ClipSaveCoordinator] (wired to [EchoLogger]
+/// in `apps/echo_app` so `feature_player` stays decoupled from concrete logs).
+final clipSaveDiagnosticSinkProvider =
+    Provider<void Function(String line)?>((ref) => null);
+
+/// Optional durable task store for crash-recoverable clip saves (#131).
+final clipSaveTaskStoreProvider = Provider<ClipSaveTaskStore?>((ref) => null);
+
+/// Optional source resolver for recovering pending clip saves after restart (#131).
+final clipSaveSourceResolverProvider =
+    Provider<ClipSaveSourceResolver?>((ref) => null);
+
+/// Optional deferred in-app SmartDelete executor invoked strictly after all
+/// in-flight clip saves for a media item finish or cancel (#131).
+final clipSaveDeferredDeleteExecutorProvider =
+    Provider<ClipSaveDeferredDeleteExecutor?>((ref) => null);
+
+/// Optional deferred in-app series SmartDelete executor (#131).
+final clipSaveDeferredSeriesDeleteExecutorProvider =
+    Provider<ClipSaveDeferredSeriesDeleteExecutor?>((ref) => null);
+
+/// App-scoped single-worker background FIFO coordinator for durable,
+/// non-blocking clip saving (#131). Intentionally non-`autoDispose` so
+/// queued/running saves finish cleanly even after the user exits the player
+/// or switches media.
+final clipSaveCoordinatorProvider = Provider<ClipSaveCoordinator?>((ref) {
+  final useCase = ref.watch(clipUseCaseProvider);
+  if (useCase == null) return null;
+  final coordinator = ClipSaveCoordinator(
+    useCase: useCase,
+    taskStore: ref.watch(clipSaveTaskStoreProvider),
+    sourceResolver: ref.watch(clipSaveSourceResolverProvider),
+    deferredDeleteExecutor: ref.watch(clipSaveDeferredDeleteExecutorProvider),
+    deferredSeriesDeleteExecutor:
+        ref.watch(clipSaveDeferredSeriesDeleteExecutorProvider),
+    onDiagnostic: ref.watch(clipSaveDiagnosticSinkProvider),
+  );
+  ref.onDispose(() {
+    unawaited(coordinator.dispose());
+  });
+  return coordinator;
+});
 
 /// Pure-Dart use case persisting subtitle cues from Single-Sentence Study as
 /// real `subtitle` flashcards (#137), overridden at the composition root.

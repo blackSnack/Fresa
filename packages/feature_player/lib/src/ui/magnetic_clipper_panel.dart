@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/clip_save_coordinator.dart';
 import '../application/clip_use_case.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
@@ -906,10 +907,81 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     );
   }
 
+  Future<Result<ClipSaveTicket, EchoError>> _enqueueClipSave({
+    required String rawTitle,
+    required ClipSaveCoordinator coordinator,
+    required StudyLibraryId originLibraryId,
+    required PlayerLaunchRequest request,
+    required PlayerClipSelection selection,
+    required PlayerCueItem? activeCue,
+    required AudioTrackConfig? trackConfig,
+    required String? activeTrackId,
+  }) {
+    final scheme = MediaSourceScheme.tryParse(request.sourceScheme);
+    if (scheme == null) {
+      return Future<Result<ClipSaveTicket, EchoError>>.value(
+        Err<ClipSaveTicket, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '不支持的媒体来源协议：${request.sourceScheme}',
+          ),
+        ),
+      );
+    }
+    final effectiveUri = request.playableUri;
+    final sourceRes = MediaSourceHandle.create(
+      uri: effectiveUri,
+      scheme: scheme,
+      httpHeaders: request.httpHeaders ?? const <String, String>{},
+      bookmarkRef: MediaSourceHandle.isManagedLocalReference(effectiveUri)
+          ? effectiveUri
+          : null,
+    );
+    if (sourceRes.isErr) {
+      return Future<Result<ClipSaveTicket, EchoError>>.value(
+        Err<ClipSaveTicket, EchoError>(sourceRes.errorOrNull!),
+      );
+    }
+    final title = rawTitle.trim().isEmpty ? '精听切片' : rawTitle.trim();
+    final segments = collectIntersectingClipSegments(
+      cues: request.cues,
+      startMs: selection.startMs,
+      endMs: selection.endMs,
+    );
+    final fallbackTranscript =
+        request.cues.isEmpty ? (activeCue?.text ?? '').trim() : '';
+    final fallbackTranslation =
+        request.cues.isEmpty ? (activeCue?.translation ?? '').trim() : '';
+    final transcriptText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinOriginalText(segments)
+        : fallbackTranscript;
+    final translationText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinTranslationText(segments)
+        : fallbackTranslation;
+    return coordinator.enqueue(
+      CreateClipCommand(
+        libraryId: originLibraryId,
+        mediaId: request.mediaId,
+        source: sourceRes.valueOrNull!,
+        title: title,
+        startMs: selection.startMs,
+        endMs: selection.endMs,
+        transcriptText: transcriptText,
+        translationText: translationText,
+        segments: segments,
+        audioTrackId: activeTrackId,
+        delayMs: trackConfig?.delayMs ?? 0,
+        gainDb: trackConfig?.gainDb ?? 0,
+        preventClipping: true,
+      ),
+    );
+  }
+
   Future<void> _openSaveModal() async {
     // Capture provider-backed dependencies and immutable clip inputs up front
     // so saving remains immune to underlying layout/keyboard remounts (#131).
     final capturedUseCase = ref.read(clipUseCaseProvider);
+    final capturedCoordinator = ref.read(clipSaveCoordinatorProvider);
     final capturedTrackConfig = ref.read(playerActiveAudioTrackConfigProvider);
     final capturedActiveTrackId = capturedTrackConfig?.trackId ??
         _mediaEngine?.currentState.activeAudioTrackId;
@@ -938,6 +1010,39 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         builder: (modalContext) => TrimSaveModal(
           initialName: initialName,
           applyPhoneSafeBottom: true,
+          onEnqueueSave: capturedCoordinator == null
+              ? null
+              : (name) => _enqueueClipSave(
+                    rawTitle: name,
+                    coordinator: mounted
+                        ? (ref.read(clipSaveCoordinatorProvider) ??
+                            capturedCoordinator)
+                        : capturedCoordinator,
+                    originLibraryId:
+                        mounted ? _originLibraryId : capturedOriginLibraryId,
+                    request: mounted ? widget.request : capturedRequest,
+                    selection: mounted ? _selection : capturedSelection,
+                    activeCue: mounted ? widget.activeCue : capturedActiveCue,
+                    trackConfig: mounted
+                        ? ref.read(playerActiveAudioTrackConfigProvider)
+                        : capturedTrackConfig,
+                    activeTrackId: mounted
+                        ? (ref
+                                .read(playerActiveAudioTrackConfigProvider)
+                                ?.trackId ??
+                            _mediaEngine?.currentState.activeAudioTrackId)
+                        : capturedActiveTrackId,
+                  ),
+          onEnqueued: () {
+            // Return immediately to the player without claiming persistence
+            // has already completed; EchoShell surfaces post-commit / failure
+            // notifications strictly after the background transaction settles.
+            if (mounted) {
+              _closePanel();
+            } else {
+              capturedOnClose();
+            }
+          },
           onSave: (name) => _executeClipSave(
             rawTitle: name,
             useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
@@ -1652,6 +1757,8 @@ class TrimSaveModal extends StatefulWidget {
     required this.initialName,
     required this.onSave,
     this.onSaveWithCancel,
+    this.onEnqueueSave,
+    this.onEnqueued,
     this.saveTimeout = const Duration(seconds: 70),
     this.applyPhoneSafeBottom = false,
   });
@@ -1663,6 +1770,14 @@ class TrimSaveModal extends StatefulWidget {
     CancelToken cancelToken,
     void Function(TaskProgress) onProgress,
   )? onSaveWithCancel;
+
+  /// Non-blocking enqueue callback (#131). When provided, confirm validates,
+  /// deduplicates, and durably persists the task record before returning; on
+  /// `Ok`, the modal dismisses immediately without cancelling the background
+  /// task and invokes [onEnqueued].
+  final FutureOr<Result<ClipSaveTicket, EchoError>> Function(String name)?
+      onEnqueueSave;
+  final VoidCallback? onEnqueued;
   final Duration saveTimeout;
 
   /// When true, applies bottom safe-area padding directly inside the modal
@@ -1680,6 +1795,7 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
       TextEditingController(text: widget.initialName);
   CancelToken? _cancelToken;
   bool _saving = false;
+  bool _enqueuing = false;
   double? _progress;
   String? _error;
 
@@ -1724,10 +1840,38 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _enqueuing) return;
     // Stop EditableText's cursor activity while persistence and the sheet
     // dismissal are in flight; this keeps save deterministic in widget tests.
     FocusScope.of(context).unfocus();
+
+    final enqueueSave = widget.onEnqueueSave;
+    if (enqueueSave != null) {
+      _enqueuing = true;
+      final confirmSw = Stopwatch()..start();
+      Result<ClipSaveTicket, EchoError> enqueueRes;
+      try {
+        enqueueRes = await enqueueSave(_controller.text);
+      } catch (e) {
+        _enqueuing = false;
+        _resetSaveError(_classifyUnexpectedSaveError(e));
+        return;
+      }
+      _enqueuing = false;
+      if (enqueueRes.isErr) {
+        _resetSaveError(enqueueRes.errorOrNull!.message);
+        return;
+      }
+      debugPrint(
+        '[E131_SAVE_UI] task=${enqueueRes.valueOrNull!.taskId} '
+        'perceivedCloseMs=${confirmSw.elapsedMilliseconds}',
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onEnqueued?.call();
+      return;
+    }
+
     final token = CancelToken();
     setState(() {
       _cancelToken = token;

@@ -388,6 +388,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
       final isRemote = _isRemoteSource(request.source);
       final localized = switch (e.code) {
         'CANCELLED' => '音频剥离已取消',
+        'BACKGROUND_EXPIRED' => '锁屏或后台时间过长，切片保存已中止，请返回后重试',
         'SOURCE_OPEN_FAILED' || 'MPV_LOAD_FAILED' =>
           isRemote ? '无法连接远程媒体源进行音频剥离，请检查网络后重试' : '无法打开源媒体文件进行音频剥离',
         'OPEN_TIMEOUT' => '连接媒体源超时，无法提取切片音频，请重试',
@@ -401,7 +402,7 @@ final class PlatformAudioExtractionAdapter implements AudioExtractionPort {
         _ => e.message ?? '音频切片导出失败',
       };
       final errorCode = switch (e.code) {
-        'CANCELLED' => EchoErrorCode.cancelled,
+        'CANCELLED' || 'BACKGROUND_EXPIRED' => EchoErrorCode.cancelled,
         'INVALID_ARGS' => EchoErrorCode.invalidInput,
         'OPEN_TIMEOUT' ||
         'MPV_SEEK_TIMEOUT' ||
