@@ -1106,6 +1106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Download verified release artifacts & E2E summary
         uses: actions/download-artifact@v4
         with:
@@ -1129,32 +1131,13 @@ jobs:
           test -s "$ios_ipa" || { echo "::error::Missing required iOS release asset: $ios_ipa"; exit 1; }
           test -s "dist/ios_gate_summary.json" || { echo "::error::Missing verified iOS E2E gate summary"; exit 1; }
           (cd dist && sha256sum "EchoSpeak-${tag}-windows-x64.zip" "EchoSpeak-${tag}-ios-unsigned.ipa" > SHA256SUMS.txt)
-          prev_tag="$(git tag --list 'v*' --sort=-v:refname | awk -v cur="$tag" '$0 != cur {print; exit}')"
-          range_spec="${prev_tag:+${prev_tag}..}${CHECKOUT_SHA}"
-          python3 - "$range_spec" "dist/release_changes.json" <<'PYEOF'
-          import json, re, subprocess, sys
-          range_spec, out_path = sys.argv[1], sys.argv[2]
-          raw = subprocess.check_output(
-              ["git", "log", "--no-color", "--format=%s", range_spec],
-              text=True,
-          )
-          items = []
-          for line in raw.splitlines():
-              title = line.strip()
-              if not title:
-                  continue
-              m = re.search(r"\(#(\d+)\)\s*$", title)
-              ref = f"#{m.group(1)}" if m else ""
-              clean = re.sub(r"\s*\(#\d+\)\s*$", "", title).strip() if m else title
-              items.append({"title": clean, "labels": [], "ref": ref})
-          if not items:
-              raise SystemExit(f"No commits found for release notes range: {range_spec}")
-          with open(out_path, "w", encoding="utf-8") as fh:
-              json.dump(items, fh, ensure_ascii=False, indent=2)
-          PYEOF
+          python3 tool/ci/release_notes.py collect-git-changes \
+            --repo-root "." \
+            --tag "$tag" \
+            --target-sha "$CHECKOUT_SHA" \
+            --out "dist/release_changes.json"
           python3 tool/ci/release_notes.py generate \
             --tag "$tag" \
-            --prev-tag "$prev_tag" \
             --changes-json "dist/release_changes.json" \
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \

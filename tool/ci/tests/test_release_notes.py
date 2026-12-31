@@ -491,5 +491,75 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertEqual(rc_bad, 1)
 
 
+        self.assertEqual(rc_bad, 1)
+
+    def test_select_previous_release_tag_skips_future_prerelease_and_non_ancestor(self) -> None:
+        tags = ["v0.2.0-alpha.1", "v0.2.7", "v0.2.8", "v0.2.9-rc.1", "v0.2.9", "v0.2.10", "v0.3.0"]
+        ancestors = {"v0.2.7", "v0.2.8"}
+        # Re-releasing v0.2.9 when v0.2.10/v0.3.0 exist MUST select v0.2.8.
+        self.assertEqual(
+            rn.select_previous_release_tag(
+                tags, current_tag="v0.2.9", is_ancestor_fn=lambda t: t in ancestors
+            ),
+            "v0.2.8",
+        )
+        # If v0.2.8 is not an ancestor, falls back to reachable v0.2.7.
+        self.assertEqual(
+            rn.select_previous_release_tag(
+                tags, current_tag="v0.2.9", is_ancestor_fn=lambda t: t == "v0.2.7"
+            ),
+            "v0.2.7",
+        )
+        # Genuine first release returns empty string.
+        self.assertEqual(
+            rn.select_previous_release_tag(
+                ["v0.1.0"], current_tag="v0.1.0", is_ancestor_fn=lambda _: True
+            ),
+            "",
+        )
+
+    def test_parse_commit_entry_handles_merge_pr_header_and_internal_merges(self) -> None:
+        merge_pr = rn.parse_commit_entry(
+            "Merge PR #345: F2 integration combining #342 (#334), #343 (#263), and #344 (#131)"
+        )
+        self.assertIsNotNone(merge_pr)
+        assert merge_pr is not None
+        self.assertEqual(merge_pr["ref"], "#345")
+        self.assertIn("integration-pr", merge_pr["labels"])
+        self.assertIsNone(rn.parse_commit_entry("Merge branch 'pr-344' into feat/f2-integration"))
+        self.assertIsNone(rn.parse_commit_entry("Merge remote-tracking branch 'origin/master' into foo"))
+
+        normal = rn.parse_commit_entry("fix(player): sync clipper playhead (#341)")
+        self.assertEqual(normal, {"title": "fix(player): sync clipper playhead", "labels": [], "ref": "#341"})
+
+    def test_resolve_git_changes_fails_closed_on_shallow_and_reads_real_v028_v029_range(self) -> None:
+        import subprocess
+        from unittest.mock import patch
+
+        with patch.object(subprocess, "check_output", return_value="true\n"):
+            with self.assertRaisesRegex(ValueError, "Shallow checkout"):
+                rn.resolve_git_changes(
+                    repo_root=Path("."),
+                    current_tag="v0.2.9",
+                    target_sha="HEAD",
+                )
+
+        # Real repo dry-run on v0.2.8..v0.2.9 when full history & tags are available.
+        repo_root = Path(__file__).resolve().parents[3]
+        shallow = subprocess.check_output(
+            ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
+            text=True,
+        ).strip()
+        if shallow == "false":
+            prev_tag, items = rn.resolve_git_changes(
+                repo_root=repo_root,
+                current_tag="v0.2.9",
+                target_sha="v0.2.9",
+            )
+            self.assertEqual(prev_tag, "v0.2.8")
+            self.assertTrue(any(it["ref"] == "#345" for it in items))
+            self.assertFalse(any(it["ref"] == "#131" and "F2 integration" in it["title"] for it in items))
+
+
 if __name__ == "__main__":
     unittest.main()

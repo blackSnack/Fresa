@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -319,6 +320,136 @@ def build_manifest_and_notes(
     return manifest, notes_md
 
 
+def _parse_version_tuple(tag: str) -> Optional[Tuple[int, ...]]:
+    m = re.match(r"^v(\d+(?:\.\d+)*)$", tag.strip())
+    if not m:
+        return None
+    return tuple(int(part) for part in m.group(1).split("."))
+
+
+def select_previous_release_tag(
+    tags: Sequence[str],
+    *,
+    current_tag: str,
+    is_ancestor_fn: Any,
+) -> str:
+    """Selects the highest reachable stable release tag strictly older than `current_tag`.
+
+    Ignores prerelease tags (`-`), non-numeric tags, future tags (> current_tag),
+    and non-ancestor tags so re-releasing an older tag never picks the wrong range.
+    """
+    cur_ver = _parse_version_tuple(current_tag)
+    candidates: List[Tuple[Tuple[int, ...], str]] = []
+    for raw in tags:
+        t = raw.strip()
+        if not t or t == current_tag or "-" in t:
+            continue
+        ver = _parse_version_tuple(t)
+        if ver is None:
+            continue
+        if cur_ver is not None and ver >= cur_ver:
+            continue
+        if not is_ancestor_fn(t):
+            continue
+        candidates.append((ver, t))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return candidates[0][1]
+
+
+def _is_internal_merge_subject(subject: str) -> bool:
+    low = subject.strip().lower()
+    return bool(
+        re.match(r"^(merge branch '|merge remote-tracking branch )", low)
+    )
+
+
+def parse_commit_entry(subject: str) -> Optional[Dict[str, Any]]:
+    """Parses a single git commit subject into a release-notes change item.
+
+    Recognizes `Merge PR #NNN: ...` headers BEFORE inspecting trailing `(#NNN)`
+    issue references so `Merge PR #345: ... (#131)` gets `ref='#345'`, not `'#131'`.
+    """
+    clean = subject.strip()
+    if not clean:
+        return None
+    if _is_internal_merge_subject(clean):
+        return None
+    m_merge_pr = re.match(r"^Merge PR #(\d+):\s*(.+)$", clean, flags=re.IGNORECASE)
+    if m_merge_pr:
+        return {
+            "title": m_merge_pr.group(2).strip(),
+            "labels": ["integration-pr"],
+            "ref": f"#{m_merge_pr.group(1)}",
+        }
+    m_tail = re.search(r"\(#(\d+)\)\s*$", clean)
+    if m_tail:
+        return {
+            "title": re.sub(r"\s*\(#\d+\)\s*$", "", clean).strip(),
+            "labels": [],
+            "ref": f"#{m_tail.group(1)}",
+        }
+    return {"title": clean, "labels": [], "ref": ""}
+
+
+def resolve_git_changes(
+    *,
+    repo_root: Path,
+    current_tag: str,
+    target_sha: str,
+    check_shallow: bool = True,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Collects verified commit entries for `<prev_tag>..<target_sha>` fail-closed."""
+    if check_shallow:
+        shallow_out = subprocess.check_output(
+            ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
+            text=True,
+        ).strip()
+        if shallow_out == "true":
+            raise ValueError(
+                "Shallow checkout detected; full history and tags (fetch-depth: 0) are required for release notes"
+            )
+    raw_tags = subprocess.check_output(
+        ["git", "-C", str(repo_root), "tag", "--list", "v*"],
+        text=True,
+    )
+    tags = [line.strip() for line in raw_tags.splitlines() if line.strip()]
+
+    def _is_ancestor(tag_name: str) -> bool:
+        rc = subprocess.call(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "merge-base",
+                "--is-ancestor",
+                tag_name,
+                target_sha,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return rc == 0
+
+    prev_tag = select_previous_release_tag(
+        tags, current_tag=current_tag, is_ancestor_fn=_is_ancestor
+    )
+    range_spec = f"{prev_tag}..{target_sha}" if prev_tag else target_sha
+    raw_log = subprocess.check_output(
+        ["git", "-C", str(repo_root), "log", "--no-color", "--format=%s", range_spec],
+        text=True,
+    )
+    items: List[Dict[str, Any]] = []
+    for line in raw_log.splitlines():
+        parsed = parse_commit_entry(line)
+        if parsed is not None:
+            items.append(parsed)
+    if not items:
+        raise ValueError(f"No release-note commits found for range: {range_spec}")
+    return prev_tag, items
+
+
 def _extract_child_pr_refs(title: str, own_ref: str) -> set[str]:
     """Extracts top-level child PR refs (`#NNN`) from an integration wrapper title.
 
@@ -456,6 +587,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_gen.add_argument("--prev-tag", default="")
     p_gen.add_argument("--changes-json", default="")
 
+    p_collect = sub.add_parser(
+        "collect-git-changes",
+        help="Resolve reachable previous release tag and collect parsed commits fail-closed",
+    )
+    p_collect.add_argument("--repo-root", default=".")
+    p_collect.add_argument("--tag", required=True)
+    p_collect.add_argument("--target-sha", required=True)
+    p_collect.add_argument("--out", required=True)
+
     p_prev = sub.add_parser("preview-diff", help="Render categorized release notes preview from JSON change list")
     p_prev.add_argument("--tag", required=True)
     p_prev.add_argument("--prev-tag", default="")
@@ -487,10 +627,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
         if args.changes_json:
+            effective_prev_tag = args.prev_tag
             try:
-                raw_changes = json.loads(Path(args.changes_json).read_text(encoding="utf-8"))
-                if not isinstance(raw_changes, list):
-                    raise ValueError("changes-json root must be a list")
+                loaded = json.loads(Path(args.changes_json).read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("changes"), list):
+                    raw_changes = loaded["changes"]
+                    if not effective_prev_tag:
+                        effective_prev_tag = str(loaded.get("prev_tag") or "").strip()
+                elif isinstance(loaded, list):
+                    raw_changes = loaded
+                else:
+                    raise ValueError("changes-json root must be a list or {prev_tag, changes} object")
                 for idx, entry in enumerate(raw_changes):
                     if not isinstance(entry, dict) or not str(entry.get("title") or "").strip():
                         raise ValueError(f"changes-json entry[{idx}] missing non-empty title")
@@ -499,7 +646,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 1
             notes_md = render_preview_notes(
                 tag=args.tag,
-                prev_tag=args.prev_tag,
+                prev_tag=effective_prev_tag,
                 changes=raw_changes,
                 header_md=notes_md,
                 repo=args.repo,
@@ -508,6 +655,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         notes_path = Path(args.notes_out)
         notes_path.parent.mkdir(parents=True, exist_ok=True)
         notes_path.write_text(notes_md, encoding="utf-8", newline="\n")
+        return 0
+
+    if args.cmd == "collect-git-changes":
+        try:
+            prev_tag, items = resolve_git_changes(
+                repo_root=Path(args.repo_root),
+                current_tag=args.tag,
+                target_sha=args.target_sha,
+            )
+        except (ValueError, subprocess.CalledProcessError) as exc:
+            print(f"::error::release_notes.py collect-git-changes failed: {exc}", file=sys.stderr)
+            return 1
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(
+            json.dumps({"prev_tag": prev_tag, "changes": items}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         return 0
 
     if args.cmd == "preview-diff":
