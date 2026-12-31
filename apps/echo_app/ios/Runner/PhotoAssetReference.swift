@@ -44,6 +44,10 @@ final class OnceCallback {
 ///   never accumulates unbounded tombstones in `cancelledIds`.
 /// - A late `register(id)` racing after `finish(id)` is rejected and never
 ///   leaks closures in `cancellers`.
+/// - A stale lower-stage `register(id, stage: 1)` returning after a newer stage
+///   `register(id, stage: 2)` already took ownership (e.g. `requestAVAsset`
+///   callback entering `exportCompositionToTemp` before outer `requestAVAsset`
+///   returns `phReqId`) NEVER overwrites or redundantly fires the canceller.
 /// - `cancel(id)` arriving between `begin(id)` and `register(id)` immediately
 ///   invokes the canceller when `register(id)` runs.
 final class PhotoRequestRegistry {
@@ -52,6 +56,7 @@ final class PhotoRequestRegistry {
   private var activeIds: Set<String> = []
   private var cancellers: [String: () -> Void] = [:]
   private var cancelledIds: Set<String> = []
+  private var highestStage: [String: Int] = [:]
 
   func begin(_ requestId: String?) {
     guard let id = requestId, !id.isEmpty else { return }
@@ -59,21 +64,33 @@ final class PhotoRequestRegistry {
     activeIds.insert(id)
     cancelledIds.remove(id)
     cancellers.removeValue(forKey: id)
+    highestStage.removeValue(forKey: id)
     lock.unlock()
   }
 
-  func register(_ requestId: String?, cancel: @escaping () -> Void) -> Bool {
+  func register(
+    _ requestId: String?,
+    stage: Int = 0,
+    cancel: @escaping () -> Void
+  ) -> Bool {
     guard let id = requestId, !id.isEmpty else { return true }
     lock.lock()
+    guard activeIds.contains(id) else {
+      lock.unlock()
+      return false
+    }
+    if let prevStage = highestStage[id], stage < prevStage {
+      // Stale lower-stage registration arrived after a newer stage already took
+      // ownership. Keep the newer stage canceller intact and do not fire.
+      lock.unlock()
+      return true
+    }
     if cancelledIds.contains(id) {
       lock.unlock()
       cancel()
       return false
     }
-    guard activeIds.contains(id) else {
-      lock.unlock()
-      return false
-    }
+    highestStage[id] = stage
     cancellers[id] = cancel
     lock.unlock()
     return true
@@ -85,6 +102,7 @@ final class PhotoRequestRegistry {
     activeIds.remove(id)
     cancellers.removeValue(forKey: id)
     cancelledIds.remove(id)
+    highestStage.removeValue(forKey: id)
     lock.unlock()
   }
 
@@ -116,6 +134,7 @@ final class PhotoRequestRegistry {
       "active": activeIds.count,
       "cancellers": cancellers.count,
       "cancelled": cancelledIds.count,
+      "stages": highestStage.count,
     ]
   }
   #endif
@@ -166,6 +185,12 @@ enum PhotoAssetReference {
   static let currentSessionId = UUID().uuidString
   static var currentSessionDirName: String { "gen_\(currentSessionId)" }
   static let minExportFreeBytes: Int64 = 200 * 1024 * 1024
+  /// Monotonic cancellation stages for a single `requestId`:
+  /// Stage 1 = PhotoKit `PHImageManager` fetch; Stage 2 = `AVAssetExportSession`.
+  /// Prevents a late outer Stage 1 registration from overwriting Stage 2 when
+  /// `requestAVAsset`'s callback enters `exportCompositionToTemp` first.
+  static let stagePhotoKitFetch = 1
+  static let stageExportSession = 2
   private static let probeQueue = DispatchQueue(
     label: "app.echospeak.photo_metadata_probe",
     qos: .utility
@@ -365,7 +390,7 @@ enum PhotoAssetReference {
       once.fire(payload)
     }
     if phReqId != PHInvalidImageRequestID {
-      _ = PhotoRequestRegistry.shared.register(requestId) {
+      _ = PhotoRequestRegistry.shared.register(requestId, stage: stagePhotoKitFetch) {
         PHImageManager.default().cancelImageRequest(phReqId)
         once.fire(["status": "cancelled"])
       }
@@ -510,7 +535,7 @@ enum PhotoAssetReference {
       exportCompositionToTemp(asset: composition, requestId: requestId, once: once)
     }
     if phReqId != PHInvalidImageRequestID {
-      _ = PhotoRequestRegistry.shared.register(requestId) {
+      _ = PhotoRequestRegistry.shared.register(requestId, stage: stagePhotoKitFetch) {
         PHImageManager.default().cancelImageRequest(phReqId)
         once.fire(["status": "cancelled"])
       }
@@ -577,7 +602,7 @@ enum PhotoAssetReference {
     exporter.outputURL = outUrl
     exporter.outputFileType = fileType
     exporter.shouldOptimizeForNetworkUse = false
-    let registered = PhotoRequestRegistry.shared.register(requestId) {
+    let registered = PhotoRequestRegistry.shared.register(requestId, stage: stageExportSession) {
       exporter.cancelExport()
       try? FileManager.default.removeItem(at: outUrl)
       once.fire(["status": "cancelled"])
@@ -922,8 +947,10 @@ enum PhotoAssetReference {
 
   /// Deterministic concurrency verification of `PhotoRequestRegistry`:
   /// exercises 100 rounds of late-cancel after finish, cancel-before-register,
-  /// late-register after finish, and parallel cancel/finish races, asserting
-  /// zero leaked active/canceller/cancelled entries.
+  /// late-register after finish, parallel cancel/finish races, AND exact
+  /// Stage 2 -> late Stage 1 inversion (reproducing `requestAVAsset` callback
+  /// registering Stage 2 `exportCompositionToTemp` before outer Stage 1
+  /// returns `phReqId`), asserting zero overwrites and zero leaked entries.
   private static func verifyRequestRegistryRaces(
     completion: @escaping ([String: Any]) -> Void
   ) {
@@ -931,6 +958,10 @@ enum PhotoAssetReference {
       let reg = PhotoRequestRegistry.shared
       var earlyCancelCallbackCount = 0
       var lateRegisterRejectedCount = 0
+      var stage2ExportCancelCount = 0
+      var stage1StaleOverwriteCount = 0
+      var stage2CancelBeforeLateStage1Count = 0
+      var stage1PostCancelFireCount = 0
       let iterations = 100
       let concurrentQueue = DispatchQueue(
         label: "app.echospeak.registry_race_test",
@@ -948,7 +979,7 @@ enum PhotoAssetReference {
         let idEarlyCancel = "race_early_cancel_\(i)"
         reg.begin(idEarlyCancel)
         reg.cancel(idEarlyCancel)
-        let registered = reg.register(idEarlyCancel) {
+        let registered = reg.register(idEarlyCancel, stage: stagePhotoKitFetch) {
           earlyCancelCallbackCount += 1
         }
         if !registered {
@@ -959,14 +990,14 @@ enum PhotoAssetReference {
         let idLateReg = "race_late_reg_\(i)"
         reg.begin(idLateReg)
         reg.finish(idLateReg)
-        if !reg.register(idLateReg, cancel: {}) {
+        if !reg.register(idLateReg, stage: stagePhotoKitFetch, cancel: {}) {
           lateRegisterRejectedCount += 1
         }
 
         // 4. Parallel cancel + finish race
         let idParallel = "race_parallel_\(i)"
         reg.begin(idParallel)
-        _ = reg.register(idParallel, cancel: {})
+        _ = reg.register(idParallel, stage: stagePhotoKitFetch, cancel: {})
         let g = DispatchGroup()
         g.enter()
         concurrentQueue.async {
@@ -979,8 +1010,36 @@ enum PhotoAssetReference {
           g.leave()
         }
         g.wait()
-        // Ensure final cleanup even if finish raced before cancel
         reg.finish(idParallel)
+
+        // 5. Exact stage-inversion race: callback enters exportCompositionToTemp
+        //    (stageExportSession=2) BEFORE outer requestAVAsset returns phReqId
+        //    and registers (stagePhotoKitFetch=1). Cancel MUST fire Stage 2,
+        //    never Stage 1.
+        let idStageInversion = "race_stage_inversion_\(i)"
+        reg.begin(idStageInversion)
+        _ = reg.register(idStageInversion, stage: stageExportSession) {
+          stage2ExportCancelCount += 1
+        }
+        _ = reg.register(idStageInversion, stage: stagePhotoKitFetch) {
+          stage1StaleOverwriteCount += 1
+        }
+        reg.cancel(idStageInversion)
+        reg.finish(idStageInversion)
+
+        // 6. Stage 2 cancelled while active, THEN late Stage 1 arrives before
+        //    finish(). Stale Stage 1 must NOT fire redundantly and finish() must
+        //    leave zero registry entries.
+        let idCancelBeforeLateStage1 = "race_cancel_before_late_s1_\(i)"
+        reg.begin(idCancelBeforeLateStage1)
+        _ = reg.register(idCancelBeforeLateStage1, stage: stageExportSession) {
+          stage2CancelBeforeLateStage1Count += 1
+        }
+        reg.cancel(idCancelBeforeLateStage1)
+        _ = reg.register(idCancelBeforeLateStage1, stage: stagePhotoKitFetch) {
+          stage1PostCancelFireCount += 1
+        }
+        reg.finish(idCancelBeforeLateStage1)
       }
 
       let counts = reg.debugCounts()
@@ -989,9 +1048,14 @@ enum PhotoAssetReference {
         "iterations": iterations,
         "earlyCancelCallbackCount": earlyCancelCallbackCount,
         "lateRegisterRejectedCount": lateRegisterRejectedCount,
+        "stage2ExportCancelCount": stage2ExportCancelCount,
+        "stage1StaleOverwriteCount": stage1StaleOverwriteCount,
+        "stage2CancelBeforeLateStage1Count": stage2CancelBeforeLateStage1Count,
+        "stage1PostCancelFireCount": stage1PostCancelFireCount,
         "active": counts["active"] ?? -1,
         "cancellers": counts["cancellers"] ?? -1,
         "cancelled": counts["cancelled"] ?? -1,
+        "stages": counts["stages"] ?? -1,
       ])
     }
   }
@@ -1068,6 +1132,35 @@ enum PhotoAssetReference {
       let existsAfterSweep = FileManager.default.fileExists(atPath: exportedPath)
       let exportedBytes = (try? FileManager.default.attributesOfItem(atPath: exportedPath)[.size] as? NSNumber)?.int64Value ?? 0
       try? FileManager.default.removeItem(atPath: exportedPath)
+
+      // Negative control: start a second live export (Stage 2), inject a stale
+      // Stage 1 registration on the same requestId, then cancel immediately.
+      // Stale Stage 1 must NEVER fire and zero temp files or registry entries
+      // may remain afterward.
+      let cancelReqId = "e2e_comp_cancel_interleave_\(UUID().uuidString)"
+      PhotoRequestRegistry.shared.begin(cancelReqId)
+      let cancelSema = DispatchSemaphore(value: 0)
+      var cancelPayload: [String: Any] = [:]
+      let cancelOnce = OnceCallback { payload in
+        PhotoRequestRegistry.shared.finish(cancelReqId)
+        cancelPayload = payload
+        cancelSema.signal()
+      }
+      var staleStage1Fired = false
+      exportCompositionToTemp(asset: comp, requestId: cancelReqId, once: cancelOnce)
+      _ = PhotoRequestRegistry.shared.register(cancelReqId, stage: stagePhotoKitFetch) {
+        staleStage1Fired = true
+      }
+      PhotoRequestRegistry.shared.cancel(cancelReqId)
+      _ = cancelSema.wait(timeout: .now() + 15.0)
+      if let maybePath = cancelPayload["path"] as? String {
+        try? FileManager.default.removeItem(atPath: maybePath)
+      }
+      let remainingInSession = (try? FileManager.default.contentsOfDirectory(
+        at: currentSessionTempDir,
+        includingPropertiesForKeys: nil,
+        options: .skipsHiddenFiles
+      ))?.count ?? 0
       let regCounts = PhotoRequestRegistry.shared.debugCounts()
 
       completion([
@@ -1075,9 +1168,13 @@ enum PhotoAssetReference {
         "inCurrentSessionDir": inCurrentSessionDir,
         "existsAfterSweep": existsAfterSweep,
         "exportedBytes": exportedBytes,
+        "staleStage1Fired": staleStage1Fired,
+        "cancelRaceOutcome": cancelPayload["status"] as? String ?? "unknown",
+        "leakedTempFiles": remainingInSession,
         "registryActive": regCounts["active"] ?? -1,
         "registryCancellers": regCounts["cancellers"] ?? -1,
         "registryCancelled": regCounts["cancelled"] ?? -1,
+        "registryStages": regCounts["stages"] ?? -1,
       ])
     }
   }

@@ -955,7 +955,7 @@ void main() {
   );
 
   testWidgets(
-    'Issue #334: iOS PhotoKit phasset:// multi-size/edited probe, tmp-cleanup & registry race guards, cancellation, cold-restart quarantine, Smart Delete preservation, and 4K playback',
+    'Issue #334: iOS PhotoKit phasset:// multi-size/edited probe, tmp-cleanup & stage-guarded registry race controls, cancellation, in-process root-reopen quarantine recovery, Smart Delete preservation, and 4K playback',
     timeout: const Timeout(Duration(minutes: 4)),
     (tester) async {
       final sep = Platform.pathSeparator;
@@ -1034,9 +1034,14 @@ void main() {
         expect(regRes?['status'], 'ok');
         expect(regRes?['earlyCancelCallbackCount'], regRes?['iterations']);
         expect(regRes?['lateRegisterRejectedCount'], regRes?['iterations']);
+        expect(regRes?['stage2ExportCancelCount'], regRes?['iterations']);
+        expect(regRes?['stage1StaleOverwriteCount'], 0);
+        expect(regRes?['stage2CancelBeforeLateStage1Count'], regRes?['iterations']);
+        expect(regRes?['stage1PostCancelFireCount'], 0);
         expect(regRes?['active'], 0);
         expect(regRes?['cancellers'], 0);
         expect(regRes?['cancelled'], 0);
+        expect(regRes?['stages'], 0);
       }
 
       // 1. Discover our 4 substantial legal synthesized MP4 videos inserted
@@ -1094,9 +1099,12 @@ void main() {
         expect(compRes?['inCurrentSessionDir'], isTrue);
         expect(compRes?['existsAfterSweep'], isTrue);
         expect((compRes?['exportedBytes'] as num?)?.toInt() ?? 0, greaterThan(10000));
+        expect(compRes?['staleStage1Fired'], isFalse);
+        expect(compRes?['leakedTempFiles'], 0);
         expect(compRes?['registryActive'], 0);
         expect(compRes?['registryCancellers'], 0);
         expect(compRes?['registryCancelled'], 0);
+        expect(compRes?['registryStages'], 0);
 
         final rawAssets = (listRes!['assets'] as List<Object?>?) ?? const <Object?>[];
         for (final entry in rawAssets) {
@@ -1268,6 +1276,7 @@ void main() {
         expect(regCounts?['active'], 0);
         expect(regCounts?['cancellers'], 0);
         expect(regCounts?['cancelled'], 0);
+        expect(regCounts?['stages'], 0);
 
         // If PHContentEditingOutput succeeded, also verify playback-time
         // acquireAccess + deterministic release on the edited PHAsset.
@@ -1418,8 +1427,12 @@ void main() {
       await root1.dispose();
       root1 = null;
 
-      // 3. Session 2 (REAL COLD RESTART): app boots cleanly, quarantines the
-      //    interrupted 3-minute `phasset://` entry without deleting DB/media/
+      // 3. Session 2 (IN-PROCESS COMPOSITION-ROOT / SQLITE / QUARANTINE REOPEN;
+      //    note: disposes root1 & re-opens fresh EchoCompositionRoot + SQLite +
+      //    FileLibraryBackfillQuarantineStore against storageDir inside the same
+      //    test process — does NOT substitute for OS-level SIGKILL/Jetsam crash
+      //    + physical device process relaunch): app boots cleanly, quarantines
+      //    the interrupted 3-minute `phasset://` entry without deleting DB/media/
       //    learning records, completes native PhotoKit backfill on short +
       //    edited + large 4K `phasset://` entries with ZERO resolveAsset /
       //    AVAssetExportSession, allows Smart Delete of the bad entry while
@@ -1469,27 +1482,28 @@ void main() {
       if (Platform.isIOS) {
         final afterBackfillCounters = await readNativeCounters();
         // ignore: avoid_print
-        print('[E2E_334] COUNTERS_AFTER_COLD_RESTART_BACKFILL $afterBackfillCounters');
+        print('[E2E_334] COUNTERS_AFTER_ROOT_REOPEN_BACKFILL $afterBackfillCounters');
         expect(
           (afterBackfillCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
           greaterThanOrEqualTo(3),
-          reason: 'Cold restart backfill must run >=3 real PHAsset PhotoKit probes',
+          reason: 'Root-reopen backfill must run >=3 real PHAsset PhotoKit probes',
         );
         expect(
           (afterBackfillCounters['resolveAssetFullCalls'] as num?)?.toInt(),
           0,
-          reason: 'Cold restart backfill MUST NOT call full resolveAsset',
+          reason: 'Root-reopen backfill MUST NOT call full resolveAsset',
         );
         expect(
           (afterBackfillCounters['compositionExportCalls'] as num?)?.toInt(),
           0,
-          reason: 'Cold restart backfill MUST NOT trigger AVAssetExportSession',
+          reason: 'Root-reopen backfill MUST NOT trigger AVAssetExportSession',
         );
         final regAfterBackfill =
             afterBackfillCounters['registry'] as Map<Object?, Object?>?;
         expect(regAfterBackfill?['active'], 0);
         expect(regAfterBackfill?['cancellers'], 0);
         expect(regAfterBackfill?['cancelled'], 0);
+        expect(regAfterBackfill?['stages'], 0);
       }
 
       // Verify interrupted 3-minute entry stayed unprobed (durationMs == 0)
@@ -1549,7 +1563,7 @@ void main() {
       expect(probed4k.durationMs, greaterThanOrEqualTo(40000));
       expect(probed4k.coverBlobHash, isNotNull);
 
-      final memAfterBackfill = await samplePhysMb('after_cold_restart_backfill');
+      final memAfterBackfill = await samplePhysMb('after_root_reopen_backfill');
 
       // Open the REAL 4K 45s (~55MB) `phasset://` video in real
       // MediaKitEngineAdapter and confirm PhotoKit resolution + playback.
