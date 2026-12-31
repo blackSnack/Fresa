@@ -17,6 +17,11 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
       binaryMessenger: registrar.messenger())
     PhotoAssetReference.cleanupOrphanedTempExports()
     registrar.addMethodCallDelegate(PhotoPickerPlugin(), channel: channel)
+    #if targetEnvironment(simulator)
+    if ProcessInfo.processInfo.arguments.contains("-echo_ci_request_photos_auth") {
+      PhotoAssetReference.requestSimulatorPhotoAuthForTest()
+    }
+    #endif
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

@@ -619,6 +619,155 @@ enum PhotoAssetReference {
   }
 
   #if targetEnvironment(simulator)
+  /// Simulator-only test trigger invoked solely when launched with
+  /// `-echo_ci_request_photos_auth` by the isolated CI XCUITest runner.
+  /// Calls the real production `PHPhotoLibrary.requestAuthorization(for: .readWrite)`
+  /// so iOS presents the real system consent dialog, and writes the observed
+  /// pre/post authorization status to `tmp/echo_sim_photos_auth.json`.
+  static func requestSimulatorPhotoAuthForTest() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+      let preStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+      PHPhotoLibrary.requestAuthorization(for: .readWrite) { postStatus in
+        let record: [String: Any] = [
+          "preStatus": preStatus.rawValue,
+          "postStatus": postStatus.rawValue,
+          "bundleId": Bundle.main.bundleIdentifier ?? "",
+        ]
+        NSLog(
+          "[ECHO_SIM_AUTH] preStatus=%ld postStatus=%ld bundleId=%@",
+          preStatus.rawValue,
+          postStatus.rawValue,
+          Bundle.main.bundleIdentifier ?? ""
+        )
+        if let data = try? JSONSerialization.data(withJSONObject: record) {
+          let outUrl = FileManager.default.temporaryDirectory
+            .appendingPathComponent("echo_sim_photos_auth.json")
+          try? data.write(to: outUrl, options: .atomic)
+        }
+      }
+    }
+  }
+
+  /// Enumerates video PHAssets currently in the isolated Simulator Photos
+  /// library using the exact production `makeUri` / `preferredExtension` logic.
+  private static func listSimulatorPhotoVideoAssets(
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+      completion([
+        "status": "permissionDenied",
+        "authStatusRaw": status.rawValue,
+      ])
+      return
+    }
+    probeQueue.async {
+      let fetchOpts = PHFetchOptions()
+      fetchOpts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+      let result = PHAsset.fetchAssets(with: .video, options: fetchOpts)
+      var items: [[String: Any]] = []
+      result.enumerateObjects { asset, _, _ in
+        let resources = PHAssetResource.assetResources(for: asset)
+        let videoRes = resources.first(where: {
+          $0.type == .video || $0.type == .fullSizeVideo
+        }) ?? resources.first
+        let origName = videoRes?.originalFilename ?? "video.mp4"
+        let fileSize = (videoRes?.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+        let ext = preferredExtension(for: asset, fallbackTypeId: UTType.mpeg4Movie.identifier)
+        guard let uri = makeUri(
+          assetIdentifier: asset.localIdentifier,
+          suggestedName: origName,
+          preferredExtension: ext
+        ) else { return }
+        let durMs = asset.duration.isFinite && asset.duration > 0
+          ? Int((asset.duration * 1000.0).rounded())
+          : 0
+        items.append([
+          "localIdentifier": asset.localIdentifier,
+          "uri": uri,
+          "originalFilename": origName,
+          "durationMs": durMs,
+          "pixelWidth": asset.pixelWidth,
+          "pixelHeight": asset.pixelHeight,
+          "fileSizeBytes": fileSize,
+        ])
+      }
+      completion([
+        "status": "ok",
+        "authStatusRaw": status.rawValue,
+        "tmpDir": FileManager.default.temporaryDirectory.path,
+        "assets": items,
+      ])
+    }
+  }
+
+  /// Applies a real `PHContentEditingOutput` edit to an existing Simulator
+  /// video `PHAsset` so E2E exercises a genuinely edited PhotoKit asset.
+  private static func applySimulatorPhotoEdit(
+    assetIdentifier: String,
+    editedPath: String,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    guard status == .authorized || status == .limited else {
+      completion(["status": "permissionDenied", "authStatusRaw": status.rawValue])
+      return
+    }
+    guard FileManager.default.fileExists(atPath: editedPath) else {
+      completion(["status": "error", "message": "editedPath missing: \(editedPath)"])
+      return
+    }
+    guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetIdentifier], options: nil).firstObject else {
+      completion(["status": "fileMoved"])
+      return
+    }
+    let editOpts = PHContentEditingInputRequestOptions()
+    editOpts.isNetworkAccessAllowed = false
+    asset.requestContentEditingInput(with: editOpts) { input, info in
+      guard let contentInput = input else {
+        let errDesc = (info[PHContentEditingInputErrorKey] as? NSError)?.localizedDescription
+          ?? "requestContentEditingInput returned nil"
+        completion(["status": "ok", "edited": false, "editError": errDesc])
+        return
+      }
+      let output = PHContentEditingOutput(contentEditingInput: contentInput)
+      output.adjustmentData = PHAdjustmentData(
+        formatIdentifier: "app.echospeak.e2e.edit",
+        formatVersion: "1.0",
+        data: Data("e2e-edited-video".utf8)
+      )
+      do {
+        try? FileManager.default.removeItem(at: output.renderedContentURL)
+        try FileManager.default.copyItem(
+          at: URL(fileURLWithPath: editedPath),
+          to: output.renderedContentURL
+        )
+      } catch {
+        completion(["status": "ok", "edited": false, "editError": "copy renderedContentURL failed: \(error.localizedDescription)"])
+        return
+      }
+      PHPhotoLibrary.shared().performChanges({
+        let changeReq = PHAssetChangeRequest(for: asset)
+        changeReq.contentEditingOutput = output
+      }) { editSuccess, editErr in
+        let refreshed = PHAsset.fetchAssets(withLocalIdentifiers: [assetIdentifier], options: nil).firstObject ?? asset
+        let durMs = refreshed.duration.isFinite && refreshed.duration > 0
+          ? Int((refreshed.duration * 1000.0).rounded())
+          : 0
+        if editSuccess {
+          completion(["status": "ok", "edited": true, "durationMs": durMs])
+        } else {
+          completion([
+            "status": "ok",
+            "edited": false,
+            "durationMs": durMs,
+            "editError": editErr?.localizedDescription ?? "commit edit failed",
+          ])
+        }
+      }
+    }
+  }
+
   static func handleDebugMethod(
     _ method: String,
     args: [String: Any],
@@ -676,6 +825,26 @@ enum PhotoAssetReference {
         return true
       }
       verifyEditedCompositionExportLifecycle(sourcePath: path) { payload in
+        DispatchQueue.main.async { result(payload) }
+      }
+      return true
+
+    case "listSimulatorPhotoVideoAssets":
+      listSimulatorPhotoVideoAssets { payload in
+        DispatchQueue.main.async { result(payload) }
+      }
+      return true
+
+    case "applySimulatorPhotoEdit":
+      guard let ref = args["ref"] as? String,
+        let assetId = extractAssetIdentifier(from: ref),
+        let editedPath = args["editedPath"] as? String,
+        !editedPath.isEmpty
+      else {
+        result(["status": "error", "message": "missing ref or editedPath"])
+        return true
+      }
+      applySimulatorPhotoEdit(assetIdentifier: assetId, editedPath: editedPath) { payload in
         DispatchQueue.main.async { result(payload) }
       }
       return true

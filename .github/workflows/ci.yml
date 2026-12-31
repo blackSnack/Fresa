@@ -1334,6 +1334,8 @@ jobs:
               -c:v mpeg4 -q:v 10 -c:a aac -b:a 64k -t 40 \
               "$FIX_DIR/echo_ios_progress_40s.mkv"
             test -s "$FIX_DIR/echo_ios_progress_40s.mkv"
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+              prepare-fixtures --ffmpeg "$FFMPEG" --out-dir "$FIX_DIR/photos334"
           fi
           if echo ",${GROUP_B_SUITES}," | grep -Eq ',clip_save,'; then
             CACHED_MKV="$HOME/.cache/echo-fixtures/echo_ios_131_32min.mkv"
@@ -1369,6 +1371,8 @@ jobs:
         timeout-minutes: 12
         working-directory: apps/echo_app
         shell: bash
+        env:
+          GROUP_B_SUITES: ${{ needs.scope.outputs.group_b_suites }}
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
@@ -1388,6 +1392,16 @@ jobs:
           ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
             xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
           echo "Installed Runner.app in $(( $(date +%s) - T1 ))s"
+          if echo ",${GROUP_B_SUITES}," | grep -Eq ',playback_progress,'; then
+            ci_e2e_stage "simctl_photos_seed_and_auth_group_b" "udid=$SIM_UDID"
+            ci_e2e_run_bounded 240 15 "simctl_photos_seed_and_auth_group_b" -- \
+              python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+                seed-and-authorize \
+                --udid "$SIM_UDID" \
+                --bundle-id app.echospeak.echoApp \
+                --app-path "$GROUP_B_APP_PATH" \
+                --fixtures-dir "$GROUP_B_FIXTURE_DIR/photos334"
+          fi
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
         if: ${{ success() && env.SIM_UDID != '' && contains(format(',{0},', needs.scope.outputs.group_b_suites), ',playback_progress,') }}
