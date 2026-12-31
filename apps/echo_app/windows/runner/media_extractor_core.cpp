@@ -851,7 +851,7 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
     return false;
   }
 
-  constexpr size_t kChunkFrames = 4096;
+  constexpr size_t kChunkFrames = 32768;
   std::vector<int16_t> chunk(kChunkFrames * static_cast<size_t>(channels), 0);
   LONGLONG cursor_frames = 0;
   bool write_ok = true;
@@ -882,6 +882,8 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
     } else {
       const size_t frame_bytes = static_cast<size_t>(channels) * sizeof(int16_t);
       std::vector<uint8_t> carry;
+      std::vector<uint8_t> raw;
+      raw.reserve(kChunkFrames * frame_bytes + frame_bytes);
       while (alive->load() && write_ok) {
         int64_t frames_cap = static_cast<int64_t>(kChunkFrames);
         if (max_total_frames > 0) {
@@ -893,7 +895,7 @@ bool EncodePcmFileToM4aWithMf(const std::wstring& raw_pcm_path,
             static_cast<DWORD>(static_cast<size_t>(frames_cap) * frame_bytes);
         DWORD bytes_read = 0;
         const size_t carry_size = carry.size();
-        std::vector<uint8_t> raw(carry_size + bytes_to_read);
+        raw.resize(carry_size + bytes_to_read);
         if (carry_size > 0) {
           std::memcpy(raw.data(), carry.data(), carry_size);
         }

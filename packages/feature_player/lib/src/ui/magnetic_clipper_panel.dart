@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../application/clip_save_coordinator.dart';
 import '../application/clip_use_case.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
@@ -72,6 +73,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   _DragHandleMode _dragMode = _DragHandleMode.none;
   PlayerClipSelection? _dragOriginSelection;
   int _dragAccumulatedMs = 0;
+  int? _dragStartPlayheadMs;
+  int? _dragPreviewPlayheadMs;
+  Timer? _playheadSettleTimer;
   int? _snapLineMs;
   StreamSubscription<PlayerEngineSnapshot>? _auditionSub;
   Timer? _auditionTimer;
@@ -726,11 +730,24 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _viewAdjusted = true;
   }
 
+  int _readCurrentPlayheadMs() => ref
+      .read(intensivePlayerControllerProvider(widget.request))
+      .playback
+      .position
+      .inMilliseconds;
+
+  void _clearDragPreviewPlayhead() {
+    _playheadSettleTimer?.cancel();
+    _playheadSettleTimer = null;
+    _dragPreviewPlayheadMs = null;
+  }
+
   Future<void> _auditionRange() async {
     if (_auditioning) {
       await _cancelAudition();
       return;
     }
+    _clearDragPreviewPlayhead();
     final engine = _mediaEngine;
     if (engine == null) return;
     final generation = ++_auditionGeneration;
@@ -906,10 +923,81 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     );
   }
 
+  Future<Result<ClipSaveTicket, EchoError>> _enqueueClipSave({
+    required String rawTitle,
+    required ClipSaveCoordinator coordinator,
+    required StudyLibraryId originLibraryId,
+    required PlayerLaunchRequest request,
+    required PlayerClipSelection selection,
+    required PlayerCueItem? activeCue,
+    required AudioTrackConfig? trackConfig,
+    required String? activeTrackId,
+  }) {
+    final scheme = MediaSourceScheme.tryParse(request.sourceScheme);
+    if (scheme == null) {
+      return Future<Result<ClipSaveTicket, EchoError>>.value(
+        Err<ClipSaveTicket, EchoError>(
+          EchoError(
+            code: EchoErrorCode.invalidInput,
+            message: '不支持的媒体来源协议：${request.sourceScheme}',
+          ),
+        ),
+      );
+    }
+    final effectiveUri = request.playableUri;
+    final sourceRes = MediaSourceHandle.create(
+      uri: effectiveUri,
+      scheme: scheme,
+      httpHeaders: request.httpHeaders ?? const <String, String>{},
+      bookmarkRef: MediaSourceHandle.isManagedLocalReference(effectiveUri)
+          ? effectiveUri
+          : null,
+    );
+    if (sourceRes.isErr) {
+      return Future<Result<ClipSaveTicket, EchoError>>.value(
+        Err<ClipSaveTicket, EchoError>(sourceRes.errorOrNull!),
+      );
+    }
+    final title = rawTitle.trim().isEmpty ? '精听切片' : rawTitle.trim();
+    final segments = collectIntersectingClipSegments(
+      cues: request.cues,
+      startMs: selection.startMs,
+      endMs: selection.endMs,
+    );
+    final fallbackTranscript =
+        request.cues.isEmpty ? (activeCue?.text ?? '').trim() : '';
+    final fallbackTranslation =
+        request.cues.isEmpty ? (activeCue?.translation ?? '').trim() : '';
+    final transcriptText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinOriginalText(segments)
+        : fallbackTranscript;
+    final translationText = segments.isNotEmpty
+        ? ClipTranscriptCodec.joinTranslationText(segments)
+        : fallbackTranslation;
+    return coordinator.enqueue(
+      CreateClipCommand(
+        libraryId: originLibraryId,
+        mediaId: request.mediaId,
+        source: sourceRes.valueOrNull!,
+        title: title,
+        startMs: selection.startMs,
+        endMs: selection.endMs,
+        transcriptText: transcriptText,
+        translationText: translationText,
+        segments: segments,
+        audioTrackId: activeTrackId,
+        delayMs: trackConfig?.delayMs ?? 0,
+        gainDb: trackConfig?.gainDb ?? 0,
+        preventClipping: true,
+      ),
+    );
+  }
+
   Future<void> _openSaveModal() async {
     // Capture provider-backed dependencies and immutable clip inputs up front
     // so saving remains immune to underlying layout/keyboard remounts (#131).
     final capturedUseCase = ref.read(clipUseCaseProvider);
+    final capturedCoordinator = ref.read(clipSaveCoordinatorProvider);
     final capturedTrackConfig = ref.read(playerActiveAudioTrackConfigProvider);
     final capturedActiveTrackId = capturedTrackConfig?.trackId ??
         _mediaEngine?.currentState.activeAudioTrackId;
@@ -938,6 +1026,39 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         builder: (modalContext) => TrimSaveModal(
           initialName: initialName,
           applyPhoneSafeBottom: true,
+          onEnqueueSave: capturedCoordinator == null
+              ? null
+              : (name) => _enqueueClipSave(
+                    rawTitle: name,
+                    coordinator: mounted
+                        ? (ref.read(clipSaveCoordinatorProvider) ??
+                            capturedCoordinator)
+                        : capturedCoordinator,
+                    originLibraryId:
+                        mounted ? _originLibraryId : capturedOriginLibraryId,
+                    request: mounted ? widget.request : capturedRequest,
+                    selection: mounted ? _selection : capturedSelection,
+                    activeCue: mounted ? widget.activeCue : capturedActiveCue,
+                    trackConfig: mounted
+                        ? ref.read(playerActiveAudioTrackConfigProvider)
+                        : capturedTrackConfig,
+                    activeTrackId: mounted
+                        ? (ref
+                                .read(playerActiveAudioTrackConfigProvider)
+                                ?.trackId ??
+                            _mediaEngine?.currentState.activeAudioTrackId)
+                        : capturedActiveTrackId,
+                  ),
+          onEnqueued: () {
+            // Return immediately to the player without claiming persistence
+            // has already completed; EchoShell surfaces post-commit / failure
+            // notifications strictly after the background transaction settles.
+            if (mounted) {
+              _closePanel();
+            } else {
+              capturedOnClose();
+            }
+          },
           onSave: (name) => _executeClipSave(
             rawTitle: name,
             useCase: mounted ? ref.read(clipUseCaseProvider) : capturedUseCase,
@@ -1006,21 +1127,45 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _dragOriginSelection =
         _dragMode == _DragHandleMode.none ? null : _selection;
     _dragAccumulatedMs = 0;
+    if (_dragMode != _DragHandleMode.none) {
+      _playheadSettleTimer?.cancel();
+      _playheadSettleTimer = null;
+      _dragStartPlayheadMs = _readCurrentPlayheadMs();
+      _dragPreviewPlayheadMs = switch (_dragMode) {
+        _DragHandleMode.start => _selection.startMs,
+        _DragHandleMode.end => _selection.endMs,
+        _DragHandleMode.pan => (_dragStartPlayheadMs ?? _selection.startMs)
+            .clamp(_selection.startMs, _selection.endMs)
+            .toInt(),
+        _DragHandleMode.none => null,
+      };
+    }
   }
 
   void _finishDrag() {
     final hadDrag = _dragMode != _DragHandleMode.none;
     _dragMode = _DragHandleMode.none;
     _dragOriginSelection = null;
+    _dragStartPlayheadMs = null;
     _dragAccumulatedMs = 0;
-    if (_snapLineMs != null) {
+    if (_snapLineMs != null || hadDrag) {
       setState(() {
         _snapLineMs = null;
+        if (hadDrag) {
+          _dragPreviewPlayheadMs = _selection.startMs;
+        }
       });
     }
     if (hadDrag && mounted) {
       _syncClipRangeToController();
       _dragSeekClock.reset();
+      _playheadSettleTimer?.cancel();
+      _playheadSettleTimer = Timer(const Duration(milliseconds: 600), () {
+        if (!mounted || _disposed || _dragMode != _DragHandleMode.none) return;
+        if (_dragPreviewPlayheadMs != null) {
+          setState(() => _dragPreviewPlayheadMs = null);
+        }
+      });
       unawaited(_scrubPreviewTo(_selection.startMs, throttle: false));
       _scheduleThumbnailStrip();
     }
@@ -1141,6 +1286,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     setState(() {
       _selection = next;
       _snapLineMs = detectedSnapMs;
+      _dragPreviewPlayheadMs = switch (_dragMode) {
+        _DragHandleMode.start => next.startMs,
+        _DragHandleMode.end => next.endMs,
+        _DragHandleMode.pan =>
+          ((_dragStartPlayheadMs ?? origin.startMs) +
+                  (next.startMs - origin.startMs))
+              .clamp(next.startMs, next.endMs)
+              .toInt(),
+        _DragHandleMode.none => _dragPreviewPlayheadMs,
+      };
       if (!suppressAutoPan) {
         _autoPanForPointer(pointerX, viewportWidth, deltaX);
       }
@@ -1165,6 +1320,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _wheelZoomIdleTimer?.cancel();
     _wheelZoomIdleTimer = null;
     _wheelZooming = false;
+    _clearDragPreviewPlayhead();
     for (final timer in _thumbnailRetryTimers.values) {
       timer.cancel();
     }
@@ -1283,10 +1439,19 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           LayoutBuilder(
             builder: (context, constraints) {
               final viewportWidth = constraints.maxWidth;
-              final playheadMs = ref.watch(
+              final livePlayheadMs = ref.watch(
                 intensivePlayerControllerProvider(widget.request)
                     .select((s) => s.playback.position.inMilliseconds),
               );
+              final pendingPreviewPlayhead = _dragPreviewPlayheadMs;
+              if (_dragMode == _DragHandleMode.none &&
+                  pendingPreviewPlayhead != null &&
+                  (livePlayheadMs - pendingPreviewPlayhead).abs() <= 250) {
+                _playheadSettleTimer?.cancel();
+                _playheadSettleTimer = null;
+                _dragPreviewPlayheadMs = null;
+              }
+              final playheadMs = _dragPreviewPlayheadMs ?? livePlayheadMs;
               final selectionLeft = _timeToX(_selection.startMs, viewportWidth);
               final selectionRight = _timeToX(_selection.endMs, viewportWidth);
               final maxHandleLeft =
@@ -1652,6 +1817,8 @@ class TrimSaveModal extends StatefulWidget {
     required this.initialName,
     required this.onSave,
     this.onSaveWithCancel,
+    this.onEnqueueSave,
+    this.onEnqueued,
     this.saveTimeout = const Duration(seconds: 70),
     this.applyPhoneSafeBottom = false,
   });
@@ -1663,6 +1830,14 @@ class TrimSaveModal extends StatefulWidget {
     CancelToken cancelToken,
     void Function(TaskProgress) onProgress,
   )? onSaveWithCancel;
+
+  /// Non-blocking enqueue callback (#131). When provided, confirm validates,
+  /// deduplicates, and durably persists the task record before returning; on
+  /// `Ok`, the modal dismisses immediately without cancelling the background
+  /// task and invokes [onEnqueued].
+  final FutureOr<Result<ClipSaveTicket, EchoError>> Function(String name)?
+      onEnqueueSave;
+  final VoidCallback? onEnqueued;
   final Duration saveTimeout;
 
   /// When true, applies bottom safe-area padding directly inside the modal
@@ -1680,6 +1855,7 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
       TextEditingController(text: widget.initialName);
   CancelToken? _cancelToken;
   bool _saving = false;
+  bool _enqueuing = false;
   double? _progress;
   String? _error;
 
@@ -1724,10 +1900,38 @@ class _TrimSaveModalState extends State<TrimSaveModal> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _enqueuing) return;
     // Stop EditableText's cursor activity while persistence and the sheet
     // dismissal are in flight; this keeps save deterministic in widget tests.
     FocusScope.of(context).unfocus();
+
+    final enqueueSave = widget.onEnqueueSave;
+    if (enqueueSave != null) {
+      _enqueuing = true;
+      final confirmSw = Stopwatch()..start();
+      Result<ClipSaveTicket, EchoError> enqueueRes;
+      try {
+        enqueueRes = await enqueueSave(_controller.text);
+      } catch (e) {
+        _enqueuing = false;
+        _resetSaveError(_classifyUnexpectedSaveError(e));
+        return;
+      }
+      _enqueuing = false;
+      if (enqueueRes.isErr) {
+        _resetSaveError(enqueueRes.errorOrNull!.message);
+        return;
+      }
+      debugPrint(
+        '[E131_SAVE_UI] task=${enqueueRes.valueOrNull!.taskId} '
+        'perceivedCloseMs=${confirmSw.elapsedMilliseconds}',
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      widget.onEnqueued?.call();
+      return;
+    }
+
     final token = CancelToken();
     setState(() {
       _cancelToken = token;

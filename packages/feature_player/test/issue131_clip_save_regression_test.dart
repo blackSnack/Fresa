@@ -270,6 +270,8 @@ void main() {
         learningRecords: learningRecords,
         eventBus: bus,
       );
+      final coordinator = ClipSaveCoordinator(useCase: clipUseCase);
+      addTearDown(coordinator.dispose);
 
       final viewInsetsBottom = ValueNotifier<double>(0.0);
       addTearDown(viewInsetsBottom.dispose);
@@ -311,31 +313,43 @@ void main() {
       viewInsetsBottom.value = 336.0;
       await tester.pumpAndSettle();
 
-      // Tap "保存": extraction starts asynchronously.
-      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
-      await tester.pump();
+      // Grab the provider-scoped coordinator directly from the widget tree.
+      final liveCoordinator = ProviderScope.containerOf(
+        tester.element(find.byKey(const ValueKey<String>('trim_save_modal'))),
+      ).read(clipSaveCoordinatorProvider)!;
+      final createdEvents = <ClipCreatedEvent>[];
+      final eventSub = bus.on<ClipCreatedEvent>().listen(createdEvents.add);
+      addTearDown(eventSub.cancel);
 
-      expect(find.text('保存切片失败，请重试'), findsNothing);
+      // Tap "保存": modal & clipper MUST dismiss IMMEDIATELY without waiting
+      // for extraction, and MUST NOT falsely commit before extraction finishes!
+      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
+        findsNothing,
+      );
+      expect(liveCoordinator.inFlightCount, 1);
       expect(extractionPort.requests, hasLength(1));
       expect(extractionPort.requests.single.startMs, 1864381);
       expect(extractionPort.requests.single.endMs, 1866782);
-      expect(find.textContaining('保存中...'), findsOneWidget);
+      expect(learningRecords.commits, isEmpty);
+      expect(createdEvents, isEmpty);
+      expect(extractionPort.cancelTokens.single?.isCancelled, isFalse);
 
-      // Simulate iOS keyboard sliding DOWN to 0 while extraction is still in
-      // flight (safeBottom = 34): TrimSaveModal MUST NOT be disposed/cancelled!
+      // Simulate iOS keyboard sliding DOWN while extraction is still in flight:
+      // background save MUST NOT be cancelled!
       viewInsetsBottom.value = 0.0;
       await tester.pumpAndSettle();
-
       expect(extractionPort.cancelTokens.single?.isCancelled, isFalse);
-      expect(find.textContaining('保存中...'), findsOneWidget);
 
       capturedProgress?.call(
         const TaskProgress(completed: 2, total: 3, message: '编码中'),
       );
-      await tester.pump();
-      expect(find.text('保存中... 67%'), findsOneWidget);
 
-      // Complete extraction -> atomic commit, toast, modal & clipper close.
+      // Complete extraction -> atomic commit + ClipCreatedEvent fire now.
       extractionCompleter.complete(
         Ok<ExtractedAudioClip, EchoError>(
           ExtractedAudioClip(
@@ -344,14 +358,11 @@ void main() {
           ),
         ),
       );
+      await liveCoordinator.waitForIdle();
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
-      expect(
-        find.byKey(const ValueKey<String>('magnetic_clipper_panel')),
-        findsNothing,
-      );
       expect(learningRecords.commits, hasLength(1));
+      expect(createdEvents, hasLength(1));
       expect(
         learningRecords.commits.single.clip.title,
         "You're your own worst enemy, you two.",
@@ -494,22 +505,43 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
       await tester.pumpAndSettle();
 
-      // First attempt fails with real network error.
-      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
-      await tester.pumpAndSettle();
+      // First attempt submits non-blockingly and fails in background.
+      final liveCoordinator = ProviderScope.containerOf(
+        tester.element(find.byKey(const ValueKey<String>('trim_save_modal'))),
+      ).read(clipSaveCoordinatorProvider)!;
+      final outcomes = <ClipSaveOutcome>[];
+      final outSub = liveCoordinator.outcomes.listen(outcomes.add);
+      addTearDown(outSub.cancel);
 
-      expect(
-        find.text('无法连接远程媒体源进行音频剥离，请检查网络后重试'),
-        findsOneWidget,
-      );
-      expect(learningRecords.commits, isEmpty);
-
-      // Save button is re-enabled; second attempt recovers and commits cleanly.
       await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
+      await liveCoordinator.waitForIdle();
+      await tester.pumpAndSettle();
+
+      expect(outcomes, hasLength(1));
+      expect(outcomes.single.isFailure, isTrue);
+      expect(
+        outcomes.single.error!.message,
+        '无法连接远程媒体源进行音频剥离，请检查网络后重试',
+      );
+      expect(learningRecords.commits, isEmpty);
+
+      // Re-open clipper/modal and retry -> recovers and commits cleanly.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
+      await tester.pumpAndSettle();
+      await liveCoordinator.waitForIdle();
+
+      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
       expect(learningRecords.commits, hasLength(1));
+      expect(outcomes.last.isSuccess, isTrue);
     },
   );
 
@@ -557,14 +589,34 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
-      await tester.pump();
-      expect(find.textContaining('保存中...'), findsOneWidget);
+      final liveCoordinator = ProviderScope.containerOf(
+        tester.element(find.byKey(const ValueKey<String>('trim_save_modal'))),
+      ).read(clipSaveCoordinatorProvider)!;
+      final outcomes = <ClipSaveOutcome>[];
+      final outSub = liveCoordinator.outcomes.listen(outcomes.add);
+      addTearDown(outSub.cancel);
 
+      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
+      expect(liveCoordinator.inFlightCount, 1);
+
+      // Duplicate save of the exact same clip range is rejected inline immediately.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('player_clipper_toggle_btn')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('clipper_save_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('trim_confirm_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsOneWidget);
+      expect(find.textContaining('重复'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey<String>('trim_cancel_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey<String>('trim_save_modal')), findsNothing);
+      // Cancel in-flight background save via coordinator -> zero orphan commits.
+      liveCoordinator.cancelAll('user_cancelled');
       expect(extractionPort.cancelTokens.single?.isCancelled, isTrue);
 
       // Even if extraction finishes late after cancel, zero commit occurs.
@@ -576,8 +628,10 @@ void main() {
           ),
         ),
       );
+      await liveCoordinator.waitForIdle();
       await tester.pumpAndSettle();
       expect(learningRecords.commits, isEmpty);
+      expect(outcomes.single.isCancelled, isTrue);
     },
   );
 
