@@ -54,12 +54,18 @@ final class _RangeServerHandle {
   final HttpServer server;
   final Uri uri;
   int rangeRequests = 0;
-  int bytesServed = 0;
+  int attemptedBytes = 0;
+  int flushedBytes = 0;
+  int abortedWrites = 0;
+  String? firstRangeHeader;
   Completer<void>? firstRequestSeen;
 
   void resetCounters({bool armFirstRequest = false}) {
     rangeRequests = 0;
-    bytesServed = 0;
+    attemptedBytes = 0;
+    flushedBytes = 0;
+    abortedWrites = 0;
+    firstRangeHeader = null;
     firstRequestSeen = armFirstRequest ? Completer<void>() : null;
   }
 }
@@ -90,6 +96,7 @@ Future<_RangeServerHandle> _startRangeServer({
       var end = totalLen - 1;
       if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
         handle.rangeRequests++;
+        handle.firstRangeHeader ??= rangeHeader;
         final spec =
             rangeHeader.substring('bytes='.length).split(',').first.trim();
         final parts = spec.split('-');
@@ -114,15 +121,15 @@ Future<_RangeServerHandle> _startRangeServer({
       if (req.method != 'HEAD') {
         try {
           await for (final chunk in file.openRead(start, end + 1)) {
-            handle.bytesServed += chunk.length;
+            handle.attemptedBytes += chunk.length;
             req.response.add(chunk);
             await req.response.flush();
+            handle.flushedBytes += chunk.length;
           }
         } on SocketException {
-          // Expected when libmpv closes an open-ended Range stream after reading
-          // the demuxer window.
+          handle.abortedWrites++;
         } on HttpException {
-          // Expected on client disconnect.
+          handle.abortedWrites++;
         }
       }
       await req.response.close();
@@ -244,7 +251,10 @@ Future<({
   AlignedSubtitleTrack? updatedTrack,
   List<String> diag,
   int rangeRequests,
-  int bytesServed,
+  int attemptedBytes,
+  int flushedBytes,
+  int abortedWrites,
+  String? firstRangeHeader,
   AudioSpeechEnvelope? envelope,
   String? extractError,
 })> _runRealSheetAlign({
@@ -335,7 +345,10 @@ Future<({
       updatedTrack: updated,
       diag: diag,
       rangeRequests: srv.rangeRequests,
-      bytesServed: srv.bytesServed,
+      attemptedBytes: srv.attemptedBytes,
+      flushedBytes: srv.flushedBytes,
+      abortedWrites: srv.abortedWrites,
+      firstRangeHeader: srv.firstRangeHeader,
       envelope: extractor.lastEnvelope,
       extractError: extractor.lastError,
     );
@@ -409,7 +422,9 @@ Future<void> _runTier({
         '[E263_REAL_UI] tier=$tierLabel case=cold_e2e shiftMs=$shiftMs '
         'track=$primaryTrackId elapsedMs=${res.elapsedMs} budgetMs=$budgetMs '
         'appliedDeltaMs=$appliedDeltaMs errMs=$errMs '
-        'rangeReqs=${res.rangeRequests} bytes=${res.bytesServed} '
+        'rangeReqs=${res.rangeRequests} firstRange="${res.firstRangeHeader ?? ''}" '
+        'attemptedBytes=${res.attemptedBytes} flushedBytes=${res.flushedBytes} '
+        'abortedWrites=${res.abortedWrites} '
         'rttMs=$_rttMs updated=${res.updatedTrack != null} '
         'err="${res.extractError ?? ''}" wins="$winLogs"',
       );
@@ -456,7 +471,9 @@ Future<void> _runTier({
     print(
       '[E263_NEG] tier=$tierLabel case=wrong_ep updated=${wrongRes.updatedTrack != null} '
       'updatedMediaId=${wrongRes.updatedTrack?.mediaId} before=$wrongBefore after=$wrongAfter '
-      'delta=${wrongAfter - wrongBefore} rangeReqs=${wrongRes.rangeRequests} bytes=${wrongRes.bytesServed}',
+      'delta=${wrongAfter - wrongBefore} rangeReqs=${wrongRes.rangeRequests} '
+      'attemptedBytes=${wrongRes.attemptedBytes} flushedBytes=${wrongRes.flushedBytes} '
+      'abortedWrites=${wrongRes.abortedWrites}',
     );
     expect(wrongRes.updatedTrack, isNull, reason: '$tierLabel accepted wrong-episode cues (delta=${wrongAfter - wrongBefore}ms)');
     expect(wrongAfter, equals(wrongBefore));
@@ -492,49 +509,6 @@ Future<void> _runTier({
             .startMs;
     expect(musicRes.updatedTrack, isNull, reason: '$tierLabel accepted pure-noise track');
     expect(musicAfter, equals(musicBefore));
-
-    // 4. Real native in-flight cancellation: cancel as soon as first HTTP Range
-    //    request arrives from native libmpv (never pre-cancel).
-    if (tierLabel == '1h') {
-      srv.resetCounters(armFirstRequest: true);
-      final cancelToken = CancelToken();
-      final realExtractor = PlatformAudioEnvelopeExtractor(
-        cacheDirectory: Directory('${tmpDir.path}${Platform.pathSeparator}vad_native_cancel'),
-      );
-      final shifted = rawCues.take(30).map((e) => e as Map<String, dynamic>).toList();
-      final plan = AudioSubtitleAligner.planProbeWindows(
-        cues: shifted
-            .map(
-              (m) => ParsedSubtitleCue(
-                index: (m['index'] as num).toInt(),
-                startMs: (m['startMs'] as num).toInt() + 3600,
-                endMs: (m['endMs'] as num).toInt() + 3600,
-                text: m['text'] as String,
-              ),
-            )
-            .toList(),
-        mediaDurationMs: durationMs,
-      );
-      final swCancel = Stopwatch()..start();
-      final future = realExtractor.extractSpeechEnvelope(
-        sourceUri: srv.uri.toString(),
-        audioTrackId: primaryTrackId,
-        probeWindows: plan.primary,
-        cancelToken: cancelToken,
-      );
-      await srv.firstRequestSeen!.future.timeout(const Duration(seconds: 5));
-      cancelToken.cancel();
-      final cancelRes = await future;
-      swCancel.stop();
-      // ignore: avoid_print
-      print(
-        '[E263_NATIVE_CANCEL] tier=$tierLabel ok=${cancelRes.isOk} '
-        'code=${cancelRes.errorOrNull?.code.name} elapsedMs=${swCancel.elapsedMilliseconds} '
-        'rangeReqs=${srv.rangeRequests}',
-      );
-      expect(cancelRes.isErr, isTrue);
-      expect(swCancel.elapsedMilliseconds, lessThan(6000));
-    }
   } finally {
     await srv.server.close(force: true);
     await bundle.closeAll();
@@ -608,6 +582,68 @@ void main() {
         budgetMs: 15000,
         coldE2eShiftsMs: const <int>[12500, -18000],
       );
+    },
+  );
+
+  testWidgets(
+    '#263 1h real native libmpv in-flight cancellation (independent of wrong_ep)',
+    timeout: const Timeout(Duration(seconds: 45)),
+    skip: _mkv1hPath.isEmpty || _manifest1hPath.isEmpty,
+    (tester) async {
+      final mkvFile = File(_mkv1hPath);
+      final manifest =
+          jsonDecode(File(_manifest1hPath).readAsStringSync()) as Map<String, dynamic>;
+      final durationMs = (manifest['durationMs'] as num).toInt();
+      final primaryTrackId = manifest['primaryTrackId'] as String;
+      final rawCues = manifest['cues'] as List<dynamic>;
+      final tmpDir = await Directory.systemTemp.createTemp('echo_263_native_cancel_');
+      final srv = await _startRangeServer(file: mkvFile, rttMs: _rttMs);
+      try {
+        srv.resetCounters(armFirstRequest: true);
+        final cancelToken = CancelToken();
+        final realExtractor = PlatformAudioEnvelopeExtractor(
+          cacheDirectory: tmpDir,
+        );
+        final plan = AudioSubtitleAligner.planProbeWindows(
+          cues: rawCues
+              .map((e) => e as Map<String, dynamic>)
+              .map(
+                (m) => ParsedSubtitleCue(
+                  index: (m['index'] as num).toInt(),
+                  startMs: (m['startMs'] as num).toInt() + 3600,
+                  endMs: (m['endMs'] as num).toInt() + 3600,
+                  text: m['text'] as String,
+                ),
+              )
+              .toList(),
+          mediaDurationMs: durationMs,
+        );
+        final swCancel = Stopwatch()..start();
+        final future = realExtractor.extractSpeechEnvelope(
+          sourceUri: srv.uri.toString(),
+          audioTrackId: primaryTrackId,
+          probeWindows: plan.primary,
+          cancelToken: cancelToken,
+        );
+        await srv.firstRequestSeen!.future.timeout(const Duration(seconds: 5));
+        cancelToken.cancel();
+        final cancelRes = await future;
+        swCancel.stop();
+        // ignore: avoid_print
+        print(
+          '[E263_NATIVE_CANCEL] tier=1h ok=${cancelRes.isOk} '
+          'code=${cancelRes.errorOrNull?.code.name} elapsedMs=${swCancel.elapsedMilliseconds} '
+          'rangeReqs=${srv.rangeRequests} attemptedBytes=${srv.attemptedBytes} '
+          'flushedBytes=${srv.flushedBytes} abortedWrites=${srv.abortedWrites}',
+        );
+        expect(cancelRes.isErr, isTrue);
+        expect(swCancel.elapsedMilliseconds, lessThan(6000));
+      } finally {
+        await srv.server.close(force: true);
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
     },
   );
 

@@ -1961,18 +1961,36 @@ final class AudioSubtitleAligner {
     }
     final overlapRatio = totalCueDur > 0 ? totalOverlap / totalCueDur : 0.0;
 
+    // Require genuine multi-cue evidence inside consensus windows so isolated
+    // single-cue-per-window wrong-episode coincidences cannot pass (#263).
+    var multiCueConsensusWindows = 0;
+    for (final w in consensusWindows) {
+      var localCount = 0;
+      for (final c in orderedCues) {
+        final cs = (c.startMs * bestScale).round() + bestRefinedOffset;
+        final ce = (c.endMs * bestScale).round() + bestRefinedOffset;
+        if (ce >= w.startMs - 1500 && cs <= w.endMs + 1500) {
+          localCount++;
+        }
+      }
+      if (localCount >= 2) multiCueConsensusWindows++;
+    }
+
     final peakRatioOk = bestEval.secondBestScore <= 0.0 ||
         bestEval.jointScore >= bestEval.secondBestScore * 1.20 ||
         (bestEval.jointScore - bestEval.secondBestScore) >= 0.08;
     final bool reliable;
     if (preparedWindows.length == 1) {
       reliable = peakRatioOk &&
+          windowCues.length >= 2 &&
           bestEval.jointZ >= 6.0 &&
           bestEval.jointScore >= 0.35 &&
           overlapRatio >= 0.35;
     } else {
       reliable = peakRatioOk &&
           bestEval.strongConsensusCount >= 2 &&
+          multiCueConsensusWindows >= 2 &&
+          windowCues.length >= 4 &&
           overlapRatio >= 0.25 &&
           ((bestEval.jointZ >= 5.5 && bestEval.jointScore >= 0.18) ||
               (bestEval.jointZ >= 4.8 && bestEval.jointScore >= 0.28));
@@ -2004,6 +2022,7 @@ final class AudioSubtitleAligner {
           'overlap=${overlapRatio.toStringAsFixed(2)} '
           'cons=${bestEval.consensusIndices.length}/${preparedWindows.length} '
           'strong=${bestEval.strongConsensusCount} '
+          'mcWins=$multiCueConsensusWindows cues=${windowCues.length} '
           'lagMs=$roughOffsetMs refinedMs=$bestRefinedOffset '
           'reliable=$reliable perWin=[${bestEval.perWindowSummary}]',
     );
