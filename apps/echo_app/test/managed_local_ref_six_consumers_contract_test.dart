@@ -97,6 +97,7 @@ void main() {
           var tempExportCounter = 0;
           final createdTempExports = <File>[];
           final photoResolveCalls = <Map<Object?, Object?>>[];
+          final photoProbeCalls = <Map<Object?, Object?>>[];
           final bookmarkCreateCalls = <String>[];
           final bookmarkResolveCalls = <String>[];
           final bookmarkStopCalls = <String>[];
@@ -129,9 +130,31 @@ void main() {
           });
 
           messenger.setMockMethodCallHandler(photoPickerChannel, (call) async {
-            expect(call.method, 'resolveAsset');
             final args =
                 (call.arguments as Map<Object?, Object?>?) ?? const {};
+            if (call.method == 'probeAssetMetadata') {
+              photoProbeCalls.add(args);
+              final ref = args['ref'] as String? ?? '';
+              if (MediaSourceHandle.isPhotoAssetReference(ref)) {
+                return <String, Object?>{
+                  'status': 'ok',
+                  'durationMs': 42000,
+                  'thumbnailBytes': Uint8List.fromList(
+                    <int>[0xFF, 0xD8, 0xFF, 0xD9],
+                  ),
+                };
+              }
+              // For non-phasset local paths (e.g. MKV), exercise fallback to
+              // the injected Dart/libmpv MediaMetadataProbe.
+              expect(
+                MediaSourceHandle.isManagedLocalReference(ref),
+                isFalse,
+                reason:
+                    'Native local-file probe must receive resolved concrete path',
+              );
+              return <String, Object?>{'status': 'unsupported'};
+            }
+            expect(call.method, 'resolveAsset');
             photoResolveCalls.add(args);
             if (args['checkOnly'] == true) {
               return <String, Object?>{
@@ -308,11 +331,22 @@ void main() {
             contentRegistry: ServiceProviderRegistry(),
           );
           expect(backfilled, isTrue);
-          expect(probe.probedUris, hasLength(1));
-          expect(
-            MediaSourceHandle.isManagedLocalReference(probe.probedUris.single),
-            isFalse,
-          );
+          expect(photoProbeCalls, hasLength(1));
+          if (isPhotoAsset) {
+            // On iOS (#334), phasset:// backfill probes natively via PhotoKit
+            // without calling resolveAsset, creating temp exports, or spawning
+            // libmpv.
+            expect(probe.probedUris, isEmpty);
+            expect(createdTempExports, isEmpty);
+          } else {
+            expect(probe.probedUris, hasLength(1));
+            expect(
+              MediaSourceHandle.isManagedLocalReference(
+                probe.probedUris.single,
+              ),
+              isFalse,
+            );
+          }
           final updatedItem = (await storageBundle.mediaLibrary
                   .getMediaItem(StudyLibraryId.en, mediaId))
               .valueOrNull!;

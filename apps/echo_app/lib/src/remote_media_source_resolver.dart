@@ -6,6 +6,8 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
 
+import 'platform_bookmarks.dart';
+
 /// Scoped playable media handle produced by [resolvePlayableMediaSource].
 ///
 /// Callers MUST invoke [release] in a `finally` block (or transfer ownership
@@ -103,7 +105,12 @@ Future<Result<ResolvedPlayableMediaSource, EchoError>>
   switch (scheme) {
     case MediaSourceScheme.local:
       if (MediaSourceHandle.isManagedLocalReference(trimmedUri)) {
-        final accessRes = await bookmarkService.acquireAccess(trimmedUri);
+        final accessRes = bookmarkService is PlatformSecurityBookmarkService
+            ? await bookmarkService.acquireAccessCancellable(
+                trimmedUri,
+                cancelToken: cancelToken,
+              )
+            : await bookmarkService.acquireAccess(trimmedUri);
         if (accessRes.isErr) {
           return Err<ResolvedPlayableMediaSource, EchoError>(
             accessRes.errorOrNull!,

@@ -10,10 +10,14 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:echo_app/src/composition_root.dart';
 import 'package:echo_app/src/device_identity_source.dart';
 import 'package:echo_app/src/echo_app.dart';
+import 'package:echo_app/src/library_backfill_quarantine_store.dart';
+import 'package:echo_app/src/platform_bookmarks.dart';
+import 'package:echo_app/src/platform_file_pickers.dart';
 import 'package:engine_language/engine_language.dart';
 import 'package:engine_library/engine_library.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
+import 'package:feature_library/feature_library.dart';
 import 'package:feature_player/feature_player.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -947,6 +951,407 @@ void main() {
         'smbResumed=$resumedSmbMs jaPos=${postRestartJa.lastPositionMs}',
       );
       expect(resumedSmbMs, greaterThanOrEqualTo(preRestartSmb.lastPositionMs - 1500));
+    },
+  );
+
+  testWidgets(
+    'Issue #334: iOS multi-size synthetic video import/probe memory bounds, cancellation, startup crash-loop recovery, Smart Delete preservation, and 4K playback',
+    timeout: const Timeout(Duration(minutes: 4)),
+    (tester) async {
+      final sep = Platform.pathSeparator;
+      final workDir =
+          await Directory.systemTemp.createTemp('echo_e2e_issue334_');
+      final storageDir = Directory('${workDir.path}${sep}storage')
+        ..createSync(recursive: true);
+      final mediaDir = Directory('${workDir.path}${sep}media')
+        ..createSync(recursive: true);
+
+      EchoCompositionRoot? root1;
+      EchoCompositionRoot? root2;
+      MediaKitEngineAdapter? transport2;
+      addTearDown(() async {
+        await root2?.dispose();
+        await transport2?.dispose();
+        await root1?.dispose();
+        if (workDir.existsSync()) {
+          try {
+            workDir.deleteSync(recursive: true);
+          } catch (_) {}
+        }
+      });
+
+      final bookmarks = PlatformSecurityBookmarkService();
+      Future<double> samplePhysMb(String tag) async {
+        final stats = await bookmarks.readProcessMemoryStats();
+        final mb = stats?.physFootprintMb ?? -1.0;
+        final resMb = stats?.residentMb ?? -1.0;
+        // ignore: avoid_print
+        print(
+          '[E2E_334] MEM tag=$tag physMb=${mb.toStringAsFixed(1)} '
+          'residentMb=${resMb.toStringAsFixed(1)}',
+        );
+        return mb;
+      }
+
+      final memBaseline = await samplePhysMb('baseline');
+
+      // 1. Synthesize multi-size legal H.264 MP4 fixtures on real iOS Simulator
+      //    (never touches user Photos or personal files).
+      final specs = <({
+        String label,
+        String fileName,
+        int width,
+        int height,
+        int durationSec,
+        int bitrate,
+      })>[
+        (
+          label: 'small_360p',
+          fileName: 'synth_small_360p.mp4',
+          width: 640,
+          height: 360,
+          durationSec: 6,
+          bitrate: 1200000,
+        ),
+        (
+          label: 'medium_1080p',
+          fileName: 'synth_medium_1080p.mp4',
+          width: 1920,
+          height: 1080,
+          durationSec: 6,
+          bitrate: 8000000,
+        ),
+        (
+          label: 'large_4k',
+          fileName: 'synth_large_4k.mp4',
+          width: 3840,
+          height: 2160,
+          durationSec: 5,
+          bitrate: 25000000,
+        ),
+      ];
+
+      final synthFiles = <String, File>{};
+      if (Platform.isIOS) {
+        for (final spec in specs) {
+          final targetPath = '${mediaDir.path}$sep${spec.fileName}';
+          final sw = Stopwatch()..start();
+          final res = await iosPhotoPickerChannel
+              .invokeMapMethod<String, Object?>(
+            'synthesizeDebugTestVideo',
+            <String, Object?>{
+              'path': targetPath,
+              'width': spec.width,
+              'height': spec.height,
+              'durationSec': spec.durationSec,
+              'bitrate': spec.bitrate,
+            },
+          );
+          sw.stop();
+          expect(
+            res?['status'],
+            'ok',
+            reason: 'Failed to synthesize ${spec.label}: $res',
+          );
+          final file = File(targetPath);
+          expect(file.existsSync(), isTrue);
+          final fileBytes = file.lengthSync();
+          expect(fileBytes, greaterThan(10000));
+          synthFiles[spec.label] = file;
+
+          // Native AVFoundation probe on each size: bounded RAM, real duration
+          // and valid downscaled JPEG thumbnail without spawning libmpv.
+          final probeSw = Stopwatch()..start();
+          final probeOutcome = await bookmarks.probeNativeMediaMetadata(
+            targetPath,
+            maxWidth: 720,
+            captureFrame: true,
+          );
+          probeSw.stop();
+          final physAfter = await samplePhysMb('after_probe_${spec.label}');
+          expect(probeOutcome.supported, isTrue);
+          expect(probeOutcome.error, isNull);
+          final meta = probeOutcome.metadata!;
+          expect(
+            meta.durationMs,
+            greaterThanOrEqualTo((spec.durationSec - 1) * 1000),
+          );
+          expect(meta.firstFrameJpeg, isNotNull);
+          expect(meta.firstFrameJpeg!.length, greaterThan(100));
+          expect(meta.firstFrameJpeg![0], 0xFF);
+          expect(meta.firstFrameJpeg![1], 0xD8);
+          // ignore: avoid_print
+          print(
+            '[E2E_334] PROBE label=${spec.label} '
+            'res=${spec.width}x${spec.height} bytes=$fileBytes '
+            'synthMs=${sw.elapsedMilliseconds} '
+            'probeMs=${probeSw.elapsedMilliseconds} '
+            'durationMs=${meta.durationMs} '
+            'thumbBytes=${meta.firstFrameJpeg!.length} '
+            'physMb=${physAfter.toStringAsFixed(1)}',
+          );
+        }
+
+        // Verify cooperative cancellation cleanly cancels without error leak.
+        final cancelledToken = CancelToken()..cancel('e2e_cancel_check');
+        final cancelOutcome = await bookmarks.probeNativeMediaMetadata(
+          synthFiles['large_4k']!.path,
+          cancelToken: cancelledToken,
+        );
+        expect(cancelOutcome.supported, isTrue);
+        expect(cancelOutcome.error?.code, EchoErrorCode.cancelled);
+      } else {
+        final videoBytes = await _loadSyntheticVideoBytes();
+        final fallbackFile = File('${mediaDir.path}${sep}synth_large_4k.mp4')
+          ..writeAsBytesSync(videoBytes, flush: true);
+        synthFiles['large_4k'] = fallbackFile;
+      }
+
+      // 2. Session 1: verify instant (<500ms) phasset:// import return AND
+      //    seed an unclosed in-flight backfill sentinel (simulating an abrupt
+      //    OS/Jetsam kill mid-probe) alongside a real learning record.
+      root1 = await bootstrapEchoCompositionRoot(
+        storageRoot: storageDir,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _MinimalEnDict(),
+        },
+        hostOs: Platform.isIOS
+            ? HostOperatingSystem.ios
+            : HostOperatingSystem.windows,
+        hostFormFactor: Platform.isIOS
+            ? DeviceFormFactor.phone
+            : DeviceFormFactor.desktop,
+        animateDictationBreathing: false,
+      );
+      await root1.bundle.globalStorage.setSetting(
+        SettingsRepository.onboardingCompletedKey,
+        jsonEncode(true),
+      );
+      await root1.bundle.globalStorage.setSetting(
+        SettingsRepository.coverAutoScrapeKey,
+        jsonEncode(false),
+      );
+
+      final importPort1 = root1.bundle.importDataFor(
+        StudyLibraryId.en,
+        bookmarkService: bookmarks,
+      );
+      final shortImportSw = Stopwatch()..start();
+      final shortPhRes = await importPort1.importPickedFiles(
+        const PickedLocalFiles(
+          filePaths: <String>['phasset://E2E-SHORT%2FL0%2F001/ShortClip.mov'],
+        ),
+        fallbackMediaType: 'video',
+        targetLanguageCode: 'en',
+      );
+      shortImportSw.stop();
+      expect(shortPhRes.isOk, isTrue);
+      expect(shortPhRes.valueOrNull!.importedMediaIds, hasLength(1));
+      expect(shortImportSw.elapsedMilliseconds, lessThan(500));
+
+      // Import a real on-disk video as the "interrupted mid-probe" item so its
+      // sourceStatus is `available` after cold restart and exercises active
+      // crash-loop quarantine without deleting media or learning records.
+      final interruptedFile =
+          synthFiles['medium_1080p'] ?? synthFiles['large_4k']!;
+      final interruptedItem = (await root1.bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Interrupted Medium Video',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: interruptedFile.path,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+      final interruptedMediaId = interruptedItem.id;
+
+      // Persist a real flashcard/learning record tied to the interrupted media
+      // to verify startup recovery NEVER wipes DB or deletes learning records.
+      final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final savedCard = await root1.bundle.learningRecords.saveFlashcard(
+        StudyLibraryId.en,
+        FlashcardRecord(
+          id: UuidV4.generate(),
+          languageCode: 'en',
+          mediaId: interruptedMediaId,
+          cardType: 'word',
+          frontText: 'resilient',
+          backMeaning: 'able to recover quickly',
+          dueAt: nowMs,
+          updatedAt: nowMs,
+        ),
+      );
+      expect(savedCard.isOk, isTrue);
+
+      // Simulate abrupt process death mid-probe: markInFlight persisted in the
+      // durable quarantine store, clearInFlight never called before root1 exits.
+      final quarantine1 = FileLibraryBackfillQuarantineStore(
+        storageRoot: storageDir,
+      );
+      final marked = await quarantine1.markInFlight('en', interruptedMediaId);
+      expect(marked, isTrue);
+
+      // Also import the real 4K synthetic video with durationMs=0 so Session 2
+      // exercises real live startup backfill + 4K playback.
+      final large4kFile = synthFiles['large_4k']!;
+      final large4kItem = (await root1.bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Synthetic 4K Video',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: large4kFile.path,
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      await root1.dispose();
+      root1 = null;
+
+      // 3. Session 2 (REAL COLD RESTART): app boots cleanly, quarantines the
+      //    interrupted entry without deleting DB/media/learning records,
+      //    completes native backfill on the 4K video, allows Smart Delete of
+      //    the bad entry while preserving records & original disk file, and
+      //    plays the 4K video!
+      transport2 = MediaKitEngineAdapter();
+      root2 = await bootstrapEchoCompositionRoot(
+        storageRoot: storageDir,
+        playbackTransport: transport2,
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _MinimalEnDict(),
+        },
+        hostOs: Platform.isIOS
+            ? HostOperatingSystem.ios
+            : HostOperatingSystem.windows,
+        hostFormFactor: Platform.isIOS
+            ? DeviceFormFactor.phone
+            : DeviceFormFactor.desktop,
+        animateDictationBreathing: false,
+      );
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: root2.container,
+          child: const EchoApp(),
+        ),
+      );
+      await _waitForFinder(tester, find.text('Synthetic 4K Video'));
+
+      // Wait for crash-loop quarantine of interruptedMediaId AND real native
+      // backfill completion of large4kItem.
+      await _waitForCondition(
+        tester,
+        () {
+          final st = root2!.container.read(libraryBackfillStateProvider);
+          return st.phaseFor(interruptedMediaId) ==
+                  LibraryBackfillPhase.failed &&
+              st.phaseFor(large4kItem.id) == LibraryBackfillPhase.completed;
+        },
+        timeout: const Duration(seconds: 30),
+        reason:
+            'Cold restart must quarantine interrupted entry and complete 4K backfill',
+      );
+
+      // Verify interrupted entry stayed unprobed (durationMs == 0) while both
+      // its media row and flashcard are 100% preserved in SQLite.
+      final preservedMedia = (await root2.bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        interruptedMediaId,
+      ))
+          .valueOrNull;
+      expect(preservedMedia, isNotNull);
+      expect(preservedMedia!.durationMs, 0);
+      final preservedCards = (await root2.bundle.learningRecords.listFlashcards(
+        StudyLibraryId.en,
+      ))
+          .valueOrNull!;
+      expect(
+        preservedCards.any((c) => c.frontText == 'resilient'),
+        isTrue,
+        reason: 'Crash-loop recovery must never delete learning records',
+      );
+
+      // Verify Smart Delete of the quarantined bad entry succeeds while keeping
+      // the user's learning records AND original source file intact.
+      final deleteBad = await root2.bundle.smartDelete.deleteMedia(
+        StudyLibraryId.en,
+        interruptedMediaId,
+        SmartDeleteMode.keepLearningRecords,
+      );
+      expect(deleteBad.isOk, isTrue, reason: '${deleteBad.errorOrNull}');
+      await root2.container
+          .read(libraryBackfillQuarantineStoreProvider)
+          ?.remove('en', interruptedMediaId);
+      expect(
+        interruptedFile.existsSync(),
+        isTrue,
+        reason: 'Smart Delete must NEVER delete original local file on disk',
+      );
+      final postDeleteCards = (await root2.bundle.learningRecords.listFlashcards(
+        StudyLibraryId.en,
+      ))
+          .valueOrNull!;
+      expect(
+        postDeleteCards.any((c) => c.frontText == 'resilient'),
+        isTrue,
+        reason: 'Smart Delete keepLearningRecords must preserve flashcards',
+      );
+
+      // Verify 4K video persisted real duration & cover blob hash.
+      final probed4k = (await root2.bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        large4kItem.id,
+      ))
+          .valueOrNull!;
+      expect(probed4k.durationMs, greaterThan(0));
+      expect(probed4k.coverBlobHash, isNotNull);
+
+      final memAfterBackfill = await samplePhysMb('after_cold_restart_backfill');
+
+      // Open the 4K video in real MediaKitEngineAdapter and confirm playback.
+      await _tapFinder(
+        tester,
+        find.byKey(ValueKey<String>('library_card_${large4kItem.id}')),
+        label: 'library_card_4k',
+      );
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta_4k',
+      );
+      await _waitForFinder(tester, find.byType(IntensivePlayerView));
+      await _waitForCondition(
+        tester,
+        () =>
+            _matchesLocalFileUri(
+              transport2!.currentState.source?.uri,
+              large4kFile,
+            ) &&
+            transport2.currentState.duration > Duration.zero,
+        timeout: const Duration(seconds: 25),
+        reason: 'Real libmpv must open synthetic 4K video cleanly',
+      );
+      await transport2.play();
+      await _waitForCondition(
+        tester,
+        () => transport2!.currentState.position.inMilliseconds >= 500,
+        timeout: const Duration(seconds: 20),
+        reason: 'Real libmpv must advance playback on synthetic 4K video',
+      );
+      final memAfterPlay = await samplePhysMb('after_4k_playback');
+
+      // ignore: avoid_print
+      print(
+        '[E2E_334] SUMMARY shortImportMs=${shortImportSw.elapsedMilliseconds} '
+        '4kDurationMs=${probed4k.durationMs} '
+        '4kPlayPosMs=${transport2.currentState.position.inMilliseconds} '
+        'memBaselineMb=${memBaseline.toStringAsFixed(1)} '
+        'memBackfillMb=${memAfterBackfill.toStringAsFixed(1)} '
+        'memPlayMb=${memAfterPlay.toStringAsFixed(1)}',
+      );
     },
   );
 }

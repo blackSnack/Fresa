@@ -155,6 +155,10 @@ final class _MediaKitHeadlessWorkerBackend
             title: 'Fresa Timeline Thumbnails',
             muted: true,
             libass: false,
+            // Cap headless thumbnail/probe demuxer buffer to 4 MiB (down from
+            // media_kit's 32 MiB default) so large 4K/high-bitrate probes
+            // never pin 64+ MiB of extra RAM alongside the main player (#334).
+            bufferSize: 4 * 1024 * 1024,
           ),
         ) {
     final safeWidth = maxWidth.clamp(64, 1280).toInt();
@@ -204,6 +208,9 @@ final class _MediaKitHeadlessWorkerBackend
     });
     try {
       await (player.platform as dynamic).setProperty('cache-on-disk', 'no');
+      await (player.platform as dynamic)
+          .setProperty('demuxer-max-back-bytes', '1048576');
+      await (player.platform as dynamic).setProperty('vd-lavc-threads', '2');
     } catch (_) {
       // No native property bridge in test/web backends.
     }
