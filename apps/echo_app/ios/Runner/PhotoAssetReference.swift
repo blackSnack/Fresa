@@ -483,7 +483,7 @@ enum PhotoAssetReference {
     ]
   }
 
-  #if DEBUG && targetEnvironment(simulator)
+  #if targetEnvironment(simulator)
   static func handleDebugMethod(
     _ method: String,
     args: [String: Any],

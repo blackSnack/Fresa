@@ -55,7 +55,7 @@ public final class PhotoPickerPlugin: NSObject, FlutterPlugin,
     case "getProcessMemoryStats":
       result(PhotoAssetReference.processMemoryStats())
     default:
-      #if DEBUG && targetEnvironment(simulator)
+      #if targetEnvironment(simulator)
       if PhotoAssetReference.handleDebugMethod(call.method, args: args, result: result) { return }
       #endif
       result(FlutterMethodNotImplemented)
