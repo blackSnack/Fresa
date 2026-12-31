@@ -73,6 +73,9 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   _DragHandleMode _dragMode = _DragHandleMode.none;
   PlayerClipSelection? _dragOriginSelection;
   int _dragAccumulatedMs = 0;
+  int? _dragStartPlayheadMs;
+  int? _dragPreviewPlayheadMs;
+  Timer? _playheadSettleTimer;
   int? _snapLineMs;
   StreamSubscription<PlayerEngineSnapshot>? _auditionSub;
   Timer? _auditionTimer;
@@ -727,11 +730,24 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _viewAdjusted = true;
   }
 
+  int _readCurrentPlayheadMs() => ref
+      .read(intensivePlayerControllerProvider(widget.request))
+      .playback
+      .position
+      .inMilliseconds;
+
+  void _clearDragPreviewPlayhead() {
+    _playheadSettleTimer?.cancel();
+    _playheadSettleTimer = null;
+    _dragPreviewPlayheadMs = null;
+  }
+
   Future<void> _auditionRange() async {
     if (_auditioning) {
       await _cancelAudition();
       return;
     }
+    _clearDragPreviewPlayhead();
     final engine = _mediaEngine;
     if (engine == null) return;
     final generation = ++_auditionGeneration;
@@ -1111,21 +1127,45 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _dragOriginSelection =
         _dragMode == _DragHandleMode.none ? null : _selection;
     _dragAccumulatedMs = 0;
+    if (_dragMode != _DragHandleMode.none) {
+      _playheadSettleTimer?.cancel();
+      _playheadSettleTimer = null;
+      _dragStartPlayheadMs = _readCurrentPlayheadMs();
+      _dragPreviewPlayheadMs = switch (_dragMode) {
+        _DragHandleMode.start => _selection.startMs,
+        _DragHandleMode.end => _selection.endMs,
+        _DragHandleMode.pan => (_dragStartPlayheadMs ?? _selection.startMs)
+            .clamp(_selection.startMs, _selection.endMs)
+            .toInt(),
+        _DragHandleMode.none => null,
+      };
+    }
   }
 
   void _finishDrag() {
     final hadDrag = _dragMode != _DragHandleMode.none;
     _dragMode = _DragHandleMode.none;
     _dragOriginSelection = null;
+    _dragStartPlayheadMs = null;
     _dragAccumulatedMs = 0;
-    if (_snapLineMs != null) {
+    if (_snapLineMs != null || hadDrag) {
       setState(() {
         _snapLineMs = null;
+        if (hadDrag) {
+          _dragPreviewPlayheadMs = _selection.startMs;
+        }
       });
     }
     if (hadDrag && mounted) {
       _syncClipRangeToController();
       _dragSeekClock.reset();
+      _playheadSettleTimer?.cancel();
+      _playheadSettleTimer = Timer(const Duration(milliseconds: 600), () {
+        if (!mounted || _disposed || _dragMode != _DragHandleMode.none) return;
+        if (_dragPreviewPlayheadMs != null) {
+          setState(() => _dragPreviewPlayheadMs = null);
+        }
+      });
       unawaited(_scrubPreviewTo(_selection.startMs, throttle: false));
       _scheduleThumbnailStrip();
     }
@@ -1246,6 +1286,16 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     setState(() {
       _selection = next;
       _snapLineMs = detectedSnapMs;
+      _dragPreviewPlayheadMs = switch (_dragMode) {
+        _DragHandleMode.start => next.startMs,
+        _DragHandleMode.end => next.endMs,
+        _DragHandleMode.pan =>
+          ((_dragStartPlayheadMs ?? origin.startMs) +
+                  (next.startMs - origin.startMs))
+              .clamp(next.startMs, next.endMs)
+              .toInt(),
+        _DragHandleMode.none => _dragPreviewPlayheadMs,
+      };
       if (!suppressAutoPan) {
         _autoPanForPointer(pointerX, viewportWidth, deltaX);
       }
@@ -1270,6 +1320,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _wheelZoomIdleTimer?.cancel();
     _wheelZoomIdleTimer = null;
     _wheelZooming = false;
+    _clearDragPreviewPlayhead();
     for (final timer in _thumbnailRetryTimers.values) {
       timer.cancel();
     }
@@ -1388,10 +1439,19 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
           LayoutBuilder(
             builder: (context, constraints) {
               final viewportWidth = constraints.maxWidth;
-              final playheadMs = ref.watch(
+              final livePlayheadMs = ref.watch(
                 intensivePlayerControllerProvider(widget.request)
                     .select((s) => s.playback.position.inMilliseconds),
               );
+              final pendingPreviewPlayhead = _dragPreviewPlayheadMs;
+              if (_dragMode == _DragHandleMode.none &&
+                  pendingPreviewPlayhead != null &&
+                  (livePlayheadMs - pendingPreviewPlayhead).abs() <= 250) {
+                _playheadSettleTimer?.cancel();
+                _playheadSettleTimer = null;
+                _dragPreviewPlayheadMs = null;
+              }
+              final playheadMs = _dragPreviewPlayheadMs ?? livePlayheadMs;
               final selectionLeft = _timeToX(_selection.startMs, viewportWidth);
               final selectionRight = _timeToX(_selection.endMs, viewportWidth);
               final maxHandleLeft =

@@ -1921,11 +1921,19 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
     state = state.copyWith(clipStartMs: startMs, clipEndMs: endMs);
   }
 
+  int _previewSeekSeq = 0;
+
   /// Scrubs the preview to an absolute media time inside the clip (no play).
+  /// Uses a latest-wins sequence guard so rapid handle reversals never let a
+  /// stale pause/seek overwrite a newer handle position (#341).
   Future<void> previewClipSeek(int positionMs) async {
     if (!state.isClipperExpanded) return;
+    final seq = ++_previewSeekSeq;
     if (state.playback.isPlaying) {
       await engine.pause();
+      if (_disposed || !state.isClipperExpanded || seq != _previewSeekSeq) {
+        return;
+      }
     }
     await engine.seek(Duration(milliseconds: positionMs));
   }
