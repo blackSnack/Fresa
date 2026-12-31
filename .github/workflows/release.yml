@@ -1102,10 +1102,15 @@ jobs:
   publish-release:
     needs: [verify, verify-backend, package-windows, package-ios, verify-ios-e2e]
     if: ${{ github.event_name == 'push' || inputs.publish != 'false' }}
+    permissions:
+      contents: write
+      pull-requests: read
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Download verified release artifacts & E2E summary
         uses: actions/download-artifact@v4
         with:
@@ -1129,8 +1134,15 @@ jobs:
           test -s "$ios_ipa" || { echo "::error::Missing required iOS release asset: $ios_ipa"; exit 1; }
           test -s "dist/ios_gate_summary.json" || { echo "::error::Missing verified iOS E2E gate summary"; exit 1; }
           (cd dist && sha256sum "EchoSpeak-${tag}-windows-x64.zip" "EchoSpeak-${tag}-ios-unsigned.ipa" > SHA256SUMS.txt)
+          python3 tool/ci/release_notes.py collect-git-changes \
+            --repo-root "." \
+            --repo "${{ github.repository }}" \
+            --tag "$tag" \
+            --target-sha "$CHECKOUT_SHA" \
+            --out "dist/release_changes.json"
           python3 tool/ci/release_notes.py generate \
             --tag "$tag" \
+            --changes-json "dist/release_changes.json" \
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \
             --run-id "$EVIDENCE_RUN_ID" \
@@ -1160,7 +1172,6 @@ jobs:
               --repo "${{ github.repository }}" \
               --title "Echo Speak $tag" \
               --notes-file release_notes.md \
-              --generate-notes \
               $prerelease_flag
           fi
 
