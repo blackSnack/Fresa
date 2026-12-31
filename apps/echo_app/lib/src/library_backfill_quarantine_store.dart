@@ -66,12 +66,20 @@ final class FileLibraryBackfillQuarantineStore
         return;
       }
       final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) {
+      if (decoded is! Map<String, dynamic> ||
+          !decoded.containsKey('inFlight') ||
+          !decoded.containsKey('quarantined')) {
         _isHealthy = false;
         return;
       }
-      _loadSection(decoded['inFlight'], _inFlight);
-      _loadSection(decoded['quarantined'], _quarantined);
+      final loadedInFlight = _parseSection(decoded['inFlight']);
+      final loadedQuarantined = _parseSection(decoded['quarantined']);
+      if (loadedInFlight == null || loadedQuarantined == null) {
+        _isHealthy = false;
+        return;
+      }
+      _inFlight.addAll(loadedInFlight);
+      _quarantined.addAll(loadedQuarantined);
     } catch (_) {
       _inFlight.clear();
       _quarantined.clear();
@@ -79,20 +87,26 @@ final class FileLibraryBackfillQuarantineStore
     }
   }
 
-  static void _loadSection(
-    Object? rawSection,
-    Map<String, Set<String>> target,
-  ) {
-    if (rawSection is! Map<String, dynamic>) return;
+  /// Strictly validates a persisted section map: every library key must be
+  /// non-empty, its value must be a List, and every element must be a non-empty
+  /// String. Returns `null` on any schema violation (fail-closed).
+  static Map<String, Set<String>>? _parseSection(Object? rawSection) {
+    if (rawSection is! Map<String, dynamic>) return null;
+    final parsed = <String, Set<String>>{};
     for (final entry in rawSection.entries) {
+      if (entry.key.trim().isEmpty) return null;
       final value = entry.value;
-      if (value is List<dynamic>) {
-        final keys = value.whereType<String>().where((s) => s.isNotEmpty).toSet();
-        if (keys.isNotEmpty) {
-          target[entry.key] = keys;
-        }
+      if (value is! List<dynamic>) return null;
+      final keys = <String>{};
+      for (final item in value) {
+        if (item is! String || item.isEmpty) return null;
+        keys.add(item);
+      }
+      if (keys.isNotEmpty) {
+        parsed[entry.key] = keys;
       }
     }
+    return parsed;
   }
 
   static Map<String, List<String>> _serializeSection(

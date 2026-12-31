@@ -108,6 +108,39 @@ void main() {
     expect(file.readAsStringSync(), '{corrupt json');
   });
 
+  test('valid JSON with invalid schema marks store unhealthy and preserves file',
+      () async {
+    const invalidPayloads = <String>[
+      '{}',
+      '{"inFlight":{}}',
+      '{"inFlight":"bad","quarantined":{}}',
+      '{"inFlight":{},"quarantined":[]}',
+      '{"inFlight":{"en":"not-a-list"},"quarantined":{}}',
+      '{"inFlight":{"en":[123]},"quarantined":{}}',
+      '{"inFlight":{"en":[""]},"quarantined":{}}',
+      '{"inFlight":{" ":["k1"]},"quarantined":{}}',
+    ];
+    for (var i = 0; i < invalidPayloads.length; i++) {
+      final tempDir =
+          Directory.systemTemp.createTempSync('echo_quarantine_schema_${i}_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final payload = invalidPayloads[i];
+      final file = File(
+        '${tempDir.path}${Platform.pathSeparator}backfill_quarantine.json',
+      )..writeAsStringSync(payload);
+
+      final store = FileLibraryBackfillQuarantineStore(storageRoot: tempDir);
+      expect(store.isHealthy, isFalse, reason: 'payload=$payload');
+      expect(store.readInFlightKeys('en'), isEmpty);
+      expect(store.readQuarantinedKeys('en'), isEmpty);
+      expect(await store.markInFlight('en', 'k1'), isFalse);
+      expect(await store.promoteInFlightToQuarantine('en'), isNull);
+      expect(file.readAsStringSync(), payload, reason: 'must preserve file');
+    }
+  });
+
   test('recovers durable state from .bak when interrupted between swap steps',
       () async {
     final tempDir = Directory.systemTemp.createTempSync('echo_quarantine_bak_');
