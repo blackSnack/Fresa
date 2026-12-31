@@ -599,10 +599,18 @@ void main() {
         );
       }
 
+      // ignore: avoid_print
+      print('ECHO_SIM_TAIL_STAGE: reset_orientation_start');
+      final tailSw = Stopwatch()..start();
       await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
         DeviceOrientation.portraitUp,
-      ]);
-      await _pumpFrames(tester, count: 12);
+      ]).timeout(const Duration(seconds: 15));
+      // ignore: avoid_print
+      print('ECHO_SIM_TAIL_STAGE: reset_orientation_done elapsedMs=${tailSw.elapsedMilliseconds}');
+      await _pumpFrames(tester, count: 12)
+          .timeout(const Duration(seconds: 30));
+      // ignore: avoid_print
+      print('ECHO_SIM_TAIL_STAGE: tail_pump_done elapsedMs=${tailSw.elapsedMilliseconds}');
       // ignore: avoid_print
       print('ECHO_SIM_REC_STOP');
       // ignore: avoid_print
