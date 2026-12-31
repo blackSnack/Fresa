@@ -356,6 +356,7 @@ Future<void> _waitForCondition(
   bool Function() predicate, {
   Duration timeout = const Duration(seconds: 30),
   required String reason,
+  String Function()? debugDetails,
 }) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
@@ -363,7 +364,12 @@ Future<void> _waitForCondition(
     await _pumpFrame(tester);
     if (predicate()) return;
   }
-  throw TestFailure('Timed out waiting for condition: $reason');
+  final extra = debugDetails?.call();
+  throw TestFailure(
+    extra == null || extra.isEmpty
+        ? 'Timed out waiting for condition: $reason'
+        : 'Timed out waiting for condition: $reason ($extra)',
+  );
 }
 
 Future<void> _maybeCaptureScreenshot(
@@ -967,12 +973,14 @@ void main() {
         ..createSync(recursive: true);
 
       EchoCompositionRoot? root1;
+      MediaKitEngineAdapter? transport1;
       EchoCompositionRoot? root2;
       MediaKitEngineAdapter? transport2;
       addTearDown(() async {
         await root2?.dispose();
         await transport2?.dispose();
         await root1?.dispose();
+        await transport1?.dispose();
         if (workDir.existsSync()) {
           try {
             workDir.deleteSync(recursive: true);
@@ -1308,9 +1316,22 @@ void main() {
       //    import return, seed an unclosed in-flight backfill sentinel on the
       //    REAL 3-minute (~30MB) `long_1080p_180s` `phasset://` (simulating
       //    abrupt crash mid-probe) + real flashcard, plus REAL 4K 45s (~55MB)
-      //    & edited `phasset://` entries for Session 2 cold restart.
+      //    & edited `phasset://` entries for Session 2 root-reopen.
+      transport1 = MediaKitEngineAdapter();
+      // Under LiveTestWidgetsFlutterBinding (onlyPumps), VideoController defers
+      // native texture creation to addPostFrameCallback; pump frames so
+      // transport1 initializes cleanly before root1.dispose() instead of timing
+      // out in waitForVideoControllerInitializationIfAttached and racing root2.
+      await _waitForCondition(
+        tester,
+        () => transport1!.videoController.id.value != null,
+        timeout: const Duration(seconds: 15),
+        reason: 'Session 1 MediaKitEngineAdapter VideoController must initialize before dispose',
+        debugDetails: () => 'vcId=${transport1?.videoController.id.value}',
+      );
       root1 = await bootstrapEchoCompositionRoot(
         storageRoot: storageDir,
+        playbackTransport: transport1,
         dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
           StudyLibraryId.en: _MinimalEnDict(),
         },
@@ -1426,6 +1447,8 @@ void main() {
 
       await root1.dispose();
       root1 = null;
+      await transport1.dispose();
+      transport1 = null;
 
       // 3. Session 2 (IN-PROCESS COMPOSITION-ROOT / SQLITE / QUARANTINE REOPEN;
       //    note: disposes root1 & re-opens fresh EchoCompositionRoot + SQLite +
@@ -1461,6 +1484,15 @@ void main() {
           child: const EchoApp(),
         ),
       );
+      await _waitForCondition(
+        tester,
+        () => transport2!.videoController.id.value != null,
+        timeout: const Duration(seconds: 15),
+        reason: 'Session 2 MediaKitEngineAdapter VideoController must initialize after pumpWidget',
+        debugDetails: () => 'vcId=${transport2?.videoController.id.value}',
+      );
+      // ignore: avoid_print
+      print('[E2E_334] SESSION2_TRANSPORT vcId=${transport2.videoController.id.value}');
       await _waitForFinder(tester, find.text('Synthetic 4K 45s Photo'));
 
       await _waitForCondition(
@@ -1588,6 +1620,12 @@ void main() {
         },
         timeout: const Duration(seconds: 30),
         reason: 'Real libmpv must resolve and open 45s 4K phasset:// video',
+        debugDetails: () {
+          final s = transport2!.currentState;
+          return 'vcId=${transport2.videoController.id.value} '
+              'uri=${s.source?.uri} durMs=${s.duration.inMilliseconds} '
+              'posMs=${s.position.inMilliseconds} err=${s.errorMessage}';
+        },
       );
       await transport2.play();
       await _waitForCondition(
@@ -1595,6 +1633,13 @@ void main() {
         () => transport2!.currentState.position.inMilliseconds >= 500,
         timeout: const Duration(seconds: 25),
         reason: 'Real libmpv must advance playback on 45s 4K phasset:// video',
+        debugDetails: () {
+          final s = transport2!.currentState;
+          return 'vcId=${transport2.videoController.id.value} '
+              'uri=${s.source?.uri} durMs=${s.duration.inMilliseconds} '
+              'posMs=${s.position.inMilliseconds} playing=${s.isPlaying} '
+              'err=${s.errorMessage}';
+        },
       );
       final memAfterPlay = await samplePhysMb('after_4k_phasset_playback');
       final finalCounters = await readNativeCounters();
