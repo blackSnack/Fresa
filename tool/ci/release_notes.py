@@ -393,18 +393,108 @@ def parse_commit_entry(subject: str) -> Optional[Dict[str, Any]]:
     return {"title": clean, "labels": [], "ref": ""}
 
 
+_PURE_COMBINATION_TITLE_RE = re.compile(
+    r"^(?:[A-Za-z0-9_.\-/\s()]+?\s+)?"
+    r"(?:combining|integrating)\s+"
+    r"#\d+(?:\s*\(#\d+\))?"
+    r"(?:(?:\s*,\s*|\s+and\s+|\s*&\s*)(?:and\s+)?#\d+(?:\s*\(#\d+\))?)*"
+    r"\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_combination_title(title: str) -> bool:
+    """Returns True ONLY when the wrapper title names a pure combination of PRs
+    with no extra prose describing integration-only fixes or changes."""
+    return bool(_PURE_COMBINATION_TITLE_RE.match(title.strip()))
+
+
 def _default_gh_pr_fetcher(repo: str, pr_number: int) -> Optional[Dict[str, Any]]:
-    """Read-only fetch of PR metadata via `gh api` (returns None on any error)."""
+    """Read-only fetch of PR metadata via `gh api` with bounded timeout."""
     try:
         out = subprocess.check_output(
             ["gh", "api", f"repos/{repo}/pulls/{pr_number}"],
             text=True,
             stderr=subprocess.DEVNULL,
+            timeout=15,
         )
         data = json.loads(out)
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _has_only_child_commits_in_merge(
+    *,
+    repo_root: Path,
+    merge_sha: str,
+    child_head_shas: Sequence[str],
+) -> bool:
+    """Conservatively verifies that `merge_sha^1..merge_sha^2` contains no extra
+    non-child commits and no unknown merges outside `child_head_shas`."""
+    try:
+        parents_line = subprocess.check_output(
+            ["git", "-C", str(repo_root), "rev-list", "--parents", "-n", "1", merge_sha],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        parts = parents_line.split()
+        if len(parts) != 3:
+            return False
+        base_parent, tip_parent = parts[1], parts[2]
+        not_args = ["--not", *[sha for sha in child_head_shas if sha]]
+        if len(not_args) == 1:
+            return False
+
+        extra_regular = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "rev-list",
+                "--no-merges",
+                f"{base_parent}..{tip_parent}",
+                *not_args,
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if extra_regular:
+            return False
+
+        child_prefixes = {sha.lower() for sha in child_head_shas if sha}
+
+        def _matches_child(sha: str) -> bool:
+            low = sha.lower()
+            return any(
+                low == c or low.startswith(c) or c.startswith(low)
+                for c in child_prefixes
+            )
+
+        extra_merges_raw = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "rev-list",
+                "--merges",
+                "--parents",
+                f"{base_parent}..{tip_parent}",
+                *not_args,
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        for line in extra_merges_raw.splitlines():
+            m_parts = line.split()
+            if len(m_parts) < 3:
+                return False
+            # At least one non-first parent must be a verified child head.
+            if not any(_matches_child(p) for p in m_parts[2:]):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def _try_expand_wrapper_children(
@@ -414,18 +504,25 @@ def _try_expand_wrapper_children(
     repo_root: Path,
     repo: str,
     pr_fetcher: Any,
-    is_ancestor_sha: Any,
+    expected_base_ref: str = "master",
+    verify_merge_range: bool = True,
 ) -> Optional[List[Dict[str, Any]]]:
     """Expands a `Merge PR #NNN:` wrapper into its verified child PRs.
 
-    Returns the child entries ONLY when every child PR ref named in the wrapper
-    title is confirmed merged, reachable from `merge_sha`, and has a non-empty
-    title via read-only PR metadata. Returns `None` to keep the wrapper intact
-    whenever any child fails verification or metadata lookup.
+    Returns child entries ONLY when:
+      1. The wrapper title is strictly a pure combination list (no extra prose).
+      2. Every child PR has exact `number` match, `merged == true`, matching
+         `base.ref`, exact `merge_commit_sha == merge_sha`, and non-empty title.
+      3. The integration merge range contains no extra non-child commits or
+         unknown merges outside the verified child head SHAs.
+    Returns `None` to keep the wrapper intact on any failed check.
     """
+    wrapper_title = str(wrapper_item.get("title") or "").strip()
+    if not _is_pure_combination_title(wrapper_title):
+        return None
     child_refs = sorted(
         _extract_child_pr_refs(
-            str(wrapper_item.get("title") or ""),
+            wrapper_title,
             str(wrapper_item.get("ref") or ""),
         ),
         key=lambda r: int(r[1:]),
@@ -433,29 +530,41 @@ def _try_expand_wrapper_children(
     if not child_refs or pr_fetcher is None:
         return None
     expanded: List[Dict[str, Any]] = []
+    child_head_shas: List[str] = []
     for ref in child_refs:
         pr_num = int(ref[1:])
         meta = pr_fetcher(repo, pr_num)
         if not isinstance(meta, dict):
             return None
+        if meta.get("number") != pr_num:
+            return None
         if meta.get("merged") is not True:
+            return None
+        base_ref = str((meta.get("base") or {}).get("ref") or "").strip()
+        if expected_base_ref and base_ref != expected_base_ref:
             return None
         title = str(meta.get("title") or "").strip()
         if not title:
             return None
-        head_sha = str((meta.get("head") or {}).get("sha") or "").strip()
         merge_commit_sha = str(meta.get("merge_commit_sha") or "").strip()
-        reachable = (merge_commit_sha == merge_sha) or (
-            bool(head_sha) and is_ancestor_sha(head_sha, merge_sha)
-        )
-        if not reachable:
+        if not merge_commit_sha or merge_commit_sha != merge_sha:
             return None
+        head_sha = str((meta.get("head") or {}).get("sha") or "").strip()
+        if not head_sha:
+            return None
+        child_head_shas.append(head_sha)
         labels = [
             str(lbl.get("name"))
             for lbl in (meta.get("labels") or [])
             if isinstance(lbl, dict) and lbl.get("name")
         ]
         expanded.append({"title": title, "labels": labels, "ref": ref})
+    if verify_merge_range and not _has_only_child_commits_in_merge(
+        repo_root=repo_root,
+        merge_sha=merge_sha,
+        child_head_shas=child_head_shas,
+    ):
+        return None
     return expanded
 
 
@@ -532,7 +641,6 @@ def resolve_git_changes(
                 repo_root=repo_root,
                 repo=repo,
                 pr_fetcher=pr_fetcher,
-                is_ancestor_sha=_is_ancestor,
             )
             if children:
                 items.extend(children)

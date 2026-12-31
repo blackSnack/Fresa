@@ -1102,6 +1102,9 @@ jobs:
   publish-release:
     needs: [verify, verify-backend, package-windows, package-ios, verify-ios-e2e]
     if: ${{ github.event_name == 'push' || inputs.publish != 'false' }}
+    permissions:
+      contents: write
+      pull-requests: read
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:

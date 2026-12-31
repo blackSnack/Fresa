@@ -554,24 +554,30 @@ class TestReleaseNotesGenerator(unittest.TestCase):
             # Case A: fake verified PR metadata expands #345 -> 3 children + #340 = 4 unique entries.
             fake_prs = {
                 342: {
+                    "number": 342,
                     "merged": True,
+                    "base": {"ref": "master"},
                     "title": "fix(library,ios): persist backfill quarantine to break startup crash loop (Ref #334)",
                     "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
-                    "head": {"sha": "0c4b545"},
+                    "head": {"sha": "0c4b545ef5553467fb4b1060669fd847864462d4"},
                     "labels": [],
                 },
                 343: {
+                    "number": 343,
                     "merged": True,
+                    "base": {"ref": "master"},
                     "title": "fix(subtitle,media): harden sparse auto-align reliability & cross-platform diagnostics (Ref #263)",
                     "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
-                    "head": {"sha": "ce19ea26"},
+                    "head": {"sha": "ce19ea26b4fe520b6ae38543b5d02536cda60d68"},
                     "labels": [],
                 },
                 344: {
+                    "number": 344,
                     "merged": True,
+                    "base": {"ref": "master"},
                     "title": "feat(player): durable non-blocking clip save <=3s (#131) & clipper playhead sync (#341)",
                     "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
-                    "head": {"sha": "189551a"},
+                    "head": {"sha": "189551a7f922311c840719eee254b766fbef5e15"},
                     "labels": [],
                 },
             }
@@ -603,6 +609,82 @@ class TestReleaseNotesGenerator(unittest.TestCase):
                 pr_fetcher=lambda _repo, num: unmerged.get(num),
             )
             self.assertEqual([it["ref"] for it in unmerged_items], ["#345", "#340"])
+
+            # Case D: extra integration-only fix prose in wrapper title -> MUST keep wrapper.
+            self.assertIsNone(
+                rn._try_expand_wrapper_children(
+                    wrapper_item={
+                        "title": "F2 integration combining #342, #343, and #344 plus a new integration-only fix",
+                        "labels": ["integration-pr"],
+                        "ref": "#345",
+                    },
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    repo_root=repo_root,
+                    repo="blackSnack/Fresa",
+                    pr_fetcher=lambda _repo, num: fake_prs.get(num),
+                )
+            )
+
+            # Case E: mismatched merge_commit_sha (old ancestor PR) -> MUST keep wrapper.
+            old_ancestor = dict(fake_prs)
+            old_ancestor[342] = {**fake_prs[342], "merge_commit_sha": "0" * 40}
+            self.assertIsNone(
+                rn._try_expand_wrapper_children(
+                    wrapper_item={
+                        "title": "F2 integration combining #342 (#334), #343 (#263), and #344 (#131)",
+                        "labels": ["integration-pr"],
+                        "ref": "#345",
+                    },
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    repo_root=repo_root,
+                    repo="blackSnack/Fresa",
+                    pr_fetcher=lambda _repo, num: old_ancestor.get(num),
+                )
+            )
+
+            # Case F: incomplete metadata (missing number / wrong base.ref) -> MUST keep wrapper.
+            bad_num = dict(fake_prs)
+            bad_num[343] = {**fake_prs[343], "number": 999}
+            self.assertIsNone(
+                rn._try_expand_wrapper_children(
+                    wrapper_item={
+                        "title": "F2 integration combining #342 (#334), #343 (#263), and #344 (#131)",
+                        "labels": ["integration-pr"],
+                        "ref": "#345",
+                    },
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    repo_root=repo_root,
+                    repo="blackSnack/Fresa",
+                    pr_fetcher=lambda _repo, num: bad_num.get(num),
+                )
+            )
+            bad_base = dict(fake_prs)
+            bad_base[344] = {**fake_prs[344], "base": {"ref": "dev"}}
+            self.assertIsNone(
+                rn._try_expand_wrapper_children(
+                    wrapper_item={
+                        "title": "F2 integration combining #342 (#334), #343 (#263), and #344 (#131)",
+                        "labels": ["integration-pr"],
+                        "ref": "#345",
+                    },
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    repo_root=repo_root,
+                    repo="blackSnack/Fresa",
+                    pr_fetcher=lambda _repo, num: bad_base.get(num),
+                )
+            )
+
+            # Case G: missing a child head SHA leaves extra non-child commits -> MUST keep wrapper.
+            self.assertFalse(
+                rn._has_only_child_commits_in_merge(
+                    repo_root=repo_root,
+                    merge_sha="7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    child_head_shas=[
+                        "0c4b545ef5553467fb4b1060669fd847864462d4",
+                        "ce19ea26b4fe520b6ae38543b5d02536cda60d68",
+                    ],
+                )
+            )
 
 
 if __name__ == "__main__":
