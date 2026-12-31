@@ -2170,6 +2170,24 @@ List<Override> buildRootProviderOverrides({
           );
         },
       ),
+      clipSaveCoordinatorProvider.overrideWith((ref) {
+        final useCase = ref.watch(clipUseCaseProvider);
+        if (useCase == null) return null;
+        final coordinator = ClipSaveCoordinator(
+          useCase: useCase,
+          taskStore: ref.watch(clipSaveTaskStoreProvider),
+          sourceResolver: ref.watch(clipSaveSourceResolverProvider),
+          deferredDeleteExecutor:
+              ref.watch(clipSaveDeferredDeleteExecutorProvider),
+          deferredSeriesDeleteExecutor:
+              ref.watch(clipSaveDeferredSeriesDeleteExecutorProvider),
+          onDiagnostic: ref.watch(clipSaveDiagnosticSinkProvider),
+        );
+        ref.onDispose(() {
+          unawaited(coordinator.dispose());
+        });
+        return coordinator;
+      }),
       sentenceFlashcardUseCaseProvider.overrideWith(
         (ref) => SentenceFlashcardUseCase(
           learningRecords: ref.watch(learningRecordPortProvider),

@@ -1599,11 +1599,14 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   int _playerRetryNonce = 0;
   bool _handlingPlayerExit = false;
   late final _streamProxy = ref.read(localVfsStreamProxyProvider);
+  late final ClipSaveCoordinator? _clipSaveCoordinator =
+      ref.read(clipSaveCoordinatorProvider);
 
   @override
   void initState() {
     super.initState();
     _streamProxy;
+    _clipSaveCoordinator;
   }
 
   void releaseActivePlaybackBookmark() {
@@ -1618,7 +1621,7 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     final uri = _activeProxyUri;
     _activeProxyUri = null;
     if (uri == null) return;
-    final coordinator = ref.read(clipSaveCoordinatorProvider);
+    final coordinator = _clipSaveCoordinator;
     final uriText = uri.toString();
     if (coordinator != null && coordinator.hasInFlightForSourceUri(uriText)) {
       // Keep the loopback proxy entry registered until any in-flight

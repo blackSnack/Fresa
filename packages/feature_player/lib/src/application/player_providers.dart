@@ -1064,23 +1064,33 @@ final clipSaveDeferredSeriesDeleteExecutorProvider =
 /// non-blocking clip saving (#131). Intentionally non-`autoDispose` so
 /// queued/running saves finish cleanly even after the user exits the player
 /// or switches media.
-final clipSaveCoordinatorProvider = Provider<ClipSaveCoordinator?>((ref) {
-  final useCase = ref.watch(clipUseCaseProvider);
-  if (useCase == null) return null;
-  final coordinator = ClipSaveCoordinator(
-    useCase: useCase,
-    taskStore: ref.watch(clipSaveTaskStoreProvider),
-    sourceResolver: ref.watch(clipSaveSourceResolverProvider),
-    deferredDeleteExecutor: ref.watch(clipSaveDeferredDeleteExecutorProvider),
-    deferredSeriesDeleteExecutor:
-        ref.watch(clipSaveDeferredSeriesDeleteExecutorProvider),
-    onDiagnostic: ref.watch(clipSaveDiagnosticSinkProvider),
-  );
-  ref.onDispose(() {
-    unawaited(coordinator.dispose());
-  });
-  return coordinator;
-});
+final clipSaveCoordinatorProvider = Provider<ClipSaveCoordinator?>(
+  (ref) {
+    final useCase = ref.watch(clipUseCaseProvider);
+    if (useCase == null) return null;
+    final coordinator = ClipSaveCoordinator(
+      useCase: useCase,
+      taskStore: ref.watch(clipSaveTaskStoreProvider),
+      sourceResolver: ref.watch(clipSaveSourceResolverProvider),
+      deferredDeleteExecutor: ref.watch(clipSaveDeferredDeleteExecutorProvider),
+      deferredSeriesDeleteExecutor:
+          ref.watch(clipSaveDeferredSeriesDeleteExecutorProvider),
+      onDiagnostic: ref.watch(clipSaveDiagnosticSinkProvider),
+    );
+    ref.onDispose(() {
+      unawaited(coordinator.dispose());
+    });
+    return coordinator;
+  },
+  dependencies: <ProviderOrFamily>[
+    clipUseCaseProvider,
+    clipSaveTaskStoreProvider,
+    clipSaveSourceResolverProvider,
+    clipSaveDeferredDeleteExecutorProvider,
+    clipSaveDeferredSeriesDeleteExecutorProvider,
+    clipSaveDiagnosticSinkProvider,
+  ],
+);
 
 /// Pure-Dart use case persisting subtitle cues from Single-Sentence Study as
 /// real `subtitle` flashcards (#137), overridden at the composition root.
