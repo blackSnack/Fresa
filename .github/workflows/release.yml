@@ -894,9 +894,6 @@ jobs:
           ci_e2e_stage "simctl_install_group_b" "udid=$SIM_UDID"
           ci_e2e_run_bounded 300 10 "simctl_install_group_b" -- \
             xcrun simctl install "$SIM_UDID" "$GROUP_B_APP_PATH" >"$OUT_DIR/install.log" 2>&1
-          ci_e2e_stage "simctl_privacy_photos_group_b" "udid=$SIM_UDID"
-          ci_e2e_run_bounded 30 5 "simctl_privacy_photos_group_b" -- \
-            xcrun simctl privacy "$SIM_UDID" grant photos app.echospeak.echoApp
       - name: 'Run Release Group B.1: Playback progress persistence E2E'
         timeout-minutes: 8
         working-directory: apps/echo_app

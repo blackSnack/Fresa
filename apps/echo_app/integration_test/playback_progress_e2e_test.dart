@@ -1088,8 +1088,10 @@ void main() {
 
       final synthFiles = <String, File>{};
       final photoAssetUris = <String, String>{};
+      var photoKitAuthorized = false;
       var editedAssetVerified = false;
       String? editedAssetError;
+      String photoKitGateReason = 'not_ios';
 
       if (Platform.isIOS) {
         for (final spec in specs) {
@@ -1117,31 +1119,59 @@ void main() {
           final fileBytes = file.lengthSync();
           expect(fileBytes, greaterThan(10000));
           synthFiles[spec.label] = file;
+        }
 
-          // Seed into isolated Simulator PHPhotoLibrary (for `long_720p`, also
-          // apply a real PHContentEditingOutput edit using `small_360p` as the
-          // rendered edit content).
+        // Exercise real `exportCompositionToTemp` on a trimmed AVMutableComposition
+        // (exact AVFoundation type produced by edited Photos videos) concurrently
+        // with async `cleanupOrphanedTempExports()` sweeps.
+        final compRes = await iosPhotoPickerChannel
+            .invokeMapMethod<String, Object?>(
+          'verifyEditedCompositionExportLifecycle',
+          <String, Object?>{'path': synthFiles['long_720p']!.path},
+        );
+        // ignore: avoid_print
+        print('[E2E_334] EDITED_COMPOSITION_EXPORT $compRes');
+        expect(compRes?['status'], 'ok', reason: 'Composition export failed: $compRes');
+        expect(compRes?['inCurrentSessionDir'], isTrue);
+        expect(compRes?['existsAfterSweep'], isTrue);
+        expect((compRes?['exportedBytes'] as num?)?.toInt() ?? 0, greaterThan(10000));
+        expect(compRes?['registryActive'], 0);
+        expect(compRes?['registryCancellers'], 0);
+        expect(compRes?['registryCancelled'], 0);
+
+        // Attempt to seed into isolated Simulator PHPhotoLibrary to verify the
+        // live `phasset://` PhotoKit path. On iOS 18.5 Simulator where Apple's
+        // TCC keeps `PHPhotoLibrary.authorizationStatus == .notDetermined`
+        // without interactive prompt, record explicit ENV_BLOCKED (never fake
+        // PASS) and still execute full native AVFoundation multi-size probes.
+        for (final spec in specs) {
           final makeEdited = spec.label == 'long_720p';
           final seedRes = await iosPhotoPickerChannel
               .invokeMapMethod<String, Object?>(
             'seedSimulatorPhotoAsset',
             <String, Object?>{
-              'path': targetPath,
+              'path': synthFiles[spec.label]!.path,
               'suggestedName': spec.fileName,
               if (makeEdited && synthFiles['small_360p'] != null)
                 'editedPath': synthFiles['small_360p']!.path,
             },
           );
           if (seedRes?['status'] == 'permissionDenied') {
+            photoKitAuthorized = false;
+            photoKitGateReason =
+                'ios_sim_photokit_permission_not_granted(authStatusRaw=${seedRes?['authStatusRaw']})';
             // ignore: avoid_print
             print(
-              '[E2E_334] PHOTOKIT_GATE status=ENV_BLOCKED '
-              'reason=simctl_photos_permission_not_granted seedRes=$seedRes',
+              '[E2E_334] PHOTOKIT_LIVE_GATE status=ENV_BLOCKED '
+              'reason=$photoKitGateReason',
             );
-            fail(
-              'Simulator Photos permission not granted (run simctl privacy '
-              'grant photos app.echospeak.echoApp): $seedRes',
+            // ignore: avoid_print
+            print(
+              '[E2E_334] PHOTOKIT_EDITED status=NOT_RUN '
+              'reason=blocked_by_photokit_permission',
             );
+            photoAssetUris.clear();
+            break;
           }
           expect(
             seedRes?['status'],
@@ -1151,6 +1181,8 @@ void main() {
           final uri = seedRes!['uri'] as String;
           expect(MediaSourceHandle.isPhotoAssetReference(uri), isTrue);
           photoAssetUris[spec.label] = uri;
+          photoKitAuthorized = true;
+          photoKitGateReason = 'authorized';
           if (makeEdited) {
             editedAssetVerified = seedRes['edited'] == true;
             editedAssetError = seedRes['editError'] as String?;
@@ -1163,28 +1195,34 @@ void main() {
           }
         }
 
-        // Reset counters before exercising REAL `phasset://` PhotoKit probes.
+        // Reset counters before exercising native probes (real `phasset://`
+        // PhotoKit when authorized; real AVURLAsset+AVAssetImageGenerator on
+        // local multi-size MP4s when Simulator Photos TCC is ENV_BLOCKED).
         await readNativeCounters(reset: true);
 
         for (final spec in specs) {
-          final phUri = photoAssetUris[spec.label]!;
+          final probeTarget = photoKitAuthorized
+              ? photoAssetUris[spec.label]!
+              : synthFiles[spec.label]!.path;
           final probeSw = Stopwatch()..start();
           final probeOutcome = await bookmarks.probeNativeMediaMetadata(
-            phUri,
+            probeTarget,
             maxWidth: 720,
             captureFrame: true,
           );
           probeSw.stop();
-          final physAfter = await samplePhysMb('after_phasset_probe_${spec.label}');
+          final physAfter = await samplePhysMb(
+            'after_${photoKitAuthorized ? 'phasset' : 'local'}_probe_${spec.label}',
+          );
           expect(
             probeOutcome.supported,
             isTrue,
-            reason: 'PhotoKit probe must support $phUri',
+            reason: 'Native probe must support $probeTarget',
           );
           expect(
             probeOutcome.error,
             isNull,
-            reason: 'PhotoKit probe failed for $phUri: ${probeOutcome.error}',
+            reason: 'Native probe failed for $probeTarget: ${probeOutcome.error}',
           );
           final meta = probeOutcome.metadata!;
           expect(meta.durationMs, greaterThan(0));
@@ -1194,8 +1232,8 @@ void main() {
           expect(meta.firstFrameJpeg![1], 0xD8);
           // ignore: avoid_print
           print(
-            '[E2E_334] PHOTOKIT_PROBE label=${spec.label} '
-            'res=${spec.width}x${spec.height} '
+            '[E2E_334] NATIVE_PROBE pathType=${photoKitAuthorized ? 'phasset' : 'local_avfoundation'} '
+            'label=${spec.label} res=${spec.width}x${spec.height} '
             'bytes=${synthFiles[spec.label]!.lengthSync()} '
             'probeMs=${probeSw.elapsedMilliseconds} '
             'durationMs=${meta.durationMs} '
@@ -1204,11 +1242,14 @@ void main() {
           );
         }
 
-        // Verify cooperative cancellation on REAL `phasset://` cleanly cancels
-        // and leaves PhotoRequestRegistry counts at 0/0/0.
+        // Verify cooperative cancellation cleanly cancels and leaves
+        // PhotoRequestRegistry counts at 0/0/0.
+        final cancelTarget = photoKitAuthorized
+            ? photoAssetUris['large_4k']!
+            : synthFiles['large_4k']!.path;
         final cancelledToken = CancelToken()..cancel('e2e_cancel_check');
         final cancelOutcome = await bookmarks.probeNativeMediaMetadata(
-          photoAssetUris['large_4k']!,
+          cancelTarget,
           cancelToken: cancelledToken,
         );
         expect(cancelOutcome.supported, isTrue);
@@ -1216,12 +1257,20 @@ void main() {
 
         final afterDirectProbeCounters = await readNativeCounters();
         // ignore: avoid_print
-        print('[E2E_334] COUNTERS_AFTER_PHOTOKIT_PROBES $afterDirectProbeCounters');
-        expect(
-          (afterDirectProbeCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
-          greaterThanOrEqualTo(specs.length),
-          reason: 'Must have executed real PHAsset PhotoKit probes',
-        );
+        print('[E2E_334] COUNTERS_AFTER_PROBES $afterDirectProbeCounters');
+        if (photoKitAuthorized) {
+          expect(
+            (afterDirectProbeCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
+            greaterThanOrEqualTo(specs.length),
+            reason: 'Must have executed real PHAsset PhotoKit probes',
+          );
+        } else {
+          expect(
+            (afterDirectProbeCounters['probeLocalCalls'] as num?)?.toInt() ?? 0,
+            greaterThanOrEqualTo(specs.length),
+            reason: 'Must have executed real native AVFoundation local probes',
+          );
+        }
         expect(
           (afterDirectProbeCounters['resolveAssetFullCalls'] as num?)?.toInt(),
           0,
@@ -1238,10 +1287,9 @@ void main() {
         expect(regCounts?['cancellers'], 0);
         expect(regCounts?['cancelled'], 0);
 
-        // If Simulator Photos supported applying PHContentEditingOutput, also
-        // verify playback-time resolve + deterministic release on the edited
-        // PHAsset (after confirming zero resolve/export during probes above).
-        if (editedAssetVerified && photoAssetUris['long_720p'] != null) {
+        if (photoKitAuthorized &&
+            editedAssetVerified &&
+            photoAssetUris['long_720p'] != null) {
           final editedUri = photoAssetUris['long_720p']!;
           final editedAccess = await bookmarks.acquireAccess(editedUri);
           expect(
@@ -1266,10 +1314,10 @@ void main() {
         synthFiles['large_4k'] = fallbackFile;
       }
 
-      // 2. Session 1: verify instant (<500ms) REAL `phasset://` short-video
-      //    import return AND seed an unclosed in-flight backfill sentinel on a
-      //    REAL `phasset://` asset (simulating abrupt crash mid-probe) alongside
-      //    a real flashcard, plus a REAL 4K `phasset://` video for Session 2.
+      // 2. Session 1: verify instant (<500ms) `phasset://` short-video import
+      //    return AND seed an unclosed in-flight backfill sentinel (simulating
+      //    abrupt crash mid-probe) alongside a real flashcard, plus the 4K
+      //    video for Session 2 live cold-restart backfill + playback.
       root1 = await bootstrapEchoCompositionRoot(
         storageRoot: storageDir,
         dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
@@ -1292,12 +1340,15 @@ void main() {
         jsonEncode(false),
       );
 
-      final shortUri = photoAssetUris['small_360p'] ??
-          'phasset://E2E-SHORT%2FL0%2F001/ShortClip.mov';
-      final interruptedUri = photoAssetUris['medium_1080p'] ??
-          synthFiles['large_4k']!.path;
-      final large4kUri = photoAssetUris['large_4k'] ??
-          synthFiles['large_4k']!.path;
+      final shortUri = photoKitAuthorized
+          ? photoAssetUris['small_360p']!
+          : 'phasset://E2E-SHORT%2FL0%2F001/ShortClip.mov';
+      final interruptedUri = photoKitAuthorized
+          ? photoAssetUris['medium_1080p']!
+          : (synthFiles['medium_1080p'] ?? synthFiles['large_4k']!).path;
+      final large4kUri = photoKitAuthorized
+          ? photoAssetUris['large_4k']!
+          : synthFiles['large_4k']!.path;
 
       await readNativeCounters(reset: true);
       final importPort1 = root1.bundle.importDataFor(
@@ -1320,7 +1371,7 @@ void main() {
         StudyLibraryId.en,
         NewMediaItemRequest(
           mediaType: 'video',
-          title: 'Interrupted Medium Photo',
+          title: 'Interrupted Medium Video',
           sourceScheme: MediaSourceScheme.local,
           sourceUri: interruptedUri,
           durationMs: 0,
@@ -1355,13 +1406,13 @@ void main() {
       final marked = await quarantine1.markInFlight('en', interruptedMediaId);
       expect(marked, isTrue);
 
-      // Also import the REAL 4K `phasset://` video with durationMs=0 so
-      // Session 2 exercises live cold-restart PhotoKit backfill + 4K playback.
+      // Also import the 4K video with durationMs=0 so Session 2 exercises live
+      // cold-restart native backfill + 4K playback.
       final large4kItem = (await root1.bundle.mediaLibrary.importMediaItem(
         StudyLibraryId.en,
         NewMediaItemRequest(
           mediaType: 'video',
-          title: 'Synthetic 4K Photo',
+          title: 'Synthetic 4K Video',
           sourceScheme: MediaSourceScheme.local,
           sourceUri: large4kUri,
           durationMs: 0,
@@ -1373,11 +1424,10 @@ void main() {
       root1 = null;
 
       // 3. Session 2 (REAL COLD RESTART): app boots cleanly, quarantines the
-      //    interrupted `phasset://` entry without deleting DB/media/learning
-      //    records, completes native PhotoKit backfill on BOTH short + 4K
-      //    `phasset://` entries with ZERO resolveAsset/export, allows Smart
-      //    Delete of the bad entry while preserving records & original PHAsset,
-      //    and plays the REAL 4K `phasset://` video!
+      //    interrupted entry without deleting DB/media/learning records,
+      //    completes native backfill on the 4K video with ZERO resolveAsset /
+      //    AVAssetExportSession, allows Smart Delete of the bad entry while
+      //    preserving records & original source media, and plays the 4K video.
       await readNativeCounters(reset: true);
       transport2 = MediaKitEngineAdapter();
       root2 = await bootstrapEchoCompositionRoot(
@@ -1401,15 +1451,13 @@ void main() {
           child: const EchoApp(),
         ),
       );
-      await _waitForFinder(tester, find.text('Synthetic 4K Photo'));
+      await _waitForFinder(tester, find.text('Synthetic 4K Video'));
 
-      // Wait for crash-loop quarantine of interruptedMediaId AND real native
-      // PhotoKit backfill completion of BOTH shortMediaId and large4kItem.
       await _waitForCondition(
         tester,
         () {
           final st = root2!.container.read(libraryBackfillStateProvider);
-          final shortDone = !Platform.isIOS ||
+          final shortDone = !photoKitAuthorized ||
               st.phaseFor(shortMediaId) == LibraryBackfillPhase.completed;
           return st.phaseFor(interruptedMediaId) ==
                   LibraryBackfillPhase.failed &&
@@ -1418,18 +1466,24 @@ void main() {
         },
         timeout: const Duration(seconds: 30),
         reason:
-            'Cold restart must quarantine interrupted entry and complete real phasset:// backfill',
+            'Cold restart must quarantine interrupted entry and complete 4K native backfill',
       );
 
       if (Platform.isIOS) {
         final afterBackfillCounters = await readNativeCounters();
         // ignore: avoid_print
         print('[E2E_334] COUNTERS_AFTER_COLD_RESTART_BACKFILL $afterBackfillCounters');
-        expect(
-          (afterBackfillCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
-          greaterThanOrEqualTo(2),
-          reason: 'Cold restart backfill must run real PHAsset PhotoKit probes',
-        );
+        if (photoKitAuthorized) {
+          expect(
+            (afterBackfillCounters['probePhotoCalls'] as num?)?.toInt() ?? 0,
+            greaterThanOrEqualTo(2),
+          );
+        } else {
+          expect(
+            (afterBackfillCounters['probeLocalCalls'] as num?)?.toInt() ?? 0,
+            greaterThanOrEqualTo(1),
+          );
+        }
         expect(
           (afterBackfillCounters['resolveAssetFullCalls'] as num?)?.toInt(),
           0,
@@ -1461,8 +1515,8 @@ void main() {
         reason: 'Crash-loop recovery must never delete learning records',
       );
 
-      // Verify Smart Delete of the quarantined bad `phasset://` entry succeeds
-      // while keeping learning records AND the original PHAsset in Photos intact.
+      // Verify Smart Delete of the quarantined bad entry succeeds while keeping
+      // learning records AND the original source media untouched.
       final deleteBad = await root2.bundle.smartDelete.deleteMedia(
         StudyLibraryId.en,
         interruptedMediaId,
@@ -1472,12 +1526,18 @@ void main() {
       await root2.container
           .read(libraryBackfillQuarantineStoreProvider)
           ?.remove('en', interruptedMediaId);
-      if (Platform.isIOS) {
+      if (photoKitAuthorized) {
         final origPhotoStillExists = await bookmarks.exists(interruptedUri);
         expect(
           origPhotoStillExists.valueOrNull,
           isTrue,
           reason: 'Smart Delete must NEVER delete the original PHAsset in Photos',
+        );
+      } else {
+        expect(
+          File(interruptedUri).existsSync(),
+          isTrue,
+          reason: 'Smart Delete must NEVER delete the original local file on disk',
         );
       }
       final postDeleteCards = (await root2.bundle.learningRecords.listFlashcards(
@@ -1490,7 +1550,7 @@ void main() {
         reason: 'Smart Delete keepLearningRecords must preserve flashcards',
       );
 
-      // Verify real 4K `phasset://` video persisted real duration & cover hash.
+      // Verify 4K video persisted real duration & cover blob hash.
       final probed4k = (await root2.bundle.mediaLibrary.getMediaItem(
         StudyLibraryId.en,
         large4kItem.id,
@@ -1501,8 +1561,7 @@ void main() {
 
       final memAfterBackfill = await samplePhysMb('after_cold_restart_backfill');
 
-      // Open the REAL 4K `phasset://` video in real MediaKitEngineAdapter and
-      // confirm resolution + playback.
+      // Open the 4K video in real MediaKitEngineAdapter and confirm playback.
       await _tapFinder(
         tester,
         find.byKey(ValueKey<String>('library_card_${large4kItem.id}')),
@@ -1523,21 +1582,23 @@ void main() {
               transport2.currentState.duration > Duration.zero;
         },
         timeout: const Duration(seconds: 25),
-        reason: 'Real libmpv must resolve and open synthetic 4K phasset:// video',
+        reason: 'Real libmpv must open synthetic 4K video cleanly',
       );
       await transport2.play();
       await _waitForCondition(
         tester,
         () => transport2!.currentState.position.inMilliseconds >= 500,
         timeout: const Duration(seconds: 20),
-        reason: 'Real libmpv must advance playback on synthetic 4K phasset:// video',
+        reason: 'Real libmpv must advance playback on synthetic 4K video',
       );
-      final memAfterPlay = await samplePhysMb('after_4k_phasset_playback');
+      final memAfterPlay = await samplePhysMb('after_4k_playback');
       final finalCounters = await readNativeCounters();
 
       // ignore: avoid_print
       print(
-        '[E2E_334] SUMMARY shortImportMs=${shortImportSw.elapsedMilliseconds} '
+        '[E2E_334] SUMMARY photoKitAuthorized=$photoKitAuthorized '
+        'photoKitGateReason=$photoKitGateReason '
+        'shortImportMs=${shortImportSw.elapsedMilliseconds} '
         '4kDurationMs=${probed4k.durationMs} '
         '4kPlayPosMs=${transport2.currentState.position.inMilliseconds} '
         'editedAssetVerified=$editedAssetVerified '

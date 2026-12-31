@@ -670,6 +670,16 @@ enum PhotoAssetReference {
       }
       return true
 
+    case "verifyEditedCompositionExportLifecycle":
+      guard let path = args["path"] as? String, !path.isEmpty else {
+        result(["status": "error", "message": "missing path"])
+        return true
+      }
+      verifyEditedCompositionExportLifecycle(sourcePath: path) { payload in
+        DispatchQueue.main.async { result(payload) }
+      }
+      return true
+
     default:
       return false
     }
@@ -813,6 +823,92 @@ enum PhotoAssetReference {
         "active": counts["active"] ?? -1,
         "cancellers": counts["cancellers"] ?? -1,
         "cancelled": counts["cancelled"] ?? -1,
+      ])
+    }
+  }
+
+  /// Exercises the real `exportCompositionToTemp` code path using a trimmed
+  /// `AVMutableComposition` (the same AVFoundation type edited Photos videos
+  /// produce), firing concurrent `cleanupOrphanedTempExports()` sweeps during
+  /// and after export to prove session-dir isolation and deterministic cleanup.
+  private static func verifyEditedCompositionExportLifecycle(
+    sourcePath: String,
+    completion: @escaping ([String: Any]) -> Void
+  ) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let srcUrl = URL(fileURLWithPath: sourcePath)
+      let srcAsset = AVURLAsset(url: srcUrl)
+      guard let videoTrack = srcAsset.tracks(withMediaType: .video).first else {
+        completion(["status": "error", "message": "no video track in \(sourcePath)"])
+        return
+      }
+      let comp = AVMutableComposition()
+      guard let compTrack = comp.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      ) else {
+        completion(["status": "error", "message": "failed to create composition track"])
+        return
+      }
+      let fullDur = srcAsset.duration
+      let trimSec = min(6.0, CMTimeGetSeconds(fullDur))
+      let range = CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: max(1.0, trimSec), preferredTimescale: 600)
+      )
+      do {
+        try compTrack.insertTimeRange(range, of: videoTrack, at: .zero)
+      } catch {
+        completion(["status": "error", "message": "insertTimeRange failed: \(error.localizedDescription)"])
+        return
+      }
+
+      let reqId = "e2e_comp_export_\(UUID().uuidString)"
+      PhotoRequestRegistry.shared.begin(reqId)
+      let exportSema = DispatchSemaphore(value: 0)
+      var exportPayload: [String: Any] = [:]
+      let once = OnceCallback { payload in
+        PhotoRequestRegistry.shared.finish(reqId)
+        exportPayload = payload
+        exportSema.signal()
+      }
+
+      // Fire overlapping async orphan sweeps concurrently with live composition export.
+      let sweepGroup = DispatchGroup()
+      for _ in 0..<3 {
+        sweepGroup.enter()
+        cleanupOrphanedTempExports { sweepGroup.leave() }
+      }
+      exportCompositionToTemp(asset: comp, requestId: reqId, once: once)
+      let waitRes = exportSema.wait(timeout: .now() + 30.0)
+      sweepGroup.wait()
+
+      guard waitRes == .success,
+        exportPayload["status"] as? String == "resolved",
+        let exportedPath = exportPayload["path"] as? String,
+        exportPayload["temporary"] as? Bool == true
+      else {
+        completion([
+          "status": "error",
+          "message": "composition export failed or timed out: \(exportPayload)",
+        ])
+        return
+      }
+
+      let inCurrentSessionDir = exportedPath.hasPrefix(currentSessionTempDir.path)
+      let existsAfterSweep = FileManager.default.fileExists(atPath: exportedPath)
+      let exportedBytes = (try? FileManager.default.attributesOfItem(atPath: exportedPath)[.size] as? NSNumber)?.int64Value ?? 0
+      try? FileManager.default.removeItem(atPath: exportedPath)
+      let regCounts = PhotoRequestRegistry.shared.debugCounts()
+
+      completion([
+        "status": "ok",
+        "inCurrentSessionDir": inCurrentSessionDir,
+        "existsAfterSweep": existsAfterSweep,
+        "exportedBytes": exportedBytes,
+        "registryActive": regCounts["active"] ?? -1,
+        "registryCancellers": regCounts["cancellers"] ?? -1,
+        "registryCancelled": regCounts["cancelled"] ?? -1,
       ])
     }
   }
