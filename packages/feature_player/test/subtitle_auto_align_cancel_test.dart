@@ -526,6 +526,67 @@ void main() {
       expect(find.textContaining('正在计算'), findsNothing);
     },
   );
+
+  testWidgets(
+    'SubtitleTrackManagerSheet escalates to Pass-2 fallback sparse windows without re-decoding Pass-1 when Pass-1 is inconclusive (#263)',
+    (tester) async {
+      final longCues = <ParsedSubtitleCue>[
+        for (var i = 0; i < 60; i++)
+          ParsedSubtitleCue(
+            index: i + 1,
+            startMs: 10000 + i * 5500,
+            endMs: 10000 + i * 5500 + 2400,
+            text: 'Sentence $i with typical spoken duration.',
+          ),
+      ];
+      final repo = _Pass2EscalatingAlignRepo(longCues);
+      final extractor = _SparsePassRecordingExtractor();
+      AlignedSubtitleTrack? updated;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...requiredFakePlayerPortOverrides(),
+            languagePackRegistryProvider.overrideWithValue(
+              LanguagePackRegistry.defaults(),
+            ),
+            playerAudioEnvelopeExtractorProvider.overrideWithValue(extractor),
+          ],
+          child: MaterialApp(
+            theme: buildEchoTheme(
+              EchoStyleRegistry.resolve(brightness: Brightness.light),
+              Brightness.light,
+            ),
+            home: Scaffold(
+              body: SubtitleTrackManagerSheet(
+                mediaId: 'm_long',
+                sourceScheme: 'smb',
+                sourceUri: 'http://127.0.0.1:57856/tok/4/long.mkv',
+                repository: PlayerSubtitleTrackFacade(repo),
+                pickLocalSubtitle: () async => null,
+                slotController: ValueNotifier<SubtitleSlot?>(
+                  SubtitleSlot.primaryTarget,
+                ),
+                onTrackUpdated: (t) => updated = t,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('sub_auto_align_btn')));
+      await tester.pumpAndSettle();
+
+      expect(extractor.requestedPrimarySets, hasLength(2));
+      expect(extractor.requestedPrimarySets[0], hasLength(3));
+      expect(extractor.requestedPrimarySets[1], hasLength(2));
+      expect(repo.seenWindowCounts, <int>[3, 5]);
+      expect(updated, isNotNull);
+      expect(updated!.primaryOffsetMs, -3200);
+      expect(find.textContaining('已自动对齐视频音频'), findsOneWidget);
+    },
+  );
 }
 
 final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
@@ -654,5 +715,121 @@ final class _SequencedAlignRepo extends Fake implements SubtitleRepository {
       confidence: 5.2,
       isReliable: true,
     ));
+  }
+}
+
+final class _Pass2EscalatingAlignRepo extends Fake implements SubtitleRepository {
+  _Pass2EscalatingAlignRepo(this._cues);
+
+  final List<ParsedSubtitleCue> _cues;
+  final List<int> seenWindowCounts = <int>[];
+
+  @override
+  Future<Result<AlignedSubtitleTrack, EchoError>> loadAlignedTrack(
+    String mediaId, {
+    StudyLibraryId? libraryId,
+  }) async =>
+      Ok(
+        AlignedSubtitleTrack(
+          mediaId: mediaId,
+          primaryBindingId: 'b1',
+          primaryLanguageCode: 'en',
+          primaryOriginType: 'online',
+          cues: _cues,
+        ),
+      );
+
+  @override
+  Future<Result<List<SubtitleTrackCandidate>, EchoError>> listSlotCandidates({
+    required String mediaId,
+    required SubtitleSlot slot,
+  }) async =>
+      const Ok(<SubtitleTrackCandidate>[]);
+
+  @override
+  Future<
+      Result<
+          ({
+            AlignedSubtitleTrack track,
+            int appliedOffsetMs,
+            int segmentCount,
+            double scale,
+            double confidence,
+            bool isReliable,
+          }),
+          EchoError>> autoAlignTrackWithAudio({
+    required String mediaId,
+    required SubtitleSlot slot,
+    required AudioSpeechEnvelope envelope,
+    int maxShiftMs = 120000,
+    CancelToken? cancelToken,
+  }) async {
+    seenWindowCounts.add(envelope.probeWindows.length);
+    if (envelope.probeWindows.length < 5) {
+      return const Err(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: '音频特征不足以自动对齐，请手动微调',
+        ),
+      );
+    }
+    return Ok((
+      track: AlignedSubtitleTrack(
+        mediaId: mediaId,
+        primaryBindingId: 'b1',
+        primaryLanguageCode: 'en',
+        primaryOriginType: 'online',
+        primaryOffsetMs: -3200,
+        cues: _cues,
+      ),
+      appliedOffsetMs: -3200,
+      segmentCount: 1,
+      scale: 1.0,
+      confidence: 7.4,
+      isReliable: true,
+    ));
+  }
+}
+
+final class _SparsePassRecordingExtractor
+    implements MediaAudioEnvelopeExtractor {
+  final List<List<AudioProbeWindow>> requestedPrimarySets =
+      <List<AudioProbeWindow>>[];
+
+  @override
+  Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
+    required String sourceUri,
+    int frameMs = 100,
+    int maxDurationMs = 0,
+    Map<String, String>? httpHeaders,
+    String? audioTrackId,
+    int delayMs = 0,
+    int gainDb = 0,
+    List<AudioProbeWindow> probeWindows = const <AudioProbeWindow>[],
+    List<AudioProbeWindow> fallbackProbeWindows = const <AudioProbeWindow>[],
+    CancelToken? cancelToken,
+    void Function(TaskProgress)? onProgress,
+  }) async {
+    requestedPrimarySets.add(List<AudioProbeWindow>.of(probeWindows));
+    onProgress?.call(const TaskProgress(completed: 100, total: 100, isDone: true));
+    return Ok(
+      AudioSpeechEnvelope.fromProbeWindows(
+        probeWindows
+            .map(
+              (w) => AudioSpeechWindow(
+                startMs: w.targetStartMs,
+                durationMs: w.durationMs,
+                speechSpans: <AudioSpeechSpan>[
+                  AudioSpeechSpan(
+                    startMs: w.targetStartMs + 2000,
+                    endMs: w.targetStartMs + 12000,
+                  ),
+                ],
+              ),
+            )
+            .toList(growable: false),
+        frameMs: frameMs,
+      ),
+    );
   }
 }

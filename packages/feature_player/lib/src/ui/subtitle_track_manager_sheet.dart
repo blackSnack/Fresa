@@ -398,6 +398,17 @@ class _SubtitleTrackManagerSheetState
         slot: slot,
         mediaDurationMs: mediaDurMs,
       );
+      final hasFallbackPlan = probePlan.fallback.isNotEmpty;
+      final pass1Ceiling = hasFallbackPlan ? 0.80 : 0.95;
+      void updateMonotonicProgress(double candidate) {
+        if (isStale()) return;
+        final cur = _alignProgress ?? 0.0;
+        final next = candidate > cur ? candidate : cur;
+        if (next > 0 && next != _alignProgress) {
+          setState(() => _alignProgress = next);
+        }
+      }
+
       final envRes = await extractor.extractSpeechEnvelope(
         sourceUri: widget.sourceUri,
         maxDurationMs: 0,
@@ -409,18 +420,15 @@ class _SubtitleTrackManagerSheetState
         fallbackProbeWindows: probePlan.fallback,
         cancelToken: token,
         onProgress: (progress) {
-          if (isStale()) return;
-          if (progress.total <= 0) return;
+          if (isStale() || progress.total <= 0) return;
           // Only display real determinate progress once actual units complete
           // (never fabricate fake progress or turn 0/N into a frozen arc).
           final frac = progress.isDone
-              ? 0.95
+              ? pass1Ceiling
               : (progress.completed > 0
-                  ? (progress.fraction * 0.95).clamp(0.05, 0.95)
+                  ? (progress.fraction * pass1Ceiling).clamp(0.05, pass1Ceiling)
                   : 0.0);
-          if (frac > 0 && frac != _alignProgress) {
-            setState(() => _alignProgress = frac);
-          }
+          updateMonotonicProgress(frac);
         },
       );
       if (isStale()) return;
@@ -435,13 +443,61 @@ class _SubtitleTrackManagerSheetState
         return;
       }
 
-      final alignRes = await widget.repository.autoAlignTrackWithAudio(
+      final primaryEnv = envRes.valueOrNull!;
+      var alignRes = await widget.repository.autoAlignTrackWithAudio(
         mediaId: targetMediaId,
         slot: slot,
-        envelope: envRes.valueOrNull!,
+        envelope: primaryEnv,
         cancelToken: token,
       );
       if (isStale()) return;
+
+      // Pass-2 adaptive escalation: if Pass-1 primary sparse probes were
+      // inconclusive due to heavy BGM / sparse speech and fallback anchors
+      // were not yet extracted, probe ONLY the 2 fallback windows (~2s extra)
+      // and combine all 5 windows without re-decoding Pass-1 windows (#263).
+      if (alignRes.isErr &&
+          alignRes.errorOrNull!.code == EchoErrorCode.invalidInput &&
+          primaryEnv.isSparse &&
+          hasFallbackPlan &&
+          primaryEnv.probeWindows.length <= probePlan.primary.length) {
+        final extraEnvRes = await extractor.extractSpeechEnvelope(
+          sourceUri: widget.sourceUri,
+          maxDurationMs: 0,
+          httpHeaders: widget.httpHeaders,
+          audioTrackId: activeAudio.trackId,
+          delayMs: activeAudio.delayMs,
+          gainDb: activeAudio.gainDb,
+          probeWindows: probePlan.fallback,
+          cancelToken: token,
+          onProgress: (progress) {
+            if (isStale() || progress.total <= 0) return;
+            final span = 0.96 - pass1Ceiling;
+            final frac = progress.isDone
+                ? 0.96
+                : (progress.completed > 0
+                    ? (pass1Ceiling + progress.fraction * span)
+                        .clamp(pass1Ceiling, 0.96)
+                    : pass1Ceiling);
+            updateMonotonicProgress(frac);
+          },
+        );
+        if (isStale()) return;
+        if (extraEnvRes.isOk) {
+          final mergedEnv = widget.repository.mergeSparseEnvelopes(
+            primaryEnv,
+            extraEnvRes.valueOrNull!,
+          );
+          alignRes = await widget.repository.autoAlignTrackWithAudio(
+            mediaId: targetMediaId,
+            slot: slot,
+            envelope: mergedEnv,
+            cancelToken: token,
+          );
+          if (isStale()) return;
+        }
+      }
+
       if (alignRes.isErr) {
         final msg = alignRes.errorOrNull!.message;
         _showAlignToast(

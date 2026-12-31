@@ -142,6 +142,18 @@ final class PlayerSubtitleTrackFacade {
     );
   }
 
+  /// Combines Pass-1 primary probe windows with Pass-2 escalated fallback
+  /// probe windows without exposing `engine_subtitle` types to UI widgets.
+  AudioSpeechEnvelope mergeSparseEnvelopes(
+    AudioSpeechEnvelope primary,
+    AudioSpeechEnvelope extra,
+  ) {
+    return AudioSpeechEnvelope.fromProbeWindows(
+      <AudioSpeechWindow>[...primary.probeWindows, ...extra.probeWindows],
+      frameMs: primary.frameMs,
+    );
+  }
+
   Future<Result<PlayerSubtitleAlignmentOutcome, EchoError>>
       autoAlignTrackWithAudio({
     required String mediaId,

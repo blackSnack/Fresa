@@ -1119,4 +1119,63 @@ void main() {
       expect(fallbackRequests, isEmpty);
     },
   );
+
+  test(
+    'emits sanitized per-window align_sparse_win telemetry carrying native firstTimePosMs/bytes/tracks/spans without path or token leakage (#263)',
+    () async {
+      final diag = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          await File(outPath).writeAsBytes(Uint8List(64), flush: true);
+          return <String, Object?>{
+            'byteLength': 1280000,
+            'actualStartMs': startMs,
+            'firstTimePosMs': startMs + 20,
+            'audioTrackCount': 2,
+            'openMs': 140,
+            'decodeMs': 310,
+          };
+        }
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        onDiagnostic: diag.add,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 2000, endMs: 14000),
+            AudioSpeechSpan(startMs: 18000, endMs: 28000),
+          ],
+          durationMs: 40000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        audioTrackId: '2',
+        probeWindows: const <AudioProbeWindow>[
+          AudioProbeWindow(targetStartMs: 60000, durationMs: 40000),
+          AudioProbeWindow(targetStartMs: 150000, durationMs: 40000),
+        ],
+      );
+      expect(res.isOk, isTrue);
+      final joined = diag.join('\n');
+      expect(joined, contains('align_sparse_win idx=0 reqStartMs=60000 actualStartMs=60000 firstPosMs=60020 bytes=1280000 pcmDurMs=40000 openMs=140 decodeMs=310 tracks=2 spans=2 cov=0.55'));
+      expect(joined, contains('align_sparse_win idx=1 reqStartMs=150000 actualStartMs=150000 firstPosMs=150020'));
+      expect(joined, isNot(contains('sample.mkv')));
+    },
+  );
 }
