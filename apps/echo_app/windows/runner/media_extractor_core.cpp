@@ -299,6 +299,8 @@ struct MpvDecodeTimings {
   int64_t open_ms = 0;
   int64_t seek_ms = 0;
   int64_t decode_ms = 0;
+  int64_t first_time_pos_ms = -1;
+  int64_t audio_track_count = 0;
 };
 
 bool DecodeRangeToRawPcmWithLibmpv(
@@ -612,6 +614,10 @@ bool DecodeRangeToRawPcmWithLibmpv(
     out_timings->decode_ms = file_loaded
         ? static_cast<int64_t>(decode_end_tick - file_loaded_tick)
         : 0;
+    out_timings->first_time_pos_ms = first_time_pos >= 0.0
+        ? static_cast<int64_t>(std::llround(first_time_pos * 1000.0))
+        : -1;
+    out_timings->audio_track_count = audio_track_count;
   }
 
   WIN32_FILE_ATTRIBUTE_DATA info{};
@@ -1178,9 +1184,14 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;
+    MpvDecodeTimings timings;
     result.ok = DecodeRangeToRawPcmWithLibmpv(
         decode_params, alive, &result.byte_length, &result.error_code,
-        &result.error_message, &result.actual_start_ms);
+        &result.error_message, &result.actual_start_ms, &timings);
+    result.first_time_pos_ms = timings.first_time_pos_ms;
+    result.audio_track_count = timings.audio_track_count;
+    result.open_ms = timings.open_ms;
+    result.decode_ms = timings.decode_ms;
     return result;
   }
 

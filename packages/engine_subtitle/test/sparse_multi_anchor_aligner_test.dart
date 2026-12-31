@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:test/test.dart';
 
@@ -153,7 +155,7 @@ void main() {
       expect(hourPlan.primary, hasLength(3));
       expect(hourPlan.fallback, hasLength(2));
       for (final w in hourPlan.primary) {
-        expect(w.durationMs, 25000);
+        expect(w.durationMs, AudioSubtitleAligner.sparseDefaultWindowDurationMs);
         expect(w.targetStartMs, greaterThanOrEqualTo(4 * 60 * 1000));
         expect(w.targetStartMs, lessThanOrEqualTo(56 * 60 * 1000));
       }
@@ -380,5 +382,85 @@ void main() {
       );
       expect(farRes.isReliable, isFalse);
     });
+
+    test(
+      'aligns reliably under realistic TV/BGM conditions (trailing hold, SDH cues, BGM masking, unsubtitled chatter) without mis-shifting 0ms cues (#263)',
+      () {
+        final rng = math.Random(0x263B6);
+        const durationMs = 55 * 60 * 1000;
+        const trueShiftMs = -14300;
+        final allSpans = <AudioSpeechSpan>[];
+        final cues = <ParsedSubtitleCue>[];
+        var t = 25000;
+        var cueIdx = 1;
+        while (t < durationMs - 25000) {
+          final spDur = 700 + rng.nextInt(2600);
+          final start = t;
+          final end = t + spDur;
+          // 14% BGM masking misses speech, 8% BGM false-positive spans
+          if (rng.nextDouble() >= 0.14) {
+            allSpans.add(AudioSpeechSpan(startMs: start, endMs: end));
+          }
+          // 20% unsubtitled chatter; remaining cues carry +450ms hold & ±180ms jitter
+          if (rng.nextDouble() >= 0.20) {
+            final jit = rng.nextInt(361) - 180;
+            final hold = 200 + rng.nextInt(350);
+            final cs = math.max<int>(0, start - trueShiftMs + jit);
+            cues.add(
+              ParsedSubtitleCue(
+                index: cueIdx++,
+                startMs: cs,
+                endMs: cs + spDur + hold,
+                text: 'Line $cueIdx spoken dialogue text with typical length.',
+              ),
+            );
+          }
+          if (rng.nextDouble() < 0.15) {
+            final sdhS = math.max<int>(0, end - trueShiftMs + 200);
+            cues.add(
+              ParsedSubtitleCue(
+                index: cueIdx++,
+                startMs: sdhS,
+                endMs: sdhS + 1600,
+                text: '[upbeat music playing]',
+              ),
+            );
+          }
+          final gap = rng.nextDouble() < 0.12
+              ? 4500 + rng.nextInt(5500)
+              : 400 + rng.nextInt(2200);
+          if (gap > 2000 && rng.nextDouble() < 0.08) {
+            allSpans.add(
+              AudioSpeechSpan(
+                startMs: end + 400,
+                endMs: end + 400 + 600 + rng.nextInt(900),
+              ),
+            );
+          }
+          t = end + gap;
+        }
+
+        final plan = AudioSubtitleAligner.planProbeWindows(
+          cues: cues,
+          mediaDurationMs: durationMs,
+        );
+        final env = _sliceSparseEnvelope(
+          allSpans: allSpans,
+          windows: plan.primary,
+        );
+        final res = AudioSubtitleAligner.alignTimeline(
+          envelope: env,
+          cues: cues,
+        );
+        expect(res.isReliable, isTrue, reason: res.diagnosticSummary);
+        expect(
+          (res.globalOffsetMs - trueShiftMs).abs(),
+          lessThanOrEqualTo(250),
+          reason: res.diagnosticSummary,
+        );
+        expect(res.diagnosticSummary, contains('mode=sparse'));
+        expect(res.diagnosticSummary, contains('perWin='));
+      },
+    );
   });
 }

@@ -209,6 +209,8 @@ private struct LibmpvDecodeOutcome {
   let errorMessage: String
   let libmpvUnavailable: Bool
   let actualStartMs: Int64
+  let firstTimePosMs: Int64
+  let audioTrackCount: Int64
   let openMs: Int64
   let seekMs: Int64
   let decodeMs: Int64
@@ -220,6 +222,8 @@ private struct LibmpvDecodeOutcome {
     errorMessage: String,
     libmpvUnavailable: Bool,
     actualStartMs: Int64 = 0,
+    firstTimePosMs: Int64 = -1,
+    audioTrackCount: Int64 = 0,
     openMs: Int64 = 0,
     seekMs: Int64 = 0,
     decodeMs: Int64 = 0
@@ -230,6 +234,8 @@ private struct LibmpvDecodeOutcome {
     self.errorMessage = errorMessage
     self.libmpvUnavailable = libmpvUnavailable
     self.actualStartMs = actualStartMs
+    self.firstTimePosMs = firstTimePosMs
+    self.audioTrackCount = audioTrackCount
     self.openMs = openMs
     self.seekMs = seekMs
     self.decodeMs = decodeMs
@@ -987,8 +993,11 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     let attrs = try? FileManager.default.attributesOfItem(atPath: pcmOutputPath)
     let byteLength = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     if byteLength > 0 {
-      let actualStartMs: Int64 = (coarseSeek && firstTimePos >= 0.0)
+      let firstTimePosMs: Int64 = firstTimePos >= 0.0
         ? Int64((firstTimePos * 1000.0).rounded())
+        : -1
+      let actualStartMs: Int64 = (coarseSeek && firstTimePosMs >= 0)
+        ? firstTimePosMs
         : startMs
       return LibmpvDecodeOutcome(
         ok: true,
@@ -997,6 +1006,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
         errorMessage: "",
         libmpvUnavailable: false,
         actualStartMs: actualStartMs,
+        firstTimePosMs: firstTimePosMs,
+        audioTrackCount: audioTrackCount,
         openMs: openMs,
         seekMs: seekMs,
         decodeMs: decodeMs
@@ -1687,6 +1698,10 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
               "sampleRate": Int64(sampleRate),
               "byteLength": mpvRes.byteLength,
               "actualStartMs": mpvRes.actualStartMs,
+              "firstTimePosMs": mpvRes.firstTimePosMs,
+              "audioTrackCount": mpvRes.audioTrackCount,
+              "openMs": mpvRes.openMs,
+              "decodeMs": mpvRes.decodeMs,
               "peakLimited": false,
             ])
           }

@@ -564,8 +564,14 @@ final class PlatformAudioEnvelopeExtractor
     }
 
     Future<AudioSpeechWindow> runVadForWindow({
+      required int windowIndex,
+      required int requestedStartMs,
       required File pcmFile,
       required int actualStartMs,
+      required int firstTimePosMs,
+      required int audioTrackCount,
+      required int openMs,
+      required int decodeMs,
       required int fallbackDurationMs,
       required int decodedBytes,
     }) async {
@@ -601,12 +607,21 @@ final class PlatformAudioEnvelopeExtractor
               ),
             )
             .toList(growable: false);
-        return AudioSpeechWindow(
+        final window = AudioSpeechWindow(
           startMs: actualStartMs,
           durationMs: winDurationMs,
           speechSpans: shiftedSpans,
           isNeuralVad: localEnv.isNeuralVad || localEnv.speechSpans.isNotEmpty,
         );
+        _emitDiag(
+          'align_sparse_win idx=$windowIndex reqStartMs=$requestedStartMs '
+          'actualStartMs=$actualStartMs firstPosMs=$firstTimePosMs '
+          'bytes=$decodedBytes pcmDurMs=$winDurationMs '
+          'openMs=$openMs decodeMs=$decodeMs tracks=$audioTrackCount '
+          'spans=${shiftedSpans.length} '
+          'cov=${window.speechCoverageRatio.toStringAsFixed(2)}',
+        );
+        return window;
       } finally {
         try {
           if (pcmFile.existsSync()) pcmFile.deleteSync();
@@ -618,14 +633,26 @@ final class PlatformAudioEnvelopeExtractor
     // inference failure during the next window's native PCM decode can never
     // surface as an uncaught asynchronous Zone error.
     Future<_PipelinedVadOutcome> startPipelinedVad({
+      required int windowIndex,
+      required int requestedStartMs,
       required File pcmFile,
       required int actualStartMs,
+      required int firstTimePosMs,
+      required int audioTrackCount,
+      required int openMs,
+      required int decodeMs,
       required int fallbackDurationMs,
       required int decodedBytes,
     }) {
       return runVadForWindow(
+        windowIndex: windowIndex,
+        requestedStartMs: requestedStartMs,
         pcmFile: pcmFile,
         actualStartMs: actualStartMs,
+        firstTimePosMs: firstTimePosMs,
+        audioTrackCount: audioTrackCount,
+        openMs: openMs,
+        decodeMs: decodeMs,
         fallbackDurationMs: fallbackDurationMs,
         decodedBytes: decodedBytes,
       ).then<_PipelinedVadOutcome>(
@@ -683,6 +710,10 @@ final class PlatformAudioEnvelopeExtractor
         var pcmReady = false;
         var decodedBytes = 0;
         var actualStartMs = w.targetStartMs;
+        var firstTimePosMs = -1;
+        var audioTrackCount = 0;
+        var openMs = 0;
+        var decodeMs = 0;
         final maxAttempts =
             (isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null)
                 ? 2
@@ -716,6 +747,12 @@ final class PlatformAudioEnvelopeExtractor
               decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
               actualStartMs = (pcmRes?['actualStartMs'] as num?)?.toInt() ??
                   w.targetStartMs;
+              firstTimePosMs =
+                  (pcmRes?['firstTimePosMs'] as num?)?.toInt() ?? -1;
+              audioTrackCount =
+                  (pcmRes?['audioTrackCount'] as num?)?.toInt() ?? 0;
+              openMs = (pcmRes?['openMs'] as num?)?.toInt() ?? 0;
+              decodeMs = (pcmRes?['decodeMs'] as num?)?.toInt() ?? 0;
               pcmReady = tempPcm.existsSync() && decodedBytes > 0;
               if (pcmReady) {
                 lastNativeError = null;
@@ -829,8 +866,14 @@ final class PlatformAudioEnvelopeExtractor
         // Pipeline overlap: start Silero VAD on this window immediately while
         // the loop proceeds to decode the next window in native libmpv!
         pendingVad = startPipelinedVad(
+          windowIndex: idx,
+          requestedStartMs: w.targetStartMs,
           pcmFile: tempPcm,
           actualStartMs: actualStartMs,
+          firstTimePosMs: firstTimePosMs,
+          audioTrackCount: audioTrackCount,
+          openMs: openMs,
+          decodeMs: decodeMs,
           fallbackDurationMs: w.durationMs,
           decodedBytes: decodedBytes,
         );
@@ -844,10 +887,15 @@ final class PlatformAudioEnvelopeExtractor
           emitMonotonicProgress();
 
           // Adaptive fallback: if fewer than 2 windows captured informative
-          // speech (e.g. an anchor landed on an extended musical interlude),
+          // speech (neither near-silent nor continuous wall-to-wall noise/BGM),
           // probe up to 2 fallback anchors before handing off to the aligner.
-          final informativeCount =
-              collected.where((win) => win.speechCoverageRatio >= 0.12).length;
+          final informativeCount = collected
+              .where(
+                (win) =>
+                    win.speechCoverageRatio >= 0.10 &&
+                    win.speechCoverageRatio <= 0.92,
+              )
+              .length;
           if (!fallbackAppended &&
               informativeCount < 2 &&
               fallbackWindows.isNotEmpty) {
