@@ -319,6 +319,21 @@ def build_manifest_and_notes(
     return manifest, notes_md
 
 
+def _extract_child_pr_refs(title: str, own_ref: str) -> set[str]:
+    """Extracts top-level child PR refs (`#NNN`) from an integration wrapper title.
+
+    Ignores parenthesized issue notes (e.g. `(#334)` in `#342 (#334)`) and the
+    wrapper's own PR ref so dedupe only triggers when every represented child PR
+    is actually present and included in the rendered notes.
+    """
+    without_parens = re.sub(r"\([^)]*\)", " ", title)
+    refs = {f"#{m}" for m in re.findall(r"#(\d+)", without_parens)}
+    clean_own = own_ref.strip()
+    if clean_own.startswith("#"):
+        refs.discard(clean_own)
+    return refs
+
+
 def _is_integration_wrapper(title: str, labels: Sequence[str]) -> bool:
     norm_labels = {lbl.strip().lower() for lbl in labels if lbl.strip()}
     if "integration-pr" in norm_labels:
@@ -362,23 +377,33 @@ def render_preview_notes(
         "engineering": [],
         "other": [],
     }
-    has_non_integration = any(
-        not _is_integration_wrapper(
-            str(it.get("title") or ""), [str(x) for x in (it.get("labels") or [])]
-        )
-        for it in changes
-        if str(it.get("title") or "").strip()
-    )
+    # Pass 1: classify non-excluded, non-wrapper entries and record their refs.
+    included_non_wrapper_refs: set[str] = set()
+    candidates: List[Tuple[Dict[str, Any], str, bool]] = []
     for item in changes:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
         labels = [str(x) for x in (item.get("labels") or [])]
-        if has_non_integration and _is_integration_wrapper(title, labels):
-            continue
+        is_wrapper = _is_integration_wrapper(title, labels)
         cat = _classify_change(title, labels)
         if cat == "exclude":
             continue
+        if not is_wrapper:
+            ref = str(item.get("ref") or "").strip()
+            for m in re.findall(r"#(\d+)", ref):
+                included_non_wrapper_refs.add(f"#{m}")
+        candidates.append((item, cat, is_wrapper))
+
+    # Pass 2: drop an integration wrapper ONLY when every child PR it names is
+    # genuinely present in included_non_wrapper_refs (never drop unique info).
+    for item, cat, is_wrapper in candidates:
+        if is_wrapper:
+            title = str(item.get("title") or "").strip()
+            own_ref = str(item.get("ref") or "").strip()
+            child_refs = _extract_child_pr_refs(title, own_ref)
+            if child_refs and child_refs.issubset(included_non_wrapper_refs):
+                continue
         buckets[cat].append(item)
 
     sections = [
@@ -428,6 +453,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_gen.add_argument("--manifest-out", required=True)
     p_gen.add_argument("--notes-out", required=True)
     p_gen.add_argument("--repo", default=DEFAULT_REPO)
+    p_gen.add_argument("--prev-tag", default="")
+    p_gen.add_argument("--changes-json", default="")
 
     p_prev = sub.add_parser("preview-diff", help="Render categorized release notes preview from JSON change list")
     p_prev.add_argument("--tag", required=True)
@@ -458,6 +485,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         manifest_path = Path(args.manifest_out)
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+        if args.changes_json:
+            try:
+                raw_changes = json.loads(Path(args.changes_json).read_text(encoding="utf-8"))
+                if not isinstance(raw_changes, list):
+                    raise ValueError("changes-json root must be a list")
+                for idx, entry in enumerate(raw_changes):
+                    if not isinstance(entry, dict) or not str(entry.get("title") or "").strip():
+                        raise ValueError(f"changes-json entry[{idx}] missing non-empty title")
+            except Exception as exc:
+                print(f"::error::release_notes.py invalid --changes-json: {exc}", file=sys.stderr)
+                return 1
+            notes_md = render_preview_notes(
+                tag=args.tag,
+                prev_tag=args.prev_tag,
+                changes=raw_changes,
+                header_md=notes_md,
+                repo=args.repo,
+            )
 
         notes_path = Path(args.notes_out)
         notes_path.parent.mkdir(parents=True, exist_ok=True)

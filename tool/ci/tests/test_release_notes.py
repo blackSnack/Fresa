@@ -345,7 +345,8 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertIn("compare/v0.2.7...v0.2.8", text)
 
     def test_preview_deduplicates_integration_wrapper_pr_and_classifies_by_prefix(self) -> None:
-        changes = [
+        # Case 1: ALL child PRs (#342, #343, #344) present -> wrapper #345 dropped.
+        all_children = [
             {"title": "feat(integration): F2 batch combining #342 (#334), #343 (#263), and #344 (#131)", "labels": [], "ref": "#345"},
             {"title": "fix(library,ios): persist backfill quarantine to break startup crash loop", "labels": [], "ref": "#342"},
             {"title": "fix(subtitle,media): harden sparse auto-align reliability & cross-platform diagnostics", "labels": [], "ref": "#343"},
@@ -355,7 +356,7 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         rendered = rn.render_preview_notes(
             tag="v0.2.9",
             prev_tag="v0.2.8",
-            changes=changes,
+            changes=all_children,
             header_md="> 安装步骤与侧载前提请见 [README](https://github.com/blackSnack/Fresa#安装与下载--download--install)。",
         )
         self.assertNotIn("F2 batch combining", rendered)
@@ -364,6 +365,130 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         self.assertIn("🐛 问题修复 / Bug Fixes", rendered)
         self.assertIn("🛠️ 工程与 CI / Engineering & CI", rendered)
         self.assertIn("compare/v0.2.8...v0.2.9", rendered)
+
+        # Case 2 (review 5108443625): unrelated ignore-for-release item MUST NOT drop wrapper.
+        with_excluded = [
+            {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
+            {"title": "internal bump", "labels": ["ignore-for-release"], "ref": "#999"},
+        ]
+        r_excl = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=with_excluded, header_md="hdr"
+        )
+        self.assertIn("batch combining #342 and #343", r_excl)
+        self.assertNotIn("internal bump", r_excl)
+
+        # Case 3: partial child PRs (#342 present, #343 missing) -> MUST keep wrapper.
+        partial = [
+            {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
+            {"title": "fix(library): quarantine", "labels": [], "ref": "#342"},
+        ]
+        r_part = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=partial, header_md="hdr"
+        )
+        self.assertIn("batch combining #342 and #343", r_part)
+
+        # Case 4: excluded child PR -> MUST keep wrapper.
+        child_excluded = [
+            {"title": "feat(integration): batch combining #342 and #343", "labels": [], "ref": "#345"},
+            {"title": "fix(library): quarantine", "labels": ["ignore-for-release"], "ref": "#342"},
+            {"title": "fix(media): align", "labels": [], "ref": "#343"},
+        ]
+        r_cex = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=child_excluded, header_md="hdr"
+        )
+        self.assertIn("batch combining #342 and #343", r_cex)
+
+        # Case 5: wrapper with unknown/no child refs -> MUST keep wrapper.
+        no_refs = [
+            {"title": "feat(integration): unified release batch", "labels": [], "ref": "#345"},
+            {"title": "fix(other): unrelated fix", "labels": [], "ref": "#350"},
+        ]
+        r_noref = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=no_refs, header_md="hdr"
+        )
+        self.assertIn("unified release batch", r_noref)
+
+    def test_generate_with_changes_json_and_invalid_json_fails_closed(self) -> None:
+        self.summary_path.write_text(json.dumps(_make_summary()), encoding="utf-8")
+        changes_json = self.tmp / "changes.json"
+        changes_json.write_text(
+            json.dumps(
+                [
+                    {"title": "fix(library): quarantine crash loop", "labels": [], "ref": "#342"},
+                    {"title": "ci(release): harden notes", "labels": [], "ref": "#340"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        manifest_out = self.tmp / "manifest.json"
+        notes_out = self.tmp / "notes.md"
+        rc = rn.main(
+            [
+                "generate",
+                "--tag",
+                "v0.2.9",
+                "--prev-tag",
+                "v0.2.8",
+                "--changes-json",
+                str(changes_json),
+                "--expected-sha",
+                "9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                "--expected-tree",
+                "3cda316179e3a756b1b980fc8be71ce4a10be244",
+                "--run-id",
+                "52850837380",
+                "--run-url",
+                "https://example.invalid/run/1",
+                "--win-zip",
+                str(self.win_zip),
+                "--ios-ipa",
+                str(self.ios_ipa),
+                "--ios-summary",
+                str(self.summary_path),
+                "--manifest-out",
+                str(manifest_out),
+                "--notes-out",
+                str(notes_out),
+            ]
+        )
+        self.assertEqual(rc, 0)
+        notes = notes_out.read_text(encoding="utf-8")
+        self.assertIn("quarantine crash loop", notes)
+        self.assertIn("compare/v0.2.8...v0.2.9", notes)
+        self.assertNotIn("Other Changes", notes)
+
+        # Fail-closed on corrupt changes-json
+        changes_json.write_text("{bad", encoding="utf-8")
+        rc_bad = rn.main(
+            [
+                "generate",
+                "--tag",
+                "v0.2.9",
+                "--prev-tag",
+                "v0.2.8",
+                "--changes-json",
+                str(changes_json),
+                "--expected-sha",
+                "9cdbdfd79ac7e85f4e24720193909aa34cdb77cf",
+                "--expected-tree",
+                "3cda316179e3a756b1b980fc8be71ce4a10be244",
+                "--run-id",
+                "52850837380",
+                "--run-url",
+                "https://example.invalid/run/1",
+                "--win-zip",
+                str(self.win_zip),
+                "--ios-ipa",
+                str(self.ios_ipa),
+                "--ios-summary",
+                str(self.summary_path),
+                "--manifest-out",
+                str(manifest_out),
+                "--notes-out",
+                str(notes_out),
+            ]
+        )
+        self.assertEqual(rc_bad, 1)
 
 
 if __name__ == "__main__":
