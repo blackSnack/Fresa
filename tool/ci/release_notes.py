@@ -393,14 +393,82 @@ def parse_commit_entry(subject: str) -> Optional[Dict[str, Any]]:
     return {"title": clean, "labels": [], "ref": ""}
 
 
+def _default_gh_pr_fetcher(repo: str, pr_number: int) -> Optional[Dict[str, Any]]:
+    """Read-only fetch of PR metadata via `gh api` (returns None on any error)."""
+    try:
+        out = subprocess.check_output(
+            ["gh", "api", f"repos/{repo}/pulls/{pr_number}"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        data = json.loads(out)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _try_expand_wrapper_children(
+    *,
+    wrapper_item: Dict[str, Any],
+    merge_sha: str,
+    repo_root: Path,
+    repo: str,
+    pr_fetcher: Any,
+    is_ancestor_sha: Any,
+) -> Optional[List[Dict[str, Any]]]:
+    """Expands a `Merge PR #NNN:` wrapper into its verified child PRs.
+
+    Returns the child entries ONLY when every child PR ref named in the wrapper
+    title is confirmed merged, reachable from `merge_sha`, and has a non-empty
+    title via read-only PR metadata. Returns `None` to keep the wrapper intact
+    whenever any child fails verification or metadata lookup.
+    """
+    child_refs = sorted(
+        _extract_child_pr_refs(
+            str(wrapper_item.get("title") or ""),
+            str(wrapper_item.get("ref") or ""),
+        ),
+        key=lambda r: int(r[1:]),
+    )
+    if not child_refs or pr_fetcher is None:
+        return None
+    expanded: List[Dict[str, Any]] = []
+    for ref in child_refs:
+        pr_num = int(ref[1:])
+        meta = pr_fetcher(repo, pr_num)
+        if not isinstance(meta, dict):
+            return None
+        if meta.get("merged") is not True:
+            return None
+        title = str(meta.get("title") or "").strip()
+        if not title:
+            return None
+        head_sha = str((meta.get("head") or {}).get("sha") or "").strip()
+        merge_commit_sha = str(meta.get("merge_commit_sha") or "").strip()
+        reachable = (merge_commit_sha == merge_sha) or (
+            bool(head_sha) and is_ancestor_sha(head_sha, merge_sha)
+        )
+        if not reachable:
+            return None
+        labels = [
+            str(lbl.get("name"))
+            for lbl in (meta.get("labels") or [])
+            if isinstance(lbl, dict) and lbl.get("name")
+        ]
+        expanded.append({"title": title, "labels": labels, "ref": ref})
+    return expanded
+
+
 def resolve_git_changes(
     *,
     repo_root: Path,
     current_tag: str,
     target_sha: str,
+    repo: str = DEFAULT_REPO,
     check_shallow: bool = True,
+    pr_fetcher: Any = None,
 ) -> Tuple[str, List[Dict[str, Any]]]:
-    """Collects verified commit entries for `<prev_tag>..<target_sha>` fail-closed."""
+    """Collects verified first-parent release entries for `<prev_tag>..<target_sha>`."""
     if check_shallow:
         shallow_out = subprocess.check_output(
             ["git", "-C", str(repo_root), "rev-parse", "--is-shallow-repository"],
@@ -416,7 +484,7 @@ def resolve_git_changes(
     )
     tags = [line.strip() for line in raw_tags.splitlines() if line.strip()]
 
-    def _is_ancestor(tag_name: str) -> bool:
+    def _is_ancestor(ref_a: str, ref_b: str = target_sha) -> bool:
         rc = subprocess.call(
             [
                 "git",
@@ -424,8 +492,8 @@ def resolve_git_changes(
                 str(repo_root),
                 "merge-base",
                 "--is-ancestor",
-                tag_name,
-                target_sha,
+                ref_a,
+                ref_b,
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -433,18 +501,43 @@ def resolve_git_changes(
         return rc == 0
 
     prev_tag = select_previous_release_tag(
-        tags, current_tag=current_tag, is_ancestor_fn=_is_ancestor
+        tags, current_tag=current_tag, is_ancestor_fn=lambda t: _is_ancestor(t, target_sha)
     )
     range_spec = f"{prev_tag}..{target_sha}" if prev_tag else target_sha
     raw_log = subprocess.check_output(
-        ["git", "-C", str(repo_root), "log", "--no-color", "--format=%s", range_spec],
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "log",
+            "--first-parent",
+            "--no-color",
+            "--format=%H%x1f%s",
+            range_spec,
+        ],
         text=True,
     )
     items: List[Dict[str, Any]] = []
     for line in raw_log.splitlines():
-        parsed = parse_commit_entry(line)
-        if parsed is not None:
-            items.append(parsed)
+        if "\x1f" not in line:
+            continue
+        commit_sha, subject = line.split("\x1f", 1)
+        parsed = parse_commit_entry(subject)
+        if parsed is None:
+            continue
+        if _is_integration_wrapper(parsed["title"], parsed["labels"]):
+            children = _try_expand_wrapper_children(
+                wrapper_item=parsed,
+                merge_sha=commit_sha.strip(),
+                repo_root=repo_root,
+                repo=repo,
+                pr_fetcher=pr_fetcher,
+                is_ancestor_sha=_is_ancestor,
+            )
+            if children:
+                items.extend(children)
+                continue
+        items.append(parsed)
     if not items:
         raise ValueError(f"No release-note commits found for range: {range_spec}")
     return prev_tag, items
@@ -594,6 +687,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_collect.add_argument("--repo-root", default=".")
     p_collect.add_argument("--tag", required=True)
     p_collect.add_argument("--target-sha", required=True)
+    p_collect.add_argument("--repo", default=DEFAULT_REPO)
     p_collect.add_argument("--out", required=True)
 
     p_prev = sub.add_parser("preview-diff", help="Render categorized release notes preview from JSON change list")
@@ -663,6 +757,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 repo_root=Path(args.repo_root),
                 current_tag=args.tag,
                 target_sha=args.target_sha,
+                repo=args.repo,
+                pr_fetcher=_default_gh_pr_fetcher,
             )
         except (ValueError, subprocess.CalledProcessError) as exc:
             print(f"::error::release_notes.py collect-git-changes failed: {exc}", file=sys.stderr)

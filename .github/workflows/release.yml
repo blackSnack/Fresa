@@ -1133,6 +1133,7 @@ jobs:
           (cd dist && sha256sum "EchoSpeak-${tag}-windows-x64.zip" "EchoSpeak-${tag}-ios-unsigned.ipa" > SHA256SUMS.txt)
           python3 tool/ci/release_notes.py collect-git-changes \
             --repo-root "." \
+            --repo "${{ github.repository }}" \
             --tag "$tag" \
             --target-sha "$CHECKOUT_SHA" \
             --out "dist/release_changes.json"

@@ -551,14 +551,58 @@ class TestReleaseNotesGenerator(unittest.TestCase):
             text=True,
         ).strip()
         if shallow == "false":
+            # Case A: fake verified PR metadata expands #345 -> 3 children + #340 = 4 unique entries.
+            fake_prs = {
+                342: {
+                    "merged": True,
+                    "title": "fix(library,ios): persist backfill quarantine to break startup crash loop (Ref #334)",
+                    "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    "head": {"sha": "0c4b545"},
+                    "labels": [],
+                },
+                343: {
+                    "merged": True,
+                    "title": "fix(subtitle,media): harden sparse auto-align reliability & cross-platform diagnostics (Ref #263)",
+                    "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    "head": {"sha": "ce19ea26"},
+                    "labels": [],
+                },
+                344: {
+                    "merged": True,
+                    "title": "feat(player): durable non-blocking clip save <=3s (#131) & clipper playhead sync (#341)",
+                    "merge_commit_sha": "7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    "head": {"sha": "189551a"},
+                    "labels": [],
+                },
+            }
             prev_tag, items = rn.resolve_git_changes(
                 repo_root=repo_root,
                 current_tag="v0.2.9",
                 target_sha="v0.2.9",
+                pr_fetcher=lambda _repo, num: fake_prs.get(num),
             )
             self.assertEqual(prev_tag, "v0.2.8")
-            self.assertTrue(any(it["ref"] == "#345" for it in items))
-            self.assertFalse(any(it["ref"] == "#131" and "F2 integration" in it["title"] for it in items))
+            self.assertEqual([it["ref"] for it in items], ["#342", "#343", "#344", "#340"])
+
+            # Case B: one child GET fails -> MUST keep wrapper #345 and #340 (never drop unique info).
+            _, fallback_items = rn.resolve_git_changes(
+                repo_root=repo_root,
+                current_tag="v0.2.9",
+                target_sha="v0.2.9",
+                pr_fetcher=lambda _repo, num: None if num == 343 else fake_prs.get(num),
+            )
+            self.assertEqual([it["ref"] for it in fallback_items], ["#345", "#340"])
+
+            # Case C: one child unmerged -> MUST keep wrapper #345.
+            unmerged = dict(fake_prs)
+            unmerged[344] = {**fake_prs[344], "merged": False}
+            _, unmerged_items = rn.resolve_git_changes(
+                repo_root=repo_root,
+                current_tag="v0.2.9",
+                target_sha="v0.2.9",
+                pr_fetcher=lambda _repo, num: unmerged.get(num),
+            )
+            self.assertEqual([it["ref"] for it in unmerged_items], ["#345", "#340"])
 
 
 if __name__ == "__main__":
