@@ -394,7 +394,7 @@ def parse_commit_entry(subject: str) -> Optional[Dict[str, Any]]:
 
 
 _PURE_COMBINATION_TITLE_RE = re.compile(
-    r"^(?:[A-Za-z0-9_.\-/\s()]+?\s+)?"
+    r"^(?:[A-Za-z0-9_.\-/\s():]+?\s+)?"
     r"(?:combining|integrating)\s+"
     r"#\d+(?:\s*\(#\d+\))?"
     r"(?:(?:\s*,\s*|\s+and\s+|\s*&\s*)(?:and\s+)?#\d+(?:\s*\(#\d+\))?)*"
@@ -424,6 +424,36 @@ def _default_gh_pr_fetcher(repo: str, pr_number: int) -> Optional[Dict[str, Any]
         return None
 
 
+def _is_clean_merge_remerge_diff(repo_root: Path, merge_sha: str) -> bool:
+    """Returns True ONLY when standard `git show --remerge-diff` succeeds and
+    produces empty output, proving the merge introduced no extra tree edits or
+    manual conflict resolutions. Fails closed on older git or any error."""
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_root),
+                "show",
+                "--remerge-diff",
+                "--format=",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                merge_sha,
+                "--",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if proc.returncode != 0:
+            return False
+        return proc.stdout.strip() == ""
+    except Exception:
+        return False
+
+
 def _has_only_child_commits_in_merge(
     *,
     repo_root: Path,
@@ -431,7 +461,8 @@ def _has_only_child_commits_in_merge(
     child_head_shas: Sequence[str],
 ) -> bool:
     """Conservatively verifies that `merge_sha^1..merge_sha^2` contains no extra
-    non-child commits and no unknown merges outside `child_head_shas`."""
+    non-child commits, no unknown merges outside `child_head_shas`, and that
+    every inner merge plus the wrapper merge itself has an empty remerge-diff."""
     try:
         parents_line = subprocess.check_output(
             ["git", "-C", str(repo_root), "rev-list", "--parents", "-n", "1", merge_sha],
@@ -485,12 +516,20 @@ def _has_only_child_commits_in_merge(
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
+        inner_merge_shas: List[str] = []
         for line in extra_merges_raw.splitlines():
             m_parts = line.split()
             if len(m_parts) < 3:
                 return False
             # At least one non-first parent must be a verified child head.
             if not any(_matches_child(p) for p in m_parts[2:]):
+                return False
+            inner_merge_shas.append(m_parts[0])
+
+        # Every inner merge AND the final wrapper merge must have empty remerge-diff
+        # (fails closed on older git lacking --remerge-diff or any merge-only edit).
+        for m_sha in [*inner_merge_shas, merge_sha]:
+            if not _is_clean_merge_remerge_diff(repo_root, m_sha):
                 return False
         return True
     except Exception:
@@ -727,15 +766,17 @@ def render_preview_notes(
                 included_non_wrapper_refs.add(f"#{m}")
         candidates.append((item, cat, is_wrapper))
 
-    # Pass 2: drop an integration wrapper ONLY when every child PR it names is
-    # genuinely present in included_non_wrapper_refs (never drop unique info).
+    # Pass 2: drop an integration wrapper ONLY when its title is strictly a pure
+    # combination list AND every child PR it names is genuinely present in
+    # included_non_wrapper_refs (never drop unique info or prose).
     for item, cat, is_wrapper in candidates:
         if is_wrapper:
             title = str(item.get("title") or "").strip()
             own_ref = str(item.get("ref") or "").strip()
-            child_refs = _extract_child_pr_refs(title, own_ref)
-            if child_refs and child_refs.issubset(included_non_wrapper_refs):
-                continue
+            if _is_pure_combination_title(title):
+                child_refs = _extract_child_pr_refs(title, own_ref)
+                if child_refs and child_refs.issubset(included_non_wrapper_refs):
+                    continue
         buckets[cat].append(item)
 
     sections = [

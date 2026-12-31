@@ -408,6 +408,23 @@ class TestReleaseNotesGenerator(unittest.TestCase):
         )
         self.assertIn("unified release batch", r_noref)
 
+        # Case 6 (repro ef6a4f1): wrapper with extra integration-only prose MUST survive render_preview_notes
+        # even when every named child PR is also present.
+        extra_prose = [
+            {
+                "title": "F2 integration combining #342, #343, and #344 plus a new integration-only fix",
+                "labels": ["integration-pr"],
+                "ref": "#345",
+            },
+            {"title": "fix(library,ios): quarantine", "labels": [], "ref": "#342"},
+            {"title": "fix(subtitle,media): align", "labels": [], "ref": "#343"},
+            {"title": "feat(player): clip save", "labels": [], "ref": "#344"},
+        ]
+        r_extra = rn.render_preview_notes(
+            tag="v0.2.9", prev_tag="v0.2.8", changes=extra_prose, header_md="hdr"
+        )
+        self.assertIn("plus a new integration-only fix", r_extra)
+
     def test_generate_with_changes_json_and_invalid_json_fails_closed(self) -> None:
         self.summary_path.write_text(json.dumps(_make_summary()), encoding="utf-8")
         changes_json = self.tmp / "changes.json"
@@ -581,14 +598,47 @@ class TestReleaseNotesGenerator(unittest.TestCase):
                     "labels": [],
                 },
             }
-            prev_tag, items = rn.resolve_git_changes(
+            # Case A: with remerge-diff verified clean, #345 expands -> 3 children + #340 = 4 unique entries.
+            with patch.object(rn, "_is_clean_merge_remerge_diff", return_value=True):
+                prev_tag, items = rn.resolve_git_changes(
+                    repo_root=repo_root,
+                    current_tag="v0.2.9",
+                    target_sha="v0.2.9",
+                    pr_fetcher=lambda _repo, num: fake_prs.get(num),
+                )
+            self.assertEqual(prev_tag, "v0.2.8")
+            self.assertEqual([it["ref"] for it in items], ["#342", "#343", "#344", "#340"])
+
+            # Case A2: unmocked live git behavior on real v0.2.8..v0.2.9.
+            # On Git >= 2.36 (--remerge-diff supported), expands to 4 unique entries;
+            # on older Git (< 2.36), fails closed and keeps ['#345', '#340'].
+            remerge_probe = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "show",
+                    "--remerge-diff",
+                    "--format=",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "7faff2d0143906410b3fb02691751bb9ca34ce0e",
+                    "--",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            _, live_items = rn.resolve_git_changes(
                 repo_root=repo_root,
                 current_tag="v0.2.9",
                 target_sha="v0.2.9",
                 pr_fetcher=lambda _repo, num: fake_prs.get(num),
             )
-            self.assertEqual(prev_tag, "v0.2.8")
-            self.assertEqual([it["ref"] for it in items], ["#342", "#343", "#344", "#340"])
+            if remerge_probe.returncode == 0 and remerge_probe.stdout.strip() == "":
+                self.assertEqual([it["ref"] for it in live_items], ["#342", "#343", "#344", "#340"])
+            else:
+                self.assertEqual([it["ref"] for it in live_items], ["#345", "#340"])
 
             # Case B: one child GET fails -> MUST keep wrapper #345 and #340 (never drop unique info).
             _, fallback_items = rn.resolve_git_changes(
@@ -685,6 +735,62 @@ class TestReleaseNotesGenerator(unittest.TestCase):
                     ],
                 )
             )
+
+            # Case H (repro ef6a4f1): synthetic merge-only file edit MUST be rejected.
+            synth = self.tmp / "merge_only_tree_repo"
+            synth.mkdir(parents=True, exist_ok=True)
+
+            def _sgit(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", str(synth), *args],
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                ).strip()
+
+            _sgit("init", "-b", "master")
+            _sgit("config", "user.name", "synthetic")
+            _sgit("config", "user.email", "synthetic@example.invalid")
+            (synth / "base.txt").write_text("base\n", encoding="utf-8")
+            _sgit("add", ".")
+            _sgit("commit", "-m", "base")
+            _sgit("checkout", "-b", "child")
+            (synth / "child.txt").write_text("child\n", encoding="utf-8")
+            _sgit("add", ".")
+            _sgit("commit", "-m", "child")
+            child_sha = _sgit("rev-parse", "HEAD")
+            _sgit("checkout", "master")
+            _sgit("merge", "--no-ff", "--no-commit", "child")
+            (synth / "integration-only.txt").write_text("fix\n", encoding="utf-8")
+            _sgit("add", ".")
+            _sgit("commit", "-m", "Merge PR #2: integration combining #1")
+            merge_sha = _sgit("rev-parse", "HEAD")
+            self.assertFalse(
+                rn._has_only_child_commits_in_merge(
+                    repo_root=synth,
+                    merge_sha=merge_sha,
+                    child_head_shas=[child_sha],
+                )
+            )
+
+            # Case I: _is_clean_merge_remerge_diff contract (empty+rc0 -> True; non-empty or rc!=0 -> False).
+            with patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+            ):
+                self.assertTrue(rn._is_clean_merge_remerge_diff(repo_root, "abc"))
+            with patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout="diff --git a/x b/x\n", stderr=""),
+            ):
+                self.assertFalse(rn._is_clean_merge_remerge_diff(repo_root, "abc"))
+            with patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 129, stdout="", stderr="unknown option"),
+            ):
+                self.assertFalse(rn._is_clean_merge_remerge_diff(repo_root, "abc"))
 
 
 if __name__ == "__main__":
