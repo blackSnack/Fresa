@@ -24,12 +24,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 /// Standalone real native `libmpv` (`Mpv.framework`) iOS Simulator E2E for
-/// Issue #353 (fullscreen playback lifecycle sync across SMB loopback, Local,
-/// and WebDAV on both iPhone and iPad Simulators).
+/// Issue #353 (fullscreen playback lifecycle sync on both iPhone and iPad
+/// Simulators).
 ///
-/// Zero PhotoKit dependency: uses a lightweight synthesized 25s H.264/AAC MP4
-/// served over loopback HTTP, keeping Issue #334's mandatory PhotoKit check
-/// completely isolated and intact in Group B (`playback_progress`).
+/// Exact verification scope & honesty boundaries:
+/// - VERIFIED REAL: ARM64 iOS Simulator (iPhone & iPad), `Mpv.framework`
+///   (`libmpv`), `MediaKitEngineAdapter`, `MediaKitVideoSurfaceWidget`,
+///   `FullscreenPlayerOverlay`, `EchoApp`, `LocalVfsStreamProxy` HTTP loopback
+///   port rollover, and local on-disk MP4 playback.
+/// - FAKE / LOOPBACK / SYNTHETIC (NOT claimed as real protocol or OS switch):
+///   * `_LoopbackOnlySmbTransport` / `_BytesSmbVfsAdapter`: in-memory bytes
+///     double (NOT a real SMB2/3 server).
+///   * WebDAV Ep3 URL: plain loopback HTTP Range file server (NOT a real
+///     WebDAV `PROPFIND`/auth server).
+///   * `binding.handleAppLifecycleStateChanged`: synthetic Flutter binding
+///     lifecycle dispatch (NOT real iOS SpringBoard Home/app-switcher switch).
+/// - Zero PhotoKit dependency: keeps Issue #334's mandatory PhotoKit check
+///   completely isolated and intact in Group B (`playback_progress`).
 ///
 /// Dart defines:
 ///   `--dart-define=ECHO_353_VIDEO_URL=http://127.0.0.1:<port>/issue353_25s.mp4`
@@ -434,6 +445,22 @@ void main() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       }
 
+      // Never call tester.pump() while AppLifecycleState.paused in
+      // LiveTestWidgetsFlutterBinding: SchedulerBinding sets framesEnabled=false
+      // while paused, so pump() waits forever for a suspended vsync frame.
+      Future<void> runSyntheticBgFgCycle({
+        Duration holdPaused = const Duration(milliseconds: 500),
+      }) async {
+        sendBg();
+        await Future<void>.delayed(holdPaused);
+        sendFg();
+        await _pumpReal(
+          tester,
+          rounds: 4,
+          delay: const Duration(milliseconds: 50),
+        );
+      }
+
       Future<void> ensureFsControlsVisible() async {
         final bottomBar =
             find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
@@ -698,9 +725,7 @@ void main() {
         'playing=${transport.currentState.isPlaying} icon=${readFsPlayIcon()}',
       );
 
-      sendBg();
-      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
-      sendFg();
+      await runSyntheticBgFgCycle();
       await _waitForCondition(
         tester,
         () {
@@ -761,9 +786,7 @@ void main() {
       final pausedPosBeforeBg = transport.currentState.position.inMilliseconds;
       final pausedUriBeforeBg = transport.currentState.source!.uri;
 
-      sendBg();
-      await _pumpReal(tester, rounds: 5, delay: const Duration(milliseconds: 60));
-      sendFg();
+      await runSyntheticBgFgCycle();
       await _waitForCondition(
         tester,
         () {
@@ -821,13 +844,9 @@ void main() {
 
       for (var cycle = 1; cycle <= 2; cycle++) {
         final prevUri = transport.currentState.source!.uri;
-        sendBg();
-        await _pumpReal(
-          tester,
-          rounds: 5,
-          delay: const Duration(milliseconds: 60),
+        await runSyntheticBgFgCycle(
+          holdPaused: const Duration(milliseconds: 450),
         );
-        sendFg();
         await _waitForCondition(
           tester,
           () {
@@ -847,7 +866,8 @@ void main() {
         );
       }
 
-      // Advance past 3.5s after repeated cycles & confirm subtitle + icon synced.
+      // Advance past 3.5s after repeated cycles & confirm subtitle + icon synced
+      // with actual libmpv clock (SmbBravo for 3..7s, SmbCharlie for >=7s).
       await _waitForCondition(
         tester,
         () =>
@@ -858,7 +878,15 @@ void main() {
       );
       await ensureFsControlsVisible();
       expect(readFsPlayIcon(), EchoV6IconKind.pause);
-      expect(find.textContaining('SmbBravo'), findsOneWidget);
+      final cyclePosMs = transport.currentState.position.inMilliseconds;
+      final expectedCycleCue =
+          cyclePosMs >= 7001 ? 'SmbCharlie' : 'SmbBravo';
+      expect(
+        find.textContaining(expectedCycleCue),
+        findsOneWidget,
+        reason:
+            'Scenario C subtitle must match live clock (posMs=$cyclePosMs -> $expectedCycleCue)',
+      );
 
       // Exit fullscreen via real UI exit button, confirm inline still playing, then re-enter.
       await _tapFinder(
@@ -946,9 +974,7 @@ void main() {
 
       // Verify Local with backgroundPlayback=true stays playing across bg -> fg.
       final localPosBeforeBg = transport.currentState.position.inMilliseconds;
-      sendBg();
-      await _pumpReal(tester, rounds: 5, delay: const Duration(milliseconds: 60));
-      sendFg();
+      await runSyntheticBgFgCycle();
       await _waitForCondition(
         tester,
         () =>
@@ -1018,9 +1044,7 @@ void main() {
       expect(find.textContaining('WebDavGolf'), findsOneWidget);
 
       final webdavPosBeforeBg = transport.currentState.position.inMilliseconds;
-      sendBg();
-      await _pumpReal(tester, rounds: 5, delay: const Duration(milliseconds: 60));
-      sendFg();
+      await runSyntheticBgFgCycle();
       await _waitForCondition(
         tester,
         () =>
@@ -1060,6 +1084,18 @@ void main() {
         'deviceFamilyTag': _deviceFamilyTag,
         'logicalSize':
             '${logicalSize.width.toStringAsFixed(0)}x${logicalSize.height.toStringAsFixed(0)}',
+        'coverageLayers': <String, Object>{
+          'nativeLibmpv': 'REAL_ARM64_MPV_FRAMEWORK',
+          'flutterPlayerAndFullscreenSurface': 'REAL_ECHO_APP_MEDIA_KIT_SURFACE',
+          'localFileSource': 'REAL_LOCAL_MP4',
+          'smbLayer':
+              'REAL_LOCAL_VFS_STREAM_PROXY_WITH_IN_MEMORY_BYTES_FAKE_TRANSPORT_NOT_REAL_SMB_SERVER',
+          'webdavLayer':
+              'PLAIN_LOOPBACK_HTTP_RANGE_FILE_SERVER_NOT_REAL_WEBDAV_PROPFIND_SERVER',
+          'lifecycleLayer':
+              'SYNTHETIC_FLUTTER_BINDING_DISPATCH_NOT_REAL_IOS_SPRINGBOARD_HOME_SWITCH',
+          'physicalDevice': 'NOT_RUN',
+        },
         'smbRangeRequests': vfs.rangeRequests,
         'smbBeforeBgPosMs': smbPosBeforeBg,
         'smbAfterFgPosMs': smbPosAfterFg,

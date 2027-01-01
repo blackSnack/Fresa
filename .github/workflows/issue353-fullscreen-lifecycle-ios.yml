@@ -374,6 +374,9 @@ jobs:
               "sim_name": sim_name,
               "sim_runtime": sim_rt,
               "physical_device_verified": False,
+              "real_os_springboard_background_verified": False,
+              "real_smb_protocol_server_verified": False,
+              "real_webdav_protocol_server_verified": False,
               "summary": summary,
               "screenshots": shot_meta,
           }
