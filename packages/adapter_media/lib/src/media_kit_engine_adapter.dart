@@ -36,6 +36,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         _thumbnailPort = thumbnailPort ?? MediaKitFrameThumbnailAdapter() {
     _renderSurface = MediaKitVideoRenderSurface(
       videoController: videoController ?? VideoController(_player),
+      onLifecycleResumed: _reconcileNativeState,
     );
     if (videoController == null) {
       // VideoController defers native texture creation to addPostFrameCallback;
@@ -92,6 +93,18 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
       }),
       _player.stream.log.listen(_onPlayerLog),
     ]);
+    try {
+      _subs.add(
+        _player.stream.completed.listen((completed) {
+          if (_isOpening || !completed) return;
+          if (_state.isPlaying) {
+            _emitState(_state.copyWith(isPlaying: false));
+          }
+        }),
+      );
+    } catch (_) {
+      // Minimal test doubles may omit PlayerStream.completed.
+    }
     try {
       _renderSurface.videoController.rect.addListener(_onNativeRectChanged);
       _rectListenerAttached = true;
@@ -631,6 +644,13 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
   Future<Result<void, EchoError>> play() async {
     try {
       await _player.play();
+      if (!_disposed && !_isOpening) {
+        final livePlaying = _player.state.playing;
+        if (livePlaying != _state.isPlaying) {
+          _throttler.shouldEmit(force: true);
+          _emitState(_state.copyWith(isPlaying: livePlaying), emitPosition: true);
+        }
+      }
       return const Ok<void, EchoError>(null);
     } catch (e) {
       return Err<void, EchoError>(
@@ -971,6 +991,31 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         bytes[1] == 0xD8;
   }
 
+  /// Reconciles adapter state against live `media_kit` player state on app
+  /// foreground resume without altering play/pause policy (#353).
+  void _reconcileNativeState() {
+    if (_disposed || _isOpening) return;
+    final nativeState = _player.state;
+    final livePlaying = nativeState.playing;
+    final livePos = nativeState.position;
+    final liveDur = nativeState.duration;
+    final changedPlaying = livePlaying != _state.isPlaying;
+    final changedPos = livePos != _state.position &&
+        (livePos > Duration.zero || _state.duration == Duration.zero);
+    final changedDur = liveDur > Duration.zero && liveDur != _state.duration;
+    if (changedPlaying || changedPos || changedDur) {
+      _throttler.shouldEmit(force: true);
+      _emitState(
+        _state.copyWith(
+          isPlaying: livePlaying,
+          position: changedPos ? livePos : null,
+          duration: changedDur ? liveDur : null,
+        ),
+        emitPosition: changedPos || changedPlaying,
+      );
+    }
+  }
+
   void _onRawPosition(Duration pos) {
     if (_isOpening) return;
     if (pos > Duration.zero &&
@@ -988,8 +1033,16 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         }),
       );
     }
-    if (_throttler.shouldEmit()) {
-      _emitState(_state.copyWith(position: pos), emitPosition: true);
+    final livePlaying = _player.state.playing;
+    final playingDiverged = livePlaying != _state.isPlaying;
+    if (playingDiverged || _throttler.shouldEmit()) {
+      if (playingDiverged) {
+        _throttler.shouldEmit(force: true);
+      }
+      _emitState(
+        _state.copyWith(position: pos, isPlaying: livePlaying),
+        emitPosition: true,
+      );
     }
   }
 
@@ -1024,6 +1077,7 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
             .removeListener(_onNativeRectChanged);
       } catch (_) {}
     }
+    _renderSurface.dispose();
     for (final s in _subs) {
       await s.cancel();
     }

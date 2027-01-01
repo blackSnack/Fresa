@@ -89,7 +89,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
 class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
   final GlobalKey _clipperHostKey = GlobalKey(debugLabel: 'clipper_panel_host');
-  late final _ClipperPanelHost _clipperPanelHost;
+  late _ClipperPanelHost _clipperPanelHost;
   int _snapshotLoadGeneration = 0;
 
   @override
@@ -102,6 +102,20 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       key: _clipperHostKey,
       request: widget.request,
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant IntensivePlayerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.request != widget.request) {
+      _clipperPanelHost = _ClipperPanelHost(
+        key: _clipperHostKey,
+        request: widget.request,
+      );
+      if (oldWidget.request.mediaId != widget.request.mediaId) {
+        _snapshotLoadGeneration++;
+      }
+    }
   }
 
   @override
