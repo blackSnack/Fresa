@@ -184,7 +184,9 @@ final class _TelemetryCoordinator {
         _firstKbOpenMs = tMs;
         _baseInset = rawInset;
         _minInsetAfterOpen = rawInset;
-        _basePillY = _readPillY();
+        // Do NOT sample _basePillY on the first inset frame: Scaffold has not
+        // yet shifted the centered body up by 336/2 = 168px. We capture
+        // _basePillY once the keyboard layout has settled (first tick >= 500ms).
       }
       return;
     }
@@ -239,9 +241,13 @@ final class _TelemetryCoordinator {
     _recordInset(rawInset, _sw.elapsedMilliseconds, source: 'poll30ms');
     if (!_kbOpened) return;
     final pillY = _readPillY();
-    if (_basePillY != null && pillY != null) {
-      final drift = (pillY - _basePillY!).abs();
-      if (drift > _maxPillDrift) _maxPillDrift = drift;
+    if (pillY != null && (_sw.elapsedMilliseconds - _firstKbOpenMs) >= 500) {
+      if (_basePillY == null) {
+        _basePillY = pillY;
+      } else {
+        final drift = (pillY - _basePillY!).abs();
+        if (drift > _maxPillDrift) _maxPillDrift = drift;
+      }
     }
 
     final activeIdx = _findUniqueActiveWordIndex();
@@ -299,7 +305,10 @@ final class _TelemetryCoordinator {
         'expected=${_words[_confirmedCount]} actual=$confirmedText '
         'newActive=$activeIdx rawInset=${rawInset.toStringAsFixed(2)}',
       );
-      if (confirmedText.trim() != _words[_confirmedCount]) {
+      // Match Echo Speak's loose dictation grading invariant: iOS autocorrect
+      // capitalizes 'english' -> 'English' on Space confirmation.
+      if (confirmedText.trim().toLowerCase() !=
+          _words[_confirmedCount].toLowerCase()) {
         _finish(
           false,
           'slot_text_mismatch_idx_${_confirmedCount}_got_$confirmedText',
