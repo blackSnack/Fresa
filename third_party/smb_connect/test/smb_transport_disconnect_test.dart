@@ -459,6 +459,180 @@ void main() {
         expect(resp.status, 0);
       },
     );
+
+    test(
+      'P2 repro (Case A): disconnect during in-flight doSend/flush leaks zero unhandled zone errors when doSend later throws and still propagates error to caller',
+      () async {
+        final stub = await _startRawSmb2Stub(
+          onPostNegotiateFrame: (_, __, ___, ____) {},
+        );
+        addTearDown(() async {
+          for (final p in stub.peers) {
+            p.destroy();
+          }
+          await stub.server.close();
+        });
+
+        final config = _testConfig();
+        final transport =
+            _GatedDoSendSmbTransport(config, '127.0.0.1', stub.server.port);
+        addTearDown(transport.close);
+        expect(await transport.ensureConnected(), isTrue);
+
+        final zoneErrors = <Object>[];
+        Object? callerError;
+        await runZonedGuarded(
+          () async {
+            final enteredDoSend = Completer<void>();
+            final releaseDoSend = Completer<void>();
+            transport.onDoSend = () async {
+              if (!enteredDoSend.isCompleted) enteredDoSend.complete();
+              await releaseDoSend.future;
+            };
+            final pending = transport.sendrecv<Smb2CloseResponse>(
+              Smb2CloseRequest(config, fileName: 'p2_case_a.bin'),
+            );
+            // Wait until sendrecv has registered responses[mid] and paused inside doSend().
+            await enteredDoSend.future.timeout(const Duration(seconds: 2));
+
+            // Trigger disconnect while doSend()/flush() is still suspended.
+            transport.handleSocketClosedForGeneration(
+              transport.currentConnectionGeneration,
+              'disconnect during doSend flush',
+            );
+            // Yield event-loop turns so any unattached completer error surfaces in zoneErrors.
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+
+            // Now let doSend() fail with a write/flush error.
+            releaseDoSend.completeError(
+              SmbIOException('flush failed after disconnect'),
+            );
+            try {
+              await pending;
+            } catch (e) {
+              callerError = e;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          },
+          (error, _) => zoneErrors.add(error),
+        );
+
+        expect(
+          zoneErrors,
+          isEmpty,
+          reason:
+              'completer error completed before doSend returned leaked to zone: $zoneErrors',
+        );
+        expect(callerError, isA<SmbIOException>());
+        expect(transport.responses, isEmpty);
+      },
+    );
+
+    test(
+      'P2 repro (Case B): disconnect during in-flight doSend/flush leaks zero zone errors and does NOT swallow real error when doSend completes normally',
+      () async {
+        final stub = await _startRawSmb2Stub(
+          onPostNegotiateFrame: (_, __, ___, ____) {},
+        );
+        addTearDown(() async {
+          for (final p in stub.peers) {
+            p.destroy();
+          }
+          await stub.server.close();
+        });
+
+        final config = _testConfig();
+        final transport =
+            _GatedDoSendSmbTransport(config, '127.0.0.1', stub.server.port);
+        addTearDown(transport.close);
+        expect(await transport.ensureConnected(), isTrue);
+
+        final zoneErrors = <Object>[];
+        Object? callerError;
+        await runZonedGuarded(
+          () async {
+            final enteredDoSend = Completer<void>();
+            final releaseDoSend = Completer<void>();
+            transport.onDoSend = () async {
+              if (!enteredDoSend.isCompleted) enteredDoSend.complete();
+              await releaseDoSend.future;
+            };
+            final pending = transport.sendrecv<Smb2CloseResponse>(
+              Smb2CloseRequest(config, fileName: 'p2_case_b.bin'),
+            );
+            await enteredDoSend.future.timeout(const Duration(seconds: 2));
+
+            // Disconnect completes the registered completer with SmbIOException while doSend is paused.
+            transport.handleSocketClosedForGeneration(
+              transport.currentConnectionGeneration,
+              'disconnect before doSend resolves',
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+
+            // doSend completes normally; pre-attached error listener MUST NOT swallow the SmbIOException!
+            releaseDoSend.complete();
+            try {
+              await pending;
+            } catch (e) {
+              callerError = e;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          },
+          (error, _) => zoneErrors.add(error),
+        );
+
+        expect(
+          zoneErrors,
+          isEmpty,
+          reason:
+              'completer error completed before doSend resolved leaked to zone: $zoneErrors',
+        );
+        expect(
+          callerError,
+          isA<SmbIOException>(),
+          reason: 'pre-attached error handler must NOT swallow caller error',
+        );
+        expect(
+          callerError.toString(),
+          contains('disconnect before doSend resolves'),
+        );
+        expect(transport.responses, isEmpty);
+      },
+    );
+
+    test(
+      'timeout on attempt 1 cleans up responses[mid] and retries cleanly to succeed on attempt 2',
+      () async {
+        var attempts = 0;
+        final stub = await _startRawSmb2Stub(
+          onPostNegotiateFrame: (peer, _, __, mid) {
+            attempts++;
+            if (attempts >= 2) {
+              peer.add(_smb2CloseOkFrame(mid));
+            }
+          },
+        );
+        addTearDown(() async {
+          for (final p in stub.peers) {
+            p.destroy();
+          }
+          await stub.server.close();
+        });
+
+        final config = _testConfig();
+        final transport = SmbTransport(config, '127.0.0.1', stub.server.port);
+        transport.waitResponseTimeout = const Duration(milliseconds: 80);
+        addTearDown(transport.close);
+        expect(await transport.ensureConnected(), isTrue);
+
+        final resp = await transport.sendrecv<Smb2CloseResponse>(
+          Smb2CloseRequest(config, fileName: 'retry_after_timeout.bin'),
+        );
+        expect(resp.status, 0);
+        expect(attempts, 2);
+        expect(transport.responses, isEmpty);
+      },
+    );
   });
 }
 
@@ -472,5 +646,21 @@ class _AssertingRegistrationSmbTransport extends SmbTransport {
     sawRegisteredBeforeDoSend =
         request.getMid() != 0 && responses.containsKey(request.getMid());
     await super.doSend(request, params);
+  }
+}
+
+class _GatedDoSendSmbTransport extends SmbTransport {
+  _GatedDoSendSmbTransport(super.config, super.host, super.port);
+
+  Future<void> Function()? onDoSend;
+
+  @override
+  Future<void> doSend(request, [params]) async {
+    final hook = onDoSend;
+    if (hook != null) {
+      await hook();
+    } else {
+      await super.doSend(request, params);
+    }
   }
 }

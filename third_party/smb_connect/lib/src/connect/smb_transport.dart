@@ -747,6 +747,12 @@ class SmbTransport {
           throw SmbIOException("SMB socket disconnected");
         }
         final completer = Completer<CommonServerMessageBlockResponse>();
+        // Attach a no-op error listener BEFORE awaiting doSend() so an
+        // asynchronous disconnect/decode error completing this completer while
+        // doSend() is still flushing never surfaces as an unhandled zone error.
+        // The subsequent `await completer.future.timeout(...)` still receives
+        // and propagates the original error to the caller without swallowing it.
+        completer.future.ignore();
         responses[key] = (response: response, completer: completer);
 
         try {
@@ -755,7 +761,6 @@ class SmbTransport {
           if (identical(responses[key]?.completer, completer)) {
             responses.remove(key);
           }
-          completer.future.ignore();
           rethrow;
         }
 
