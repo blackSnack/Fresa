@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import e2e_evidence as ev  # noqa: E402
 import ios_sim_bundle as sim_bundle  # noqa: E402
+import run_scoped_tests as scoped_runner  # noqa: E402
 
 
 def _write_file(path: str, content: bytes | str) -> None:
@@ -835,10 +836,11 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
         ):
             self.assertIn(token, ci_text, f"ci.yml missing expected token: {token}")
 
-        # release.yml exact artifact-id handoffs + immutable attempt names + preserved release package names
+        # release.yml exact artifact-id handoffs + immutable attempt names + no blanket download-all
         for token in (
-            "name: release-windows",
-            "name: release-ios",
+            "report_artifact_id: ${{ steps.upload_release_verify_report.outputs.artifact-id }}",
+            "name: release-windows-${{ github.run_id }}-attempt${{ github.run_attempt }}",
+            "name: release-ios-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "name: release-ios-gate-build-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "name: release-ios-sim-bundle-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "name: release-ios-e2e-group-a-${{ github.run_id }}-attempt${{ github.run_attempt }}",
@@ -847,11 +849,182 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "artifact-ids: ${{ needs.package-ios.outputs.evidence_artifact_id }}",
             "artifact-ids: ${{ needs.ios-e2e-group-a.outputs.evidence_artifact_id }}",
             "artifact-ids: ${{ needs.ios-e2e-group-b.outputs.evidence_artifact_id }}",
-            "artifact-ids: ${{ needs.package-windows.outputs.artifact_id }},${{ needs.package-ios.outputs.ipa_artifact_id }},${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}",
+            "artifact-ids: ${{ needs.package-windows.outputs.artifact_id }}",
+            "artifact-ids: ${{ needs.package-ios.outputs.ipa_artifact_id }}",
+            "artifact-ids: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}",
+            "if: ${{ needs.verify.outputs.report_artifact_id != '' }}",
+            "artifact-ids: ${{ needs.verify.outputs.report_artifact_id }}",
+            "path: dist/triage_in/verify",
+            "if: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}",
+            "path: dist/triage_in/ios_e2e",
+            "--ios-summary dist/triage_in/ios_e2e/ios_gate_summary.json",
+            "--unit-report dist/triage_in/verify/scoped_test_report.json",
             "--require-producer-artifact-ids",
             "--require-artifact-id",
+            # Public GitHub Release asset filenames remain unchanged
+            'win_zip="dist/EchoSpeak-${tag}-windows-x64.zip"',
+            'ios_ipa="dist/EchoSpeak-${tag}-ios-unsigned.ipa"',
         ):
             self.assertIn(token, rel_text, f"release.yml missing expected token: {token}")
+
+        # Ensure release.yml has ZERO blanket download-artifact@v4 steps without artifact-ids
+        rel_lines = rel_text.splitlines()
+        for idx, line in enumerate(rel_lines):
+            if "uses: actions/download-artifact@v4" in line:
+                window = "\n".join(rel_lines[idx : idx + 8])
+                self.assertIn(
+                    "artifact-ids:",
+                    window,
+                    f"release.yml line {idx + 1} download-artifact@v4 must bind exact artifact-ids (never blanket download-all)",
+                )
+                self.assertNotIn(
+                    "\n          name:",
+                    window,
+                    f"release.yml line {idx + 1} download-artifact@v4 must not use mutable name lookup",
+                )
+                self.assertIn(
+                    "merge-multiple: true",
+                    window,
+                    f"release.yml line {idx + 1} download-artifact@v4 with artifact-ids must set merge-multiple: true",
+                )
+
+    def test_release_failure_triage_exact_ids_isolated_dirs_no_stale_ios_misattribution(self) -> None:
+        """Real counterexample: attempt1 verify-ios-e2e FAILED (id=19000999),
+        attempt2 verify-ios-e2e PASSED (smaller id=19000111), and package-windows
+        FAILED on attempt2. Triage downloads ONLY attempt2 exact IDs into isolated
+        directories, attributes ONLY package-windows, and preserves attempt1 fail."""
+        store = self.root / "triage_store"
+        id_ios_attempt1_fail = "19000999"
+        id_ios_attempt2_pass = "19000111"
+        id_verify_attempt1_pass = "19000050"
+        self.assertLess(int(id_ios_attempt2_pass), int(id_ios_attempt1_fail))
+
+        _write_file(
+            str(store / id_ios_attempt1_fail / "ios_gate_summary.json"),
+            json.dumps(
+                {
+                    "sha": self.sha,
+                    "run_id": self.run_id,
+                    "status": "FAIL",
+                    "gates": {
+                        "playback_progress": {"verified": False, "errors": ["attempt1 timeout"]},
+                    },
+                }
+            ),
+        )
+        _write_file(
+            str(store / id_ios_attempt2_pass / "ios_gate_summary.json"),
+            json.dumps(
+                {
+                    "sha": self.sha,
+                    "run_id": self.run_id,
+                    "status": "PASS",
+                    "gates": {
+                        "playback_progress": {"verified": True, "errors": []},
+                    },
+                }
+            ),
+        )
+        _write_file(
+            str(store / id_verify_attempt1_pass / "scoped_test_report.json"),
+            json.dumps({"status": "PASS", "failed_modules": []}),
+        )
+
+        needs_attempt2 = {
+            "verify": {"result": "success", "outputs": {"report_artifact_id": id_verify_attempt1_pass}},
+            "verify-backend": {"result": "success"},
+            "package-windows": {"result": "failure"},
+            "package-ios": {"result": "success"},
+            "ios-sim-build": {"result": "success"},
+            "ios-e2e-group-a": {"result": "success"},
+            "ios-e2e-group-b": {"result": "success"},
+            "verify-ios-e2e": {
+                "result": "success",
+                "outputs": {"summary_artifact_id": id_ios_attempt2_pass},
+            },
+        }
+
+        # Download ONLY the exact producer artifact-ids into separate dirs (never blanket all!)
+        triage_in = self.root / "triage_in"
+        verify_dir = triage_in / "verify"
+        ios_dir = triage_in / "ios_e2e"
+        shutil.copytree(store / needs_attempt2["verify"]["outputs"]["report_artifact_id"], verify_dir)
+        shutil.copytree(store / needs_attempt2["verify-ios-e2e"]["outputs"]["summary_artifact_id"], ios_dir)
+
+        triage = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id=self.run_id,
+            run_url=f"https://example.invalid/runs/{self.run_id}",
+            needs_json=json.dumps(needs_attempt2),
+            ios_summary_path=str(ios_dir / "ios_gate_summary.json"),
+            unit_report_path=str(verify_dir / "scoped_test_report.json"),
+        )
+        self.assertEqual(triage["failed_jobs"], ["package-windows"])
+        sources = [a["source"] for a in triage["attributions"]]
+        self.assertEqual(sources, ["package-windows"])
+        self.assertEqual(triage["missing_reports"], [])
+        self.assertEqual(triage["report_sources"]["verify"]["artifact_id"], id_verify_attempt1_pass)
+        self.assertEqual(triage["report_sources"]["verify-ios-e2e"]["artifact_id"], id_ios_attempt2_pass)
+        # Attempt 1 failed summary remains untouched in artifact store
+        self.assertEqual(
+            json.loads((store / id_ios_attempt1_fail / "ios_gate_summary.json").read_text(encoding="utf-8"))["status"],
+            "FAIL",
+        )
+
+        # Negative control 1: even if stale attempt1 FAIL summary were manually placed on disk
+        # while verify-ios-e2e succeeded on attempt2, triage MUST NOT misattribute to iOS!
+        triage_stale_guard = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id=self.run_id,
+            run_url=f"https://example.invalid/runs/{self.run_id}",
+            needs_json=json.dumps(needs_attempt2),
+            ios_summary_path=str(store / id_ios_attempt1_fail / "ios_gate_summary.json"),
+            unit_report_path=str(verify_dir / "scoped_test_report.json"),
+        )
+        self.assertEqual([a["source"] for a in triage_stale_guard["attributions"]], ["package-windows"])
+
+        # Negative control 2: when verify & verify-ios-e2e fail and their report files are missing
+        # (e.g. empty artifact-id skipped download), triage explicitly reports missing_reports
+        # and still preserves fallback job attributions!
+        needs_missing = {
+            "verify": {"result": "failure", "outputs": {"report_artifact_id": ""}},
+            "verify-ios-e2e": {"result": "failure", "outputs": {"summary_artifact_id": ""}},
+        }
+        triage_missing = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id=self.run_id,
+            run_url=f"https://example.invalid/runs/{self.run_id}",
+            needs_json=json.dumps(needs_missing),
+            ios_summary_path=str(self.root / "absent" / "ios_gate_summary.json"),
+            unit_report_path=str(self.root / "absent" / "scoped_test_report.json"),
+        )
+        self.assertIn("verify:scoped_test_report.json", triage_missing["missing_reports"])
+        self.assertIn("verify-ios-e2e:ios_gate_summary.json", triage_missing["missing_reports"])
+        self.assertEqual(triage_missing["report_sources"]["verify"]["status"], "missing")
+        self.assertEqual(triage_missing["report_sources"]["verify-ios-e2e"]["status"], "missing")
+        self.assertEqual(
+            {a["source"] for a in triage_missing["attributions"]},
+            {"verify", "verify-ios-e2e"},
+        )
+
+        # Negative control 3: wrong SHA / wrong run_id on ios_gate_summary.json is rejected explicitly
+        triage_wrong_run = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id="99999999999",
+            run_url="https://example.invalid/runs/99999999999",
+            needs_json=json.dumps({"verify-ios-e2e": {"result": "failure"}}),
+            ios_summary_path=str(store / id_ios_attempt1_fail / "ios_gate_summary.json"),
+            unit_report_path=None,
+        )
+        self.assertEqual(triage_wrong_run["report_sources"]["verify-ios-e2e"]["status"], "mismatched_run_id")
+        self.assertIn(
+            "verify-ios-e2e:ios_gate_summary.json(mismatched_run_id)",
+            triage_wrong_run["missing_reports"],
+        )
 
 
 if __name__ == "__main__":

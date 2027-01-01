@@ -452,6 +452,17 @@ def execute_plan(
     return report
 
 
+def _extract_job_artifact_id(needs: Dict[str, Any], job_name: str, output_key: str) -> str:
+    info = needs.get(job_name)
+    if not isinstance(info, dict):
+        return ""
+    outputs = info.get("outputs")
+    if not isinstance(outputs, dict):
+        return ""
+    raw = outputs.get(output_key)
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def build_release_triage(
     *,
     tag: str,
@@ -470,41 +481,96 @@ def build_release_triage(
         if isinstance(info, dict) and info.get("result") not in ("success", "skipped")
     ]
     attributions: List[Dict[str, Any]] = []
+    missing_reports: List[str] = []
 
-    if unit_report_path and os.path.isfile(unit_report_path):
-        try:
-            urep = json.loads(Path(unit_report_path).read_text(encoding="utf-8"))
-            for mod in urep.get("failed_modules", []):
-                attributions.append(
-                    {
-                        "source": "verify",
-                        "failed_item": mod,
-                        "owner_modules": [mod],
-                        "reverify_hint": f"Focused PR touching `{mod}` (auto-selected by scope_resolver)",
-                    }
-                )
-        except Exception:
-            pass
+    verify_res = (needs.get("verify") or {}).get("result") if isinstance(needs.get("verify"), dict) else None
+    verify_ios_res = (
+        (needs.get("verify-ios-e2e") or {}).get("result")
+        if isinstance(needs.get("verify-ios-e2e"), dict)
+        else None
+    )
+    verify_art_id = _extract_job_artifact_id(needs, "verify", "report_artifact_id")
+    ios_art_id = _extract_job_artifact_id(needs, "verify-ios-e2e", "summary_artifact_id")
 
-    if ios_summary_path and os.path.isfile(ios_summary_path):
-        try:
-            isum = json.loads(Path(ios_summary_path).read_text(encoding="utf-8"))
-            for gate_name, ginfo in (isum.get("gates") or {}).items():
-                if isinstance(ginfo, dict) and not ginfo.get("verified", True):
-                    owners = sr.SUITE_MODULE_ATTRIBUTION.get(gate_name, ["apps/echo_app/ios"])
-                    attributions.append(
-                        {
-                            "source": "verify-ios-e2e",
-                            "failed_item": gate_name,
-                            "owner_modules": owners,
-                            "reverify_hint": f"Attach PR label `e2e:{gate_name}` on targeted fix PR",
-                            "errors": ginfo.get("errors", []),
-                        }
-                    )
-        except Exception:
-            pass
+    report_sources: Dict[str, Dict[str, Any]] = {
+        "verify": {
+            "artifact_id": verify_art_id,
+            "path": unit_report_path or "",
+            "needs_result": verify_res or "missing",
+            "status": "not_requested",
+        },
+        "verify-ios-e2e": {
+            "artifact_id": ios_art_id,
+            "path": ios_summary_path or "",
+            "needs_result": verify_ios_res or "missing",
+            "status": "not_requested",
+        },
+    }
+
+    if unit_report_path:
+        if os.path.isfile(unit_report_path):
+            try:
+                urep = json.loads(Path(unit_report_path).read_text(encoding="utf-8"))
+                report_sources["verify"]["status"] = "loaded"
+                if verify_res != "success":
+                    for mod in urep.get("failed_modules", []):
+                        attributions.append(
+                            {
+                                "source": "verify",
+                                "failed_item": mod,
+                                "owner_modules": [mod],
+                                "reverify_hint": f"Focused PR touching `{mod}` (auto-selected by scope_resolver)",
+                            }
+                        )
+            except Exception as exc:
+                report_sources["verify"]["status"] = f"unreadable:{type(exc).__name__}"
+                if verify_res not in ("success", "skipped", None):
+                    missing_reports.append("verify:scoped_test_report.json(unreadable)")
+        else:
+            report_sources["verify"]["status"] = "missing"
+            if verify_res not in ("success", "skipped", None):
+                missing_reports.append("verify:scoped_test_report.json")
+
+    if ios_summary_path:
+        if os.path.isfile(ios_summary_path):
+            try:
+                isum = json.loads(Path(ios_summary_path).read_text(encoding="utf-8"))
+                sum_sha = isum.get("sha")
+                sum_run = isum.get("run_id")
+                if sha and sum_sha and sum_sha != sha:
+                    report_sources["verify-ios-e2e"]["status"] = "mismatched_sha"
+                    if verify_ios_res not in ("success", "skipped", None):
+                        missing_reports.append("verify-ios-e2e:ios_gate_summary.json(mismatched_sha)")
+                elif run_id and sum_run and str(sum_run) != str(run_id):
+                    report_sources["verify-ios-e2e"]["status"] = "mismatched_run_id"
+                    if verify_ios_res not in ("success", "skipped", None):
+                        missing_reports.append("verify-ios-e2e:ios_gate_summary.json(mismatched_run_id)")
+                else:
+                    report_sources["verify-ios-e2e"]["status"] = "loaded"
+                    if verify_ios_res != "success":
+                        for gate_name, ginfo in (isum.get("gates") or {}).items():
+                            if isinstance(ginfo, dict) and not ginfo.get("verified", True):
+                                owners = sr.SUITE_MODULE_ATTRIBUTION.get(gate_name, ["apps/echo_app/ios"])
+                                attributions.append(
+                                    {
+                                        "source": "verify-ios-e2e",
+                                        "failed_item": gate_name,
+                                        "owner_modules": owners,
+                                        "reverify_hint": f"Attach PR label `e2e:{gate_name}` on targeted fix PR",
+                                        "errors": ginfo.get("errors", []),
+                                    }
+                                )
+            except Exception as exc:
+                report_sources["verify-ios-e2e"]["status"] = f"unreadable:{type(exc).__name__}"
+                if verify_ios_res not in ("success", "skipped", None):
+                    missing_reports.append("verify-ios-e2e:ios_gate_summary.json(unreadable)")
+        else:
+            report_sources["verify-ios-e2e"]["status"] = "missing"
+            if verify_ios_res not in ("success", "skipped", None):
+                missing_reports.append("verify-ios-e2e:ios_gate_summary.json")
 
     job_default_owners = {
+        "verify": (["tool/ci", "apps/echo_app"], "Inspect verify job logs (report missing or pre-test failure)"),
         "verify-backend": (["apps/echo_backend"], "Fix PR touching apps/echo_backend/"),
         "package-windows": (
             ["apps/echo_app/windows", "adapter_media", "adapter_sources"],
@@ -512,6 +578,7 @@ def build_release_triage(
         ),
         "package-ios": (["apps/echo_app/ios"], "Fix PR touching apps/echo_app/ios/ or label `full-ios`"),
         "ios-sim-build": (["apps/echo_app/ios", "apps/echo_app/integration_test"], "Fix PR + label `full-ios`"),
+        "verify-ios-e2e": (["apps/echo_app/ios", "tool/ci"], "Inspect verify-ios-e2e logs (summary missing or invalid)"),
     }
     covered_sources = {a["source"] for a in attributions}
     for j in failed_jobs:
@@ -534,6 +601,8 @@ def build_release_triage(
         "run_id": run_id,
         "run_url": run_url,
         "failed_jobs": failed_jobs,
+        "report_sources": report_sources,
+        "missing_reports": missing_reports,
         "attributions": attributions,
     }
 
