@@ -222,6 +222,8 @@ jobs:
           assert kb["wrongCharAndBackspaceOk"] is True, kb
           assert dart["nonce"] == nonce and dart["status"] == "PASS", dart
           assert dart["confirmedCount"] == 11, dart
+          assert dart["firstKbOpenMs"] >= 0 and dart["minInsetAfterOpen"] > 100, dart
+          assert dart["transientDropCount"] == 0, dart
           assert dart["sawWrongInput"] is True and dart["sawBackspaceRevert"] is True, dart
           shots = {}
           for name in ("01_initial_kb.png", "02_mid_words.png", "03_final.png"):

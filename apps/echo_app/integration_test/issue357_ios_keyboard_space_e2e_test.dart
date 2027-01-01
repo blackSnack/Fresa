@@ -128,6 +128,7 @@ int? _findUniqueActiveWordIndex() {
 final class _RawMetricsTelemetryObserver with WidgetsBindingObserver {
   final List<Map<String, Object?>> events = <Map<String, Object?>>[];
   final Stopwatch _sw = Stopwatch()..start();
+  void Function(double rawInset, int tMs)? onMetricsChanged;
 
   @override
   void didChangeMetrics() {
@@ -141,6 +142,7 @@ final class _RawMetricsTelemetryObserver with WidgetsBindingObserver {
       'physicalInsetBottom': physInset,
       'devicePixelRatio': dpr,
     });
+    onMetricsChanged?.call(rawInset, tMs);
     // ignore: avoid_print
     print(
       '[E357_METRICS] nonce=$_handshakeNonce tMs=$tMs '
@@ -158,6 +160,7 @@ final class _TelemetryCoordinator {
   Timer? _timer;
   bool _finished = false;
   bool _kbOpened = false;
+  int _firstKbOpenMs = -1;
   double _baseInset = 0;
   double _minInsetAfterOpen = 0;
   double? _basePillY;
@@ -169,10 +172,39 @@ final class _TelemetryCoordinator {
   bool _sawWrongInput = false;
   bool _sawBackspaceRevert = false;
   bool _sawComposing = false;
+  final List<Map<String, Object?>> _transientDrops = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _wordEvents = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _textEvents = <Map<String, Object?>>[];
 
+  void _recordInset(double rawInset, int tMs, {required String source}) {
+    if (_finished) return;
+    if (!_kbOpened) {
+      if (rawInset > 100) {
+        _kbOpened = true;
+        _firstKbOpenMs = tMs;
+        _baseInset = rawInset;
+        _minInsetAfterOpen = rawInset;
+        _basePillY = _readPillY();
+      }
+      return;
+    }
+    if (rawInset < _minInsetAfterOpen) {
+      _minInsetAfterOpen = rawInset;
+    }
+    if (rawInset <= 100) {
+      _transientDrops.add(<String, Object?>{
+        'tMs': tMs,
+        'source': source,
+        'rawInsetBottom': rawInset,
+        'confirmedCount': _confirmedCount,
+      });
+    }
+  }
+
   void start() {
+    observer.onMetricsChanged = (rawInset, tMs) {
+      _recordInset(rawInset, tMs, source: 'didChangeMetrics');
+    };
     final readyPayload = <String, Object?>{
       'nonce': _handshakeNonce,
       'status': 'READY',
@@ -204,19 +236,8 @@ final class _TelemetryCoordinator {
     if (fieldEl == null) return;
 
     final rawInset = _readRawViewInsetBottom();
-    if (!_kbOpened) {
-      if (rawInset > 100) {
-        _kbOpened = true;
-        _baseInset = rawInset;
-        _minInsetAfterOpen = rawInset;
-        _basePillY = _readPillY();
-      }
-      return;
-    }
-
-    if (rawInset < _minInsetAfterOpen) {
-      _minInsetAfterOpen = rawInset;
-    }
+    _recordInset(rawInset, _sw.elapsedMilliseconds, source: 'poll30ms');
+    if (!_kbOpened) return;
     final pillY = _readPillY();
     if (_basePillY != null && pillY != null) {
       final drift = (pillY - _basePillY!).abs();
@@ -291,11 +312,13 @@ final class _TelemetryCoordinator {
         final ok = _sawWrongInput &&
             _sawBackspaceRevert &&
             _minInsetAfterOpen > 100 &&
+            _transientDrops.isEmpty &&
             _maxPillDrift < 2.0;
         final reason = ok
             ? null
             : 'assertions_failed:wrong=$_sawWrongInput,bs=$_sawBackspaceRevert,'
-                'minInset=$_minInsetAfterOpen,maxDrift=$_maxPillDrift';
+                'minInset=$_minInsetAfterOpen,transientDrops=${_transientDrops.length},'
+                'maxDrift=$_maxPillDrift';
         _finish(ok, reason);
       }
     } else if (activeIdx != null && activeIdx > _confirmedCount + 1) {
@@ -307,14 +330,18 @@ final class _TelemetryCoordinator {
     if (_finished) return;
     _finished = true;
     _timer?.cancel();
+    observer.onMetricsChanged = null;
     WidgetsBinding.instance.removeObserver(observer);
     final summary = <String, Object?>{
       'nonce': _handshakeNonce,
       'mode': 'real_runApp',
       'status': passed ? 'PASS' : 'FAIL',
       'failReason': failReason,
+      'firstKbOpenMs': _firstKbOpenMs,
       'baseInset': _baseInset,
       'minInsetAfterOpen': _minInsetAfterOpen,
+      'transientDropCount': _transientDrops.length,
+      'transientDrops': _transientDrops,
       'maxPillDrift': _maxPillDrift,
       'confirmedCount': _confirmedCount,
       'sawWrongInput': _sawWrongInput,
