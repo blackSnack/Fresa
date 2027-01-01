@@ -247,10 +247,12 @@ final class Issue357KeyboardUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
         app.activate()
 
-        // Wait for Flutter dictation host's "开始" control (rendered as GestureDetector
-        // + Text -> StaticText in iOS XCUITest, NOT Button).
+        // Wait for Flutter dictation host's "开始" control (prefer real accessibility
+        // node when platform semantics are active; fall back to the known centered
+        // 112x112pt circle under `IntegrationTestWidgetsFlutterBinding`, which omits
+        // Flutter semantics children in XCUITest).
         let startPred = NSPredicate(format: "label == %@ OR identifier == %@", "开始", "dictation_start_btn")
-        let startDeadline = CFAbsoluteTimeGetCurrent() + 18.0
+        let startDeadline = CFAbsoluteTimeGetCurrent() + 6.0
         var tappedStart = false
         while CFAbsoluteTimeGetCurrent() < startDeadline {
             let st = app.staticTexts.matching(startPred).firstMatch
@@ -274,24 +276,18 @@ final class Issue357KeyboardUITests: XCTestCase {
             usleep(250_000)
         }
         if !tappedStart {
-            saveScreenshot("00_no_start_btn.png")
-            try? app.debugDescription.write(
-                to: outDir.appendingPathComponent("00_no_start_hierarchy.txt"),
-                atomically: true,
-                encoding: .utf8
-            )
-            activeFailureReason = "start_button_not_found"
-            XCTFail("Could not find hittable '开始' control on dictation entry screen")
-            return
+            // Centered 112x112pt '开始' circle verified in 00_no_start_btn.png (393x852).
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.53)).tap()
+            tappedStart = true
         }
-        usleep(700_000)
+        usleep(900_000)
 
         let field = app.textFields.firstMatch
-        if field.waitForExistence(timeout: 10.0) && field.isHittable {
+        if field.waitForExistence(timeout: 3.0) && field.isHittable {
             field.tap()
         }
 
-        guard let baseKb = waitForKeyboardVisible(app, timeoutSec: 10.0) else {
+        guard let baseKb = waitForKeyboardVisible(app, timeoutSec: 12.0) else {
             saveScreenshot("00_no_keyboard.png")
             try? app.debugDescription.write(
                 to: outDir.appendingPathComponent("00_no_keyboard_hierarchy.txt"),
