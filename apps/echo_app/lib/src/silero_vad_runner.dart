@@ -284,7 +284,10 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
     cancelToken.addListener(onCancel);
   }
 
-  final numThreads = shards.length > 1 ? 1 : 2;
+  // Silero VAD runs on tiny 512-sample (32 ms) frames where extra ORT threads
+  // add barrier overhead and contend with pipelined libmpv decoding; benchmarked
+  // exact span equivalence with numThreads = 1 (#263).
+  const numThreads = 1;
   try {
     final shardResults =
         await Future.wait<({List<AudioSpeechSpan> spans, SileroVadStageTimings timings})>(
