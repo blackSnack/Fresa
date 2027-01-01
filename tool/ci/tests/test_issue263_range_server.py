@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -62,24 +64,117 @@ class TestIssue263RangeServer(unittest.TestCase):
             conn.close()
 
     def test_verify_fixture_pair_positive_and_negative(self) -> None:
-        ok = srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
+        # Arbitrary ASCII bytes MUST fail closed when probed with ffprobe.
+        if shutil.which("ffprobe"):
+            with self.assertRaisesRegex(ValueError, "ffprobe failed|Unexpected container"):
+                srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path, probe_ffprobe=True)
+
+        # Bound verify report positive case (macOS path without ffprobe).
+        report = {
+            "ffprobe_verified": True,
+            "mkv": self.mkv_path.name,
+            "actual_sha256": self.sha,
+            "actual_size": len(self.mkv_bytes),
+            "duration_ms": self.manifest["durationMs"],
+            "primary_track_id": "1",
+            "music_track_id": "2",
+            "audio_stream_count": 2,
+            "probed_format_name": "matroska,webm",
+            "probed_duration_ms": self.manifest["durationMs"],
+        }
+        report_path = self.fix_dir / "verify_1h.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        ok = srv_mod.verify_fixture_pair(
+            self.mkv_path, self.manifest_path, verify_report_path=report_path
+        )
+        self.assertTrue(ok["ffprobe_verified"])
+        self.assertEqual(ok["verification_source"], "bound_verify_report")
         self.assertEqual(ok["actual_sha256"], self.sha)
-        self.assertEqual(ok["actual_size"], len(self.mkv_bytes))
+
+        # Forged report lacking ffprobe_verified=true MUST fail closed.
+        forged = dict(report, ffprobe_verified=False)
+        report_path.write_text(json.dumps(forged), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ffprobe_verified=true"):
+            srv_mod.verify_fixture_pair(
+                self.mkv_path, self.manifest_path, verify_report_path=report_path
+            )
+
+        # Mismatched duration/track in report MUST fail closed.
+        bad_rep_dur = dict(report, duration_ms=1234)
+        report_path.write_text(json.dumps(bad_rep_dur), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duration mismatch"):
+            srv_mod.verify_fixture_pair(
+                self.mkv_path, self.manifest_path, verify_report_path=report_path
+            )
+        report_path.write_text(json.dumps(report), encoding="utf-8")
 
         bad_sha = dict(self.manifest, sha256="0" * 64)
         self.manifest_path.write_text(json.dumps(bad_sha), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
-            srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
+            srv_mod.verify_fixture_pair(
+                self.mkv_path, self.manifest_path, verify_report_path=report_path
+            )
 
         bad_size = dict(self.manifest, fileSizeBytes=99999)
         self.manifest_path.write_text(json.dumps(bad_size), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Size mismatch"):
-            srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
+            srv_mod.verify_fixture_pair(
+                self.mkv_path, self.manifest_path, verify_report_path=report_path
+            )
 
         bad_trk = dict(self.manifest, primaryTrackId="9")
         self.manifest_path.write_text(json.dumps(bad_trk), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "primaryTrackId"):
-            srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
+            srv_mod.verify_fixture_pair(
+                self.mkv_path, self.manifest_path, verify_report_path=report_path
+            )
+
+    def test_verify_fixture_pair_real_mkv_ffprobe_contract(self) -> None:
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg/ffprobe unavailable")
+        real_mkv = self.fix_dir / "real_tiny.mkv"
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=64x64:r=10:d=3",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=3",
+                "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=3",
+                "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                "-c:v", "libx264", "-preset", "ultrafast",
+                "-c:a", "aac", "-shortest", str(real_mkv),
+            ],
+            check=True,
+        )
+        real_sha = srv_mod.sha256_file(real_mkv)
+        real_manifest = {
+            "sha256": real_sha,
+            "fileSizeBytes": real_mkv.stat().st_size,
+            "durationMs": 3000,
+            "primaryTrackId": "1",
+            "musicOnlyTrackId": "2",
+            "audioStreams": [{"index": 1}, {"index": 2}],
+            "cues": [{"index": 1, "startMs": 100, "endMs": 500, "text": "Hi"}],
+        }
+        mp = self.fix_dir / "real_tiny.json"
+        mp.write_text(json.dumps(real_manifest), encoding="utf-8")
+
+        ok = srv_mod.verify_fixture_pair(real_mkv, mp, probe_ffprobe=True)
+        self.assertTrue(ok["ffprobe_verified"])
+        self.assertEqual(ok["verification_source"], "ffprobe")
+        self.assertIn("matroska", ok["probed_format_name"])
+
+        # Wrong duration MUST fail closed.
+        mp.write_text(json.dumps(dict(real_manifest, durationMs=3600000)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Probed duration mismatch"):
+            srv_mod.verify_fixture_pair(real_mkv, mp, probe_ffprobe=True)
+
+        # Wrong audio stream count MUST fail closed.
+        mp.write_text(
+            json.dumps(dict(real_manifest, musicOnlyTrackId="1", audioStreams=[{"index": 1}])),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "Probed audio stream count mismatch"):
+            srv_mod.verify_fixture_pair(real_mkv, mp, probe_ffprobe=True)
 
     def test_whitelist_rejects_traversal_and_unknown_files(self) -> None:
         for path in ("/secret.txt", "/../secret.txt", "/%2e%2e/secret.txt", "/sub/synth_1h_sparse.mkv", "/foo.mkv"):

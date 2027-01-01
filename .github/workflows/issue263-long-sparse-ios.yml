@@ -57,6 +57,7 @@ jobs:
           python3 tool/ci/issue263_range_server.py verify \
             --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
             --manifest "$FIX_DIR/synth_1h_manifest.json" \
+            --ffprobe \
             | tee "$FIX_DIR/verify_1h.json"
           python3 tool/fixtures/build_long_sparse_fixture.py \
             --duration-sec 7200 \
@@ -66,6 +67,7 @@ jobs:
           python3 tool/ci/issue263_range_server.py verify \
             --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
             --manifest "$FIX_DIR/synth_2h_manifest.json" \
+            --ffprobe \
             | tee "$FIX_DIR/verify_2h.json"
           ls -lh "$FIX_DIR"
       - name: Upload verified 1h/2h fixture artifact (attempt-specific)
@@ -173,10 +175,12 @@ jobs:
             echo "provenance_note=duration/audioStreams probed on ubuntu-latest via ffprobe; SHA-256 and byte size re-verified on macOS below"
             python3 tool/ci/issue263_range_server.py verify \
               --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
-              --manifest "$FIX_DIR/synth_1h_manifest.json"
+              --manifest "$FIX_DIR/synth_1h_manifest.json" \
+              --verify-report "$FIX_DIR/verify_1h.json"
             python3 tool/ci/issue263_range_server.py verify \
               --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
-              --manifest "$FIX_DIR/synth_2h_manifest.json"
+              --manifest "$FIX_DIR/synth_2h_manifest.json" \
+              --verify-report "$FIX_DIR/verify_2h.json"
           } 2>&1 | tee "$OUT_DIR/fixture_verify_macos.log"
           echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
       - name: Bootstrap workspace

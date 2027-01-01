@@ -41,6 +41,8 @@ import hashlib
 import http.server
 import json
 import re
+import shutil
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -82,8 +84,84 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify_fixture_pair(mkv_path: Path, manifest_path: Path) -> Dict[str, Any]:
-    """Fail-closed verification of actual generated MKV against its manifest."""
+def probe_mkv_with_ffprobe(mkv_path: Path) -> Dict[str, Any]:
+    """Probes the actual MKV container duration and audio streams via ffprobe."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise ValueError(
+            "ffprobe is required to verify MKV duration/tracks (or pass --verify-report from a Linux ffprobe run)"
+        )
+    proc = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(mkv_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise ValueError(
+            f"ffprobe failed for {mkv_path.name} (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"ffprobe returned invalid JSON for {mkv_path.name}: {exc}") from exc
+
+    fmt = data.get("format") or {}
+    format_name = str(fmt.get("format_name") or "").strip().lower()
+    if "matroska" not in format_name:
+        raise ValueError(
+            f"Unexpected container format for {mkv_path.name}: {format_name!r} (expected matroska)"
+        )
+    try:
+        duration_ms = int(round(float(fmt["duration"]) * 1000.0))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Missing or invalid container duration for {mkv_path.name}") from exc
+    if duration_ms <= 0:
+        raise ValueError(f"Invalid probed durationMs ({duration_ms}) for {mkv_path.name}")
+
+    audio_streams = [
+        {
+            "index": s.get("index"),
+            "codec_name": s.get("codec_name"),
+            "channels": s.get("channels"),
+            "sample_rate": s.get("sample_rate"),
+        }
+        for s in (data.get("streams") or [])
+        if isinstance(s, dict) and s.get("codec_type") == "audio"
+    ]
+    if not audio_streams:
+        raise ValueError(f"No audio streams found in {mkv_path.name}")
+
+    return {
+        "format_name": format_name,
+        "duration_ms": duration_ms,
+        "audio_streams": audio_streams,
+    }
+
+
+def verify_fixture_pair(
+    mkv_path: Path,
+    manifest_path: Path,
+    *,
+    probe_ffprobe: bool = False,
+    verify_report_path: Optional[Path] = None,
+    duration_tolerance_ms: int = 2000,
+) -> Dict[str, Any]:
+    """Fail-closed verification of actual generated MKV against its manifest.
+
+    Requires either live `ffprobe` inspection (`probe_ffprobe=True`, or default
+    when `verify_report_path` is omitted) OR a bound Linux `ffprobe` report
+    (`verify_report_path`) whose SHA-256, byte size, duration, and audio track
+    metadata match the MKV and manifest (used on macOS where ffprobe is absent).
+    """
     if not mkv_path.is_file():
         raise ValueError(f"Missing MKV file: {mkv_path}")
     if not manifest_path.is_file():
@@ -131,7 +209,7 @@ def verify_fixture_pair(mkv_path: Path, manifest_path: Path) -> Dict[str, Any]:
     if not isinstance(cues, list) or not cues:
         raise ValueError("Manifest missing non-empty cues list")
 
-    return {
+    result: Dict[str, Any] = {
         "mkv": mkv_path.name,
         "actual_size": actual_size,
         "actual_sha256": actual_sha,
@@ -141,6 +219,75 @@ def verify_fixture_pair(mkv_path: Path, manifest_path: Path) -> Dict[str, Any]:
         "audio_stream_count": len(streams),
         "cue_count": len(cues),
     }
+
+    if verify_report_path is not None:
+        if not verify_report_path.is_file():
+            raise ValueError(f"Missing ffprobe verify report: {verify_report_path}")
+        report = json.loads(verify_report_path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict) or report.get("ffprobe_verified") is not True:
+            raise ValueError(
+                f"Verify report lacks ffprobe_verified=true: {verify_report_path}"
+            )
+        if report.get("mkv") != mkv_path.name:
+            raise ValueError(
+                f"Verify report mkv mismatch: {report.get('mkv')!r} != {mkv_path.name!r}"
+            )
+        if str(report.get("actual_sha256") or "").lower() != actual_sha:
+            raise ValueError(
+                f"Verify report SHA-256 mismatch for {mkv_path.name}"
+            )
+        if report.get("actual_size") != actual_size:
+            raise ValueError(
+                f"Verify report size mismatch for {mkv_path.name}"
+            )
+        if report.get("duration_ms") != dur_ms:
+            raise ValueError(
+                f"Verify report duration mismatch for {mkv_path.name}"
+            )
+        if (
+            str(report.get("primary_track_id")) != primary_id
+            or str(report.get("music_track_id")) != music_id
+            or report.get("audio_stream_count") != len(streams)
+        ):
+            raise ValueError(
+                f"Verify report audio track mismatch for {mkv_path.name}"
+            )
+        result["ffprobe_verified"] = True
+        result["verification_source"] = "bound_verify_report"
+        result["probed_format_name"] = report.get("probed_format_name")
+        result["probed_duration_ms"] = report.get("probed_duration_ms")
+        return result
+
+    if probe_ffprobe or verify_report_path is None:
+        probed = probe_mkv_with_ffprobe(mkv_path)
+        if abs(probed["duration_ms"] - dur_ms) > duration_tolerance_ms:
+            raise ValueError(
+                f"Probed duration mismatch for {mkv_path.name}: "
+                f"probed={probed['duration_ms']}ms != manifest={dur_ms}ms "
+                f"(tolerance=±{duration_tolerance_ms}ms)"
+            )
+        probed_indices = {str(s.get("index")) for s in probed["audio_streams"]}
+        if len(probed["audio_streams"]) != len(streams):
+            raise ValueError(
+                f"Probed audio stream count mismatch for {mkv_path.name}: "
+                f"probed={len(probed['audio_streams'])} != manifest={len(streams)}"
+            )
+        if probed_indices != stream_indices:
+            raise ValueError(
+                f"Probed audio stream indices mismatch for {mkv_path.name}: "
+                f"probed={sorted(probed_indices)} != manifest={sorted(stream_indices)}"
+            )
+        if primary_id not in probed_indices or music_id not in probed_indices:
+            raise ValueError(
+                f"Track ID missing in probed audio streams {sorted(probed_indices)}"
+            )
+        result["ffprobe_verified"] = True
+        result["verification_source"] = "ffprobe"
+        result["probed_format_name"] = probed["format_name"]
+        result["probed_duration_ms"] = probed["duration_ms"]
+        result["probed_audio_streams"] = probed["audio_streams"]
+
+    return result
 
 
 def parse_single_range_header(header: str, total: int) -> Optional[Tuple[int, int]]:
@@ -364,6 +511,8 @@ def main() -> int:
     p_ver = sub.add_parser("verify", help="Verify generated MKV against manifest")
     p_ver.add_argument("--mkv", required=True)
     p_ver.add_argument("--manifest", required=True)
+    p_ver.add_argument("--ffprobe", action="store_true", help="Probe container duration and tracks with ffprobe")
+    p_ver.add_argument("--verify-report", default="", help="Bound Linux ffprobe verify JSON report for SHA/size cross-check")
 
     p_srv = sub.add_parser("serve", help="Run whitelist-only HTTP Range server")
     p_srv.add_argument("--fix-dir", required=True)
@@ -374,7 +523,12 @@ def main() -> int:
 
     args = parser.parse_args()
     if args.cmd == "verify":
-        res = verify_fixture_pair(Path(args.mkv), Path(args.manifest))
+        res = verify_fixture_pair(
+            Path(args.mkv),
+            Path(args.manifest),
+            probe_ffprobe=args.ffprobe,
+            verify_report_path=Path(args.verify_report) if args.verify_report else None,
+        )
         print(json.dumps(res))
         return 0
     if args.cmd == "serve":

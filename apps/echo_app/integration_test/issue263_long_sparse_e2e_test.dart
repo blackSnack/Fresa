@@ -766,14 +766,32 @@ Future<void> _runTier({
             .cues
             .first
             .startMs;
+    final wrongEnv = wrongRes.envelope;
+    final wrongWinCount = wrongEnv?.probeWindows.length ?? 0;
+    final wrongSpeechSpans = wrongEnv?.probeWindows.fold<int>(
+          0,
+          (sum, w) => sum + w.speechSpans.length,
+        ) ??
+        0;
     // ignore: avoid_print
     print(
       '[E263_NEG] tier=$tierLabel case=wrong_ep updated=${wrongRes.updatedTrack != null} '
       'updatedMediaId=${wrongRes.updatedTrack?.mediaId} before=$wrongBefore after=$wrongAfter '
-      'delta=${wrongAfter - wrongBefore} rangeReqs=${wrongRes.rangeRequests} '
+      'delta=${wrongAfter - wrongBefore} extractError="${wrongRes.extractError ?? ""}" '
+      'wins=$wrongWinCount speechSpans=$wrongSpeechSpans '
+      'rangeReqs=${wrongRes.rangeRequests} '
       'attemptedBytes=${wrongRes.attemptedBytes} flushedBytes=${wrongRes.flushedBytes} '
       'abortedWrites=${wrongRes.abortedWrites}',
     );
+    if (wrongRes.extractError != null) {
+      failures.add('$tierLabel wrong_ep extraction failed instead of exercising rejection: ${wrongRes.extractError}');
+    }
+    if (wrongRes.rangeRequests <= 0 || wrongWinCount == 0 || wrongSpeechSpans == 0) {
+      failures.add(
+        '$tierLabel wrong_ep lacked decoded speech evidence '
+        '(rangeReqs=${wrongRes.rangeRequests}, wins=$wrongWinCount, speechSpans=$wrongSpeechSpans)',
+      );
+    }
     if (wrongRes.updatedTrack != null || wrongAfter != wrongBefore) {
       failures.add('$tierLabel accepted wrong-episode cues (delta=${wrongAfter - wrongBefore}ms)');
     }
@@ -807,12 +825,35 @@ Future<void> _runTier({
             .cues
             .first
             .startMs;
+    final musicEnv = musicRes.envelope;
+    final musicWinCount = musicEnv?.probeWindows.length ?? 0;
+    final musicSpeechSpans = musicEnv?.probeWindows.fold<int>(
+          0,
+          (sum, w) => sum + w.speechSpans.length,
+        ) ??
+        0;
     // ignore: avoid_print
     print(
       '[E263_NEG] tier=$tierLabel case=music_track updated=${musicRes.updatedTrack != null} '
       'before=$musicBefore after=$musicAfter delta=${musicAfter - musicBefore} '
+      'extractError="${musicRes.extractError ?? ""}" '
+      'wins=$musicWinCount speechSpans=$musicSpeechSpans '
       'rangeReqs=${musicRes.rangeRequests} flushedBytes=${musicRes.flushedBytes}',
     );
+    if (musicRes.extractError != null) {
+      failures.add('$tierLabel music_track extraction failed instead of exercising no-speech rejection: ${musicRes.extractError}');
+    }
+    if (musicRes.rangeRequests <= 0 || musicWinCount == 0) {
+      failures.add(
+        '$tierLabel music_track lacked native decode evidence '
+        '(rangeReqs=${musicRes.rangeRequests}, wins=$musicWinCount)',
+      );
+    }
+    if (musicSpeechSpans != 0) {
+      failures.add(
+        '$tierLabel music_track unexpectedly detected $musicSpeechSpans speech spans on noise-only track',
+      );
+    }
     if (musicRes.updatedTrack != null || musicAfter != musicBefore) {
       failures.add('$tierLabel accepted pure-noise track (delta=${musicAfter - musicBefore}ms)');
     }
