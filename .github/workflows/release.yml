@@ -1270,27 +1270,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Download verify report (exact artifact-id)
-        if: ${{ needs.verify.outputs.report_artifact_id != '' }}
+      - id: download_verify_report
+        name: Download verify report (exact artifact-id)
+        if: ${{ !cancelled() && needs.verify.outputs.report_artifact_id != '' }}
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.verify.outputs.report_artifact_id }}
           path: dist/triage_in/verify
           merge-multiple: true
-      - name: Download verify-ios-e2e summary (exact artifact-id)
-        if: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}
+      - id: download_ios_e2e_summary
+        name: Download verify-ios-e2e summary (exact artifact-id)
+        if: ${{ !cancelled() && needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}
           path: dist/triage_in/ios_e2e
           merge-multiple: true
       - name: Emit module-attributed release failure triage
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
           RELEASE_TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DOWNLOAD_VERIFY_OUTCOME: ${{ steps.download_verify_report.outcome }}
+          DOWNLOAD_IOS_OUTCOME: ${{ steps.download_ios_e2e_summary.outcome }}
         run: |
           set -euo pipefail
           CHECKOUT_SHA=$(git rev-parse HEAD)
@@ -1302,6 +1309,8 @@ jobs:
             --needs-json "$NEEDS_JSON" \
             --ios-summary dist/triage_in/ios_e2e/ios_gate_summary.json \
             --unit-report dist/triage_in/verify/scoped_test_report.json \
+            --unit-download-outcome "${DOWNLOAD_VERIFY_OUTCOME}" \
+            --ios-download-outcome "${DOWNLOAD_IOS_OUTCOME}" \
             --out-json dist/triage_out/release_failure_triage.json
       - name: Upload release failure triage report
         if: always()

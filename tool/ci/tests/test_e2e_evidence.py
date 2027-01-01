@@ -852,13 +852,19 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "artifact-ids: ${{ needs.package-windows.outputs.artifact_id }}",
             "artifact-ids: ${{ needs.package-ios.outputs.ipa_artifact_id }}",
             "artifact-ids: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}",
-            "if: ${{ needs.verify.outputs.report_artifact_id != '' }}",
+            "id: download_verify_report",
+            "if: ${{ !cancelled() && needs.verify.outputs.report_artifact_id != '' }}",
             "artifact-ids: ${{ needs.verify.outputs.report_artifact_id }}",
             "path: dist/triage_in/verify",
-            "if: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}",
+            "id: download_ios_e2e_summary",
+            "if: ${{ !cancelled() && needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}",
             "path: dist/triage_in/ios_e2e",
+            "DOWNLOAD_VERIFY_OUTCOME: ${{ steps.download_verify_report.outcome }}",
+            "DOWNLOAD_IOS_OUTCOME: ${{ steps.download_ios_e2e_summary.outcome }}",
             "--ios-summary dist/triage_in/ios_e2e/ios_gate_summary.json",
             "--unit-report dist/triage_in/verify/scoped_test_report.json",
+            '--unit-download-outcome "${DOWNLOAD_VERIFY_OUTCOME}"',
+            '--ios-download-outcome "${DOWNLOAD_IOS_OUTCOME}"',
             "--require-producer-artifact-ids",
             "--require-artifact-id",
             # Public GitHub Release asset filenames remain unchanged
@@ -1025,6 +1031,263 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "verify-ios-e2e:ios_gate_summary.json(mismatched_run_id)",
             triage_wrong_run["missing_reports"],
         )
+
+    def test_release_failure_triage_control_flow_and_continue_on_error_allowlist(self) -> None:
+        """Verify diagnostic download failure isolation in release-failure-triage ONLY,
+        while publish-release and every mandatory gate job strictly forbid continue-on-error."""
+        repo_root = Path(__file__).resolve().parents[3]
+        ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        rel_text = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+        self.assertNotIn(
+            "continue-on-error",
+            ci_text,
+            "ci.yml must never set continue-on-error",
+        )
+
+        # Slice release.yml by top-level job under `jobs:`
+        job_blocks: dict[str, list[str]] = {}
+        in_jobs = False
+        current_job: str | None = None
+        for line in rel_text.splitlines():
+            if line == "jobs:":
+                in_jobs = True
+                continue
+            if not in_jobs:
+                continue
+            if line and not line.startswith(" ") and not line.startswith("#"):
+                break
+            if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+                current_job = line.strip()[:-1]
+                job_blocks[current_job] = [line]
+            elif current_job is not None:
+                job_blocks[current_job].append(line)
+
+        mandatory_jobs = {
+            "verify",
+            "verify-backend",
+            "package-windows",
+            "package-ios",
+            "ios-sim-build",
+            "ios-e2e-group-a",
+            "ios-e2e-group-b",
+            "verify-ios-e2e",
+            "publish-release",
+        }
+        self.assertTrue(mandatory_jobs.issubset(job_blocks.keys()))
+        self.assertIn("release-failure-triage", job_blocks)
+
+        for job_name in mandatory_jobs:
+            block_text = "\n".join(job_blocks[job_name])
+            self.assertNotIn(
+                "continue-on-error",
+                block_text,
+                f"release.yml mandatory job '{job_name}' must NEVER set continue-on-error",
+            )
+
+        # Inside release-failure-triage, continue-on-error is allowed ONLY on the two exact
+        # diagnostic download steps, NEVER at job level or on Emit/Upload.
+        triage_lines = job_blocks["release-failure-triage"]
+        coe_steps: list[str] = []
+        current_step_id = "<job-level>"
+        for line in triage_lines:
+            stripped = line.strip()
+            if stripped.startswith("- id:"):
+                current_step_id = stripped.split(":", 1)[1].strip()
+            elif stripped.startswith("- name:") or stripped.startswith("- uses:"):
+                current_step_id = stripped
+            elif "continue-on-error" in stripped:
+                coe_steps.append(current_step_id)
+
+        self.assertEqual(
+            coe_steps,
+            ["download_verify_report", "download_ios_e2e_summary"],
+            f"continue-on-error in release-failure-triage must be restricted strictly to the two exact download steps; found: {coe_steps}",
+        )
+
+        triage_text = "\n".join(triage_lines)
+        # Emit must run independently via !cancelled() and read .outcome (not .conclusion)
+        self.assertIn("if: ${{ !cancelled() }}", triage_text)
+        self.assertIn("steps.download_verify_report.outcome", triage_text)
+        self.assertIn("steps.download_ios_e2e_summary.outcome", triage_text)
+        self.assertNotIn("steps.download_verify_report.conclusion", triage_text)
+        self.assertNotIn("steps.download_ios_e2e_summary.conclusion", triage_text)
+
+    def test_release_failure_triage_download_failure_isolates_sibling_and_ignores_partial_files(
+        self,
+    ) -> None:
+        """When one exact artifact-id download fails (expired/404/network), triage MUST:
+        1) NOT parse any partial/corrupt file left in that directory,
+        2) Explicitly report the failed artifact_id and download_failure in report_sources + missing_reports,
+        3) Still parse the independent sibling producer report cleanly, and
+        4) Preserve fallback job attribution and untouched old artifacts."""
+        store = self.root / "triage_dl_fail_store"
+        id_verify_failed_dl = "19000777"
+        id_ios_ok_dl = "19000888"
+        id_verify_ok_dl = "19000555"
+        id_ios_failed_dl = "19000999"
+
+        # Case A: verify download FAILED (non-empty ID) with a misleading partial file on disk,
+        # while sibling verify-ios-e2e download SUCCEEDED with valid clip_save FAIL summary.
+        partial_verify_path = store / "case_a" / "verify" / "scoped_test_report.json"
+        _write_file(
+            str(partial_verify_path),
+            json.dumps({"status": "FAIL", "failed_modules": ["bogus_partial_module"]}),
+        )
+        valid_ios_path = store / "case_a" / "ios_e2e" / "ios_gate_summary.json"
+        _write_file(
+            str(valid_ios_path),
+            json.dumps(
+                {
+                    "sha": self.sha,
+                    "run_id": self.run_id,
+                    "status": "FAIL",
+                    "gates": {
+                        "clip_save": {"verified": False, "errors": ["real clip_save failure"]},
+                    },
+                }
+            ),
+        )
+        needs_a = {
+            "verify": {"result": "failure", "outputs": {"report_artifact_id": id_verify_failed_dl}},
+            "verify-ios-e2e": {"result": "failure", "outputs": {"summary_artifact_id": id_ios_ok_dl}},
+            "package-windows": {"result": "success"},
+        }
+        triage_a = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id=self.run_id,
+            run_url=f"https://example.invalid/runs/{self.run_id}",
+            needs_json=json.dumps(needs_a),
+            unit_report_path=str(partial_verify_path),
+            ios_summary_path=str(valid_ios_path),
+            unit_download_outcome="failure",
+            ios_download_outcome="success",
+        )
+        self.assertEqual(triage_a["report_sources"]["verify"]["status"], "download_failure")
+        self.assertEqual(triage_a["report_sources"]["verify"]["download_outcome"], "failure")
+        self.assertEqual(triage_a["report_sources"]["verify"]["artifact_id"], id_verify_failed_dl)
+        self.assertIn(
+            f"verify:scoped_test_report.json(download_failure,artifact_id={id_verify_failed_dl})",
+            triage_a["missing_reports"],
+        )
+        # Misleading partial file MUST NOT be parsed
+        failed_items_a = [a["failed_item"] for a in triage_a["attributions"]]
+        self.assertNotIn("bogus_partial_module", failed_items_a)
+        # Fallback verify attribution + real sibling clip_save attribution both present
+        self.assertIn("verify", failed_items_a)
+        self.assertIn("clip_save", failed_items_a)
+        self.assertEqual(triage_a["report_sources"]["verify-ios-e2e"]["status"], "loaded")
+
+        # Case B (symmetric): verify download SUCCEEDED (packages/feature_player failed),
+        # while verify-ios-e2e download FAILED (non-empty ID) with a misleading partial file on disk.
+        valid_verify_path = store / "case_b" / "verify" / "scoped_test_report.json"
+        _write_file(
+            str(valid_verify_path),
+            json.dumps({"status": "FAIL", "failed_modules": ["packages/feature_player"]}),
+        )
+        partial_ios_path = store / "case_b" / "ios_e2e" / "ios_gate_summary.json"
+        _write_file(
+            str(partial_ios_path),
+            json.dumps(
+                {
+                    "sha": self.sha,
+                    "run_id": self.run_id,
+                    "status": "FAIL",
+                    "gates": {
+                        "smb_align": {"verified": False, "errors": ["partial garbage"]},
+                    },
+                }
+            ),
+        )
+        needs_b = {
+            "verify": {"result": "failure", "outputs": {"report_artifact_id": id_verify_ok_dl}},
+            "verify-ios-e2e": {"result": "failure", "outputs": {"summary_artifact_id": id_ios_failed_dl}},
+        }
+        triage_b = scoped_runner.build_release_triage(
+            tag="v0.2.9",
+            sha=self.sha,
+            run_id=self.run_id,
+            run_url=f"https://example.invalid/runs/{self.run_id}",
+            needs_json=json.dumps(needs_b),
+            unit_report_path=str(valid_verify_path),
+            ios_summary_path=str(partial_ios_path),
+            unit_download_outcome="success",
+            ios_download_outcome="failure",
+        )
+        self.assertEqual(triage_b["report_sources"]["verify"]["status"], "loaded")
+        self.assertEqual(triage_b["report_sources"]["verify-ios-e2e"]["status"], "download_failure")
+        self.assertEqual(triage_b["report_sources"]["verify-ios-e2e"]["download_outcome"], "failure")
+        self.assertEqual(triage_b["report_sources"]["verify-ios-e2e"]["artifact_id"], id_ios_failed_dl)
+        self.assertIn(
+            f"verify-ios-e2e:ios_gate_summary.json(download_failure,artifact_id={id_ios_failed_dl})",
+            triage_b["missing_reports"],
+        )
+        failed_items_b = [a["failed_item"] for a in triage_b["attributions"]]
+        self.assertNotIn("smb_align", failed_items_b)
+        self.assertIn("packages/feature_player", failed_items_b)
+        self.assertIn("verify-ios-e2e", failed_items_b)
+
+        # Case C: CLI `triage` end-to-end with skipped verify download (stale file ignored) +
+        # failed iOS download -> both JSON and GITHUB_STEP_SUMMARY explicitly surface missing IDs.
+        out_json = store / "case_c" / "release_failure_triage.json"
+        summary_md = store / "case_c" / "step_summary.md"
+        needs_c = {
+            "verify": {"result": "failure", "outputs": {"report_artifact_id": ""}},
+            "verify-ios-e2e": {"result": "failure", "outputs": {"summary_artifact_id": "19000444"}},
+        }
+        prev_summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary_md)
+        try:
+            rc = scoped_runner.main(
+                [
+                    "triage",
+                    "--tag",
+                    "v0.2.9",
+                    "--sha",
+                    self.sha,
+                    "--run-id",
+                    self.run_id,
+                    "--run-url",
+                    f"https://example.invalid/runs/{self.run_id}",
+                    "--needs-json",
+                    json.dumps(needs_c),
+                    "--unit-report",
+                    str(partial_verify_path),
+                    "--ios-summary",
+                    str(partial_ios_path),
+                    "--unit-download-outcome",
+                    "skipped",
+                    "--ios-download-outcome",
+                    "failure",
+                    "--out-json",
+                    str(out_json),
+                ]
+            )
+        finally:
+            if prev_summary_env is None:
+                os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            else:
+                os.environ["GITHUB_STEP_SUMMARY"] = prev_summary_env
+
+        self.assertEqual(rc, 0)
+        payload_c = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertEqual(payload_c["report_sources"]["verify"]["status"], "unavailable_no_artifact_id")
+        self.assertEqual(payload_c["report_sources"]["verify-ios-e2e"]["status"], "download_failure")
+        self.assertNotIn("bogus_partial_module", [a["failed_item"] for a in payload_c["attributions"]])
+        self.assertNotIn("smb_align", [a["failed_item"] for a in payload_c["attributions"]])
+        self.assertIn(
+            "verify:scoped_test_report.json(unavailable,artifact_id=none)",
+            payload_c["missing_reports"],
+        )
+        self.assertIn(
+            "verify-ios-e2e:ios_gate_summary.json(download_failure,artifact_id=19000444)",
+            payload_c["missing_reports"],
+        )
+        summary_text = summary_md.read_text(encoding="utf-8")
+        self.assertIn("19000444", summary_text)
+        self.assertIn("download_failure", summary_text)
+        self.assertIn("unavailable_no_artifact_id", summary_text)
 
 
 if __name__ == "__main__":
