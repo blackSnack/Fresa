@@ -13,7 +13,7 @@ void main() {
   final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
 
   testWidgets(
-    '#357 records zero TextInput clearClient/hide/setClient/show calls across 12-word portrait Space confirmation, IME composing, backspace, wrong-word, and hint',
+    '#357 Framework SystemChannels.textInput stays silent (no clearClient/hide/setClient/show) across composing, backspace, wrong-word, hint, and 11 consecutive Space confirms at 390x844',
     (tester) async {
       final learningRecords = InMemoryLearningRecordPort();
       const words = <String>[
@@ -44,7 +44,7 @@ void main() {
         ),
       );
 
-      // Simulate iPhone portrait viewport (390x844) with active soft keyboard inset.
+      // Simulate iPhone portrait viewport (390x844) with soft-keyboard inset.
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -84,7 +84,16 @@ void main() {
           find.byKey(const ValueKey<String>('dictation_word_input_field'));
       expect(fieldFinder, findsOneWidget);
 
-      // Capture ALL SystemChannels.textInput lifecycle calls AFTER initial focus.
+      final initialTextField = tester.widget<TextField>(fieldFinder);
+      final focusNode = initialTextField.focusNode!;
+      expect(focusNode.hasFocus, isTrue);
+
+      final pillFinder =
+          find.byKey(const ValueKey<String>('dictation_replay_pill'));
+      final initialPillTop = tester.getTopLeft(pillFinder).dy;
+
+      // Intercept ALL SystemChannels.textInput calls directly after initial
+      // Zen focus is established — never cleared mid-test.
       final channelCalls = <String>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -99,51 +108,17 @@ void main() {
         () => messenger.setMockMethodCallHandler(SystemChannels.textInput, null),
       );
 
-      final initialTextField = tester.widget<TextField>(fieldFinder);
-      final controller = initialTextField.controller!;
-      final focusNode = initialTextField.focusNode!;
-      expect(focusNode.hasFocus, isTrue);
-
-      final initialStageTop = tester
-          .getTopLeft(find.byKey(const ValueKey<String>('dictation_replay_pill')))
-          .dy;
-
-      // 1. Word 0: simulate Spanish/multilingual IME composing (no submit while composing).
-      controller.value = const TextEditingValue(
-        text: 'wel',
-        selection: TextSelection.collapsed(offset: 3),
-        composing: TextRange(start: 0, end: 3),
-      );
-      await tester.pump();
-      // 2. Backspace to empty edit (must NOT tear down TextInputConnection).
-      controller.value = TextEditingValue.empty;
-      await tester.pump();
-      // 3. Wrong word + Space (shakes, stays focused, zero channel teardown).
-      await tester.enterText(fieldFinder, 'wrong ');
-      await tester.pump();
-      // Clear any one-time synthetic show() emitted by tester.enterText's initial tap/focus.
-      channelCalls.clear();
-      // 4. Correct word 0 with Space.
-      await tester.enterText(fieldFinder, '${words[0]} ');
-      await tester.pump();
-
-      // 5. Confirm words 1..10 consecutively via Space (11 total confirmed words).
-      for (var i = 1; i < words.length - 1; i++) {
-        await tester.enterText(fieldFinder, '${words[i]} ');
-        await tester.pump();
-        expect(focusNode.hasFocus, isTrue,
-            reason: 'Focus lost after word $i (${words[i]})');
+      void sendIme(String text, {TextRange composing = TextRange.empty}) {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+            composing: composing,
+          ),
+        );
       }
 
-      // 6. On final word, verify TextInputAction is preserved and audio pill
-      //    did not jump vertically during the 11 word advances.
-      final afterStageTop = tester
-          .getTopLeft(find.byKey(const ValueKey<String>('dictation_replay_pill')))
-          .dy;
-      expect(afterStageTop, equals(initialStageTop),
-          reason: 'Audio pill jumped vertically during word advances');
-
-      final lifecycleCalls = channelCalls
+      List<String> lifecycleOnly() => channelCalls
           .where(
             (m) =>
                 m == 'TextInput.clearClient' ||
@@ -153,22 +128,75 @@ void main() {
           )
           .toList(growable: false);
 
-      // ignore: avoid_print
-      print('TEXT_INPUT_LIFECYCLE_CALLS_MID_SENTENCE=$lifecycleCalls');
-      expect(
-        lifecycleCalls,
-        isEmpty,
-        reason:
-            'Platform TextInput must NOT clearClient/hide/setClient/show between words: $lifecycleCalls',
-      );
+      // 1. IME composing (Spanish/multilingual pre-commit) MUST NOT advance slot.
+      sendIme('wel', composing: const TextRange(start: 0, end: 3));
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('dictation_word_slot_0')), findsNothing);
+      expect(lifecycleOnly(), isEmpty, reason: 'IME composing must keep TextInput attached');
+
+      // 2. Backspace to empty MUST NOT tear down TextInputConnection.
+      sendIme('');
+      await tester.pump();
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty, reason: 'Backspace-to-empty must keep TextInput attached');
+
+      // 3. Wrong word + Space shakes and stays on slot 0 with zero teardown.
+      sendIme('wrong ');
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('dictation_word_slot_0')), findsNothing);
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty, reason: 'Wrong-word Space must keep TextInput attached');
+
+      // 4. Hint button MUST be rendered and preserve focus & TextInput connection.
+      final hintFinder = find.byKey(const ValueKey<String>('dictation_tb_hint'));
+      expect(hintFinder, findsOneWidget);
+      await tester.tap(hintFinder);
+      await tester.pump();
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty, reason: 'Hint button must keep TextInput attached');
+
+      // 5. Confirm words 0..10 consecutively via true TestTextInput channel
+      //    commits; verify monotonic slot advancement, viewport invariance,
+      //    and zero platform TextInput lifecycle calls on EVERY word.
+      for (var i = 0; i < words.length - 1; i++) {
+        sendIme('${words[i]} ');
+        await tester.pump();
+        expect(
+          find.byKey(ValueKey<String>('dictation_word_slot_$i')),
+          findsOneWidget,
+          reason: 'Slot $i (${words[i]}) did not advance after Space confirm',
+        );
+        expect(
+          tester.widget<Text>(find.descendant(
+            of: find.byKey(ValueKey<String>('dictation_word_slot_$i')),
+            matching: find.byType(Text),
+          )).data,
+          equals(words[i]),
+        );
+        expect(focusNode.hasFocus, isTrue,
+            reason: 'Focus lost on word $i (${words[i]})');
+        expect(
+          tester.getTopLeft(pillFinder).dy,
+          equals(initialPillTop),
+          reason: 'Audio pill jumped vertically on word $i (${words[i]})',
+        );
+        expect(
+          lifecycleOnly(),
+          isEmpty,
+          reason:
+              'TextInput lifecycle churn on word $i (${words[i]}): ${lifecycleOnly()}',
+        );
+      }
+
       expect(
         tester.widget<TextField>(fieldFinder).textInputAction,
         equals(TextInputAction.next),
       );
 
-      // 7. Explicit exit closes Zen mode cleanly.
+      // 6. Explicit exit closes Zen mode cleanly (not counted as mid-sentence).
       await tester.tap(find.byKey(const ValueKey<String>('dictation_exit_zen_btn')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('dictation_word_input_field')), findsNothing);
     },
   );
 }
