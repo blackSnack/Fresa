@@ -1434,7 +1434,13 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     final status = _wordStatuses.length > index
         ? _wordStatuses[index]
         : _WordSlotStatus.idle;
-    final isActive = index == _slotIndex;
+    final hasNextSentence =
+        _sessionController.itemIndex + 1 < _sessionController.batch.length;
+    final holdFieldOnLastSlot = _advancePending &&
+        _slotIndex >= _slots.length &&
+        index == _slots.length - 1 &&
+        hasNextSentence;
+    final isActive = index == _slotIndex || holdFieldOnLastSlot;
     final draftText = _wordDrafts.length > index ? _wordDrafts[index] : '';
     final statusColor = status == _WordSlotStatus.correct
         ? tokens.accentAcoustic

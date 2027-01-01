@@ -199,4 +199,146 @@ void main() {
       expect(find.byKey(const ValueKey<String>('dictation_word_input_field')), findsNothing);
     },
   );
+
+  testWidgets(
+    '#357 keeps persistent TextField, focus, and TextInputConnection across final-word 720ms hold into next sentence, then releases cleanly on final sentence summary',
+    (tester) async {
+      tester.view.devicePixelRatio = 3.0;
+      tester.view.physicalSize = const Size(1179, 2556);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final libId = StudyLibraryId('en');
+      final learningRecords = InMemoryLearningRecordPort();
+      await learningRecords.saveDictationItem(
+        libId,
+        DictationItemRecord(
+          id: 'cross-s1',
+          languageCode: 'en',
+          sourceKind: 'intensive',
+          sentenceText: 'hello world',
+          updatedAt: 2000,
+        ),
+      );
+      await learningRecords.saveDictationItem(
+        libId,
+        DictationItemRecord(
+          id: 'cross-s2',
+          languageCode: 'en',
+          sourceKind: 'intensive',
+          sentenceText: 'good morning',
+          updatedAt: 1000,
+        ),
+      );
+
+      final channelCalls = <String>[];
+      const lifecycleMethods = <String>{
+        'TextInput.clearClient',
+        'TextInput.hide',
+        'TextInput.setClient',
+        'TextInput.show',
+      };
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.textInput, (call) async {
+        channelCalls.add(call.method);
+        return null;
+      });
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.textInput, null);
+      });
+
+      final tokens = EchoStyleRegistry.resolve(brightness: Brightness.light);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: buildFakeDictationOverrides(
+            libraryId: libId,
+            languageCode: 'en',
+            learningRecords: learningRecords,
+          ),
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.ios,
+              formFactor: DeviceFormFactor.phone,
+              orientation: ScreenOrientation.portrait,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.light),
+              home: const Scaffold(
+                body: DictationTabView(animateBreathing: false),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey<String>('dictation_start_btn')));
+      await tester.pumpAndSettle();
+
+      final fieldFinder =
+          find.byKey(const ValueKey<String>('dictation_word_input_field'));
+      expect(fieldFinder, findsOneWidget);
+      final focusNode = tester.widget<TextField>(fieldFinder).focusNode!;
+      expect(focusNode.hasFocus, isTrue);
+
+      void sendIme(String text) {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+          ),
+        );
+      }
+
+      List<String> lifecycleOnly() =>
+          channelCalls.where(lifecycleMethods.contains).toList();
+
+      // Clear initial mount calls before measuring cross-sentence continuity.
+      channelCalls.clear();
+
+      // Sentence 1: confirm word 0 ('hello'), then final word 1 ('world').
+      sendIme('hello ');
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('dictation_word_slot_0')), findsOneWidget,
+          reason: 'hello must advance slot 0');
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty);
+
+      sendIme('world ');
+      await tester.pump();
+      // During the 720ms completed-sentence hold, the persistent TextField MUST
+      // remain mounted & focused with zero TextInput disconnect/hide calls.
+      expect(fieldFinder, findsOneWidget,
+          reason: 'TextField unmounted during 720ms sentence-complete hold');
+      expect(focusNode.hasFocus, isTrue,
+          reason: 'Focus lost during 720ms sentence-complete hold');
+      expect(lifecycleOnly(), isEmpty,
+          reason: 'TextInput churn during 720ms hold: ${lifecycleOnly()}');
+
+      // Advance past the 720ms hold into sentence 2 ('good morning').
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump();
+      expect(fieldFinder, findsOneWidget);
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty,
+          reason: 'TextInput churn on transition to sentence 2: ${lifecycleOnly()}');
+
+      // Confirm sentence 2 word 0 ('good') -> still zero churn.
+      sendIme('good ');
+      await tester.pump();
+      expect(find.byKey(const ValueKey<String>('dictation_word_slot_0')), findsOneWidget,
+          reason: 'good must advance sentence 2 slot 0');
+      expect(focusNode.hasFocus, isTrue);
+      expect(lifecycleOnly(), isEmpty);
+
+      // Confirm sentence 2 FINAL word ('morning') -> no next sentence, so the
+      // session completes to summary and MUST NOT forcibly keep the field open.
+      sendIme('morning ');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(fieldFinder, findsNothing,
+          reason: 'Final sentence completion must unmount TextField and show summary');
+    },
+  );
 }
