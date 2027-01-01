@@ -130,8 +130,8 @@ $ios = $r.jobs | Where-Object { $_.name -eq 'build-ios' }
 | :--- | :---: | :--- | :--- | :---: | :--- |
 | `ci.yml` | `[CURRENT]` | `echo-speak-dev-windows-x64` | `dist/EchoSpeak-dev-windows-x64.zip` | 14 days | Master 现状：无 `<sha7>` 命名、无 `PROVENANCE.txt`（保持 `pubspec.yaml` 版本语义） |
 | `ci.yml` | `[CURRENT]` | `echo-speak-dev-ios-unsigned` | `dist/EchoSpeak-dev-ios-unsigned.ipa` | 14 days | Master 现状：未签名 IPA；无 `<sha7>` 命名、无 `PROVENANCE.txt` |
-| `release.yml` | `[CURRENT]` | `release-windows` | `dist/EchoSpeak-<tag>-windows-x64.zip` | 7 days | Published to GitHub Release with `SHA256SUMS.txt` |
-| `release.yml` | `[CURRENT]` | `release-ios` | `dist/EchoSpeak-<tag>-ios-unsigned.ipa` | 7 days | Published to GitHub Release with `SHA256SUMS.txt` |
+| `release.yml` | `[CURRENT]` | `release-windows-<run_id>-attempt<N>` | `dist/EchoSpeak-<tag>-windows-x64.zip` | 7 days | Internal Actions artifact uses immutable attempt name + exact `artifact-id` handoff; public GitHub Release asset filename `EchoSpeak-<tag>-windows-x64.zip` + `SHA256SUMS.txt` unchanged |
+| `release.yml` | `[CURRENT]` | `release-ios-<run_id>-attempt<N>` | `dist/EchoSpeak-<tag>-ios-unsigned.ipa` | 7 days | Internal Actions artifact uses immutable attempt name + exact `artifact-id` handoff; public GitHub Release asset filename `EchoSpeak-<tag>-ios-unsigned.ipa` + `SHA256SUMS.txt` unchanged |
 | `ci.yml` (PR `#305` `62a402ec`) | `[PROPOSED]` | `echo-speak-dev-windows-x64-<sha7>` | `dist/EchoSpeak-dev-windows-x64-<sha7>.zip` + `dist/PROVENANCE.txt` | 14 days | 仅增加 `PROVENANCE.txt` 与 `<sha7>` 命名；**不传 `--build-name`/`--build-number`**（保 `pubspec.yaml` `0.2.0+5` 版本语义） |
 | `ci.yml` (PR `#305` `62a402ec`) | `[PROPOSED]` | `echo-speak-dev-ios-unsigned-<sha7>` | `dist/EchoSpeak-dev-ios-unsigned-<sha7>.ipa` + `dist/PROVENANCE.txt` | 14 days | 同上：包内与上传附 `PROVENANCE.txt`；**不传 `--build-name`/`--build-number`** |
 | `ci.yml` E2E Evidence (PR `#305` `62a402ec`) | `[PROPOSED]` | `echo-ios-e2e-evidence-<sha7\|run_id>` | `dist/e2e/` | 14 days | Upload with `if: always()` so failing CI runs preserve logs/screenshots |

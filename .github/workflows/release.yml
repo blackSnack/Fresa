@@ -40,6 +40,8 @@ jobs:
     # single-workspace dart analyze + full melos unit tests + smb_connect strict gate.
     timeout-minutes: 18
     runs-on: ubuntu-latest
+    outputs:
+      report_artifact_id: ${{ steps.upload_release_verify_report.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -93,10 +95,11 @@ jobs:
             --plan-json dist/release-verify/full_scope_plan.json \
             --out-dir dist/release-verify
       - name: Upload release verify report
+        id: upload_release_verify_report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-verify-report-${{ github.run_id }}
+          name: release-verify-report-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/release-verify/
           if-no-files-found: ignore
           retention-days: 14
@@ -127,6 +130,8 @@ jobs:
     # PROVENANCE.txt, and upload release artifact.
     timeout-minutes: 30
     runs-on: windows-latest
+    outputs:
+      artifact_id: ${{ steps.upload_windows_release.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -205,9 +210,10 @@ jobs:
             throw "Windows release zip missing or unexpectedly small: $zipPath"
           }
       - name: Upload Windows release artifact
+        id: upload_windows_release
         uses: actions/upload-artifact@v4
         with:
-          name: release-windows
+          name: release-windows-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/*.zip
           retention-days: 7
           if-no-files-found: error
@@ -217,6 +223,9 @@ jobs:
     # and emit gate_evidence.json bound to sha/tree_sha/run_id.
     runs-on: macos-15-intel
     timeout-minutes: 45
+    outputs:
+      ipa_artifact_id: ${{ steps.upload_ios_ipa.outputs.artifact-id }}
+      evidence_artifact_id: ${{ steps.upload_release_ios_gate_build.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -278,7 +287,7 @@ jobs:
         id: upload_ios_ipa
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios
+          name: release-ios-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/*.ipa
           retention-days: 7
           if-no-files-found: error
@@ -334,10 +343,11 @@ jobs:
               json.dump(payload, fh, indent=2)
           PY
       - name: Upload package-ios gate evidence
+        id: upload_release_ios_gate_build
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-gate-build-${{ github.run_id }}
+          name: release-ios-gate-build-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/e2e/build_release/
           if-no-files-found: ignore
           retention-days: 7
@@ -346,6 +356,8 @@ jobs:
   ios-sim-build:
     runs-on: macos-15-intel
     timeout-minutes: 22
+    outputs:
+      bundle_artifact_id: ${{ steps.upload_release_ios_sim_bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -406,9 +418,10 @@ jobs:
             --run-id "${GITHUB_RUN_ID}" \
             --build-sec "$SIM_BUILD_SEC"
       - name: Upload verified Simulator Runner.app + AOT driver bundle
+        id: upload_release_ios_sim_bundle
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-sim-bundle-${{ github.run_id }}
+          name: release-ios-sim-bundle-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/sim_bundle/
           retention-days: 2
 
@@ -416,6 +429,8 @@ jobs:
     needs: [ios-sim-build]
     runs-on: macos-15-intel
     timeout-minutes: 32
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_release_ios_e2e_group_a.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
@@ -457,12 +472,16 @@ jobs:
               plistlib.dump(d, f)
           '
       - name: Download shared Simulator bundle
+        if: ${{ needs.ios-sim-build.outputs.bundle_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: release-ios-sim-bundle-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
           path: dist/sim_bundle
+          merge-multiple: true
       - name: Verify & unpack shared Simulator bundle
         shell: bash
+        env:
+          SIM_BUNDLE_ARTIFACT_ID: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
         run: |
           set -euo pipefail
           mkdir -p apps/echo_app/build
@@ -472,6 +491,8 @@ jobs:
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \
             --expected-run-id "${GITHUB_RUN_ID}" \
+            --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
+            --require-artifact-id \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_align" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout" \
@@ -778,10 +799,11 @@ jobs:
           VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
           exit "$VERIFY_RC"
       - name: Upload Release Group A E2E evidence
+        id: upload_release_ios_e2e_group_a
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-e2e-group-a-${{ github.run_id }}
+          name: release-ios-e2e-group-a-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             dist/e2e/group1_smb_align/
             dist/e2e/group1_issue296/
@@ -793,6 +815,8 @@ jobs:
     needs: [ios-sim-build]
     runs-on: macos-15-intel
     timeout-minutes: 28
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_release_ios_e2e_group_b.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
@@ -821,12 +845,16 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
       - name: Download shared Simulator bundle
+        if: ${{ needs.ios-sim-build.outputs.bundle_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: release-ios-sim-bundle-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
           path: dist/sim_bundle
+          merge-multiple: true
       - name: Verify & unpack shared Simulator bundle
         shell: bash
+        env:
+          SIM_BUNDLE_ARTIFACT_ID: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
         run: |
           set -euo pipefail
           mkdir -p apps/echo_app/build
@@ -836,6 +864,8 @@ jobs:
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \
             --expected-run-id "${GITHUB_RUN_ID}" \
+            --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
+            --require-artifact-id \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/playback_progress" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save" \
             --github-env "$GITHUB_ENV" \
@@ -1035,10 +1065,11 @@ jobs:
           fi
           exit "$VERIFY_RC"
       - name: Upload Release Group B E2E evidence
+        id: upload_release_ios_e2e_group_b
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-e2e-group-b-${{ github.run_id }}
+          name: release-ios-e2e-group-b-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             dist/e2e/playback_progress/
             dist/e2e/group3_clip_save/
@@ -1052,6 +1083,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      summary_artifact_id: ${{ steps.upload_release_ios_e2e_summary.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - name: Resolve SHA
@@ -1063,20 +1096,24 @@ jobs:
           echo "CHECKOUT_SHA=$CHECKOUT_SHA" >> "$GITHUB_ENV"
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
       - name: Download package-ios gate evidence
+        if: ${{ needs.package-ios.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: release-ios-gate-build-${{ github.run_id }}
+          artifact-ids: ${{ needs.package-ios.outputs.evidence_artifact_id }}
           path: dist/e2e/build_release
+          merge-multiple: true
       - name: Download Release Group A E2E evidence
+        if: ${{ needs.ios-e2e-group-a.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: release-ios-e2e-group-a-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-e2e-group-a.outputs.evidence_artifact_id }}
           path: dist/e2e
           merge-multiple: true
       - name: Download Release Group B E2E evidence
+        if: ${{ needs.ios-e2e-group-b.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: release-ios-e2e-group-b-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-e2e-group-b.outputs.evidence_artifact_id }}
           path: dist/e2e
           merge-multiple: true
       - name: Aggregate all 6 release iOS gates (fail-closed)
@@ -1098,13 +1135,15 @@ jobs:
             --release-job-name package-ios \
             --required-ios-release true \
             --require-sim-build-job \
+            --require-producer-artifact-ids \
             --allow-clip-save-sim-audio-env-blocked \
             --summary-out dist/e2e/ios_gate_summary.json
       - name: Upload Release iOS E2E summary
+        id: upload_release_ios_e2e_summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-ios-e2e-summary-${{ github.run_id }}
+          name: release-ios-e2e-summary-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/e2e/ios_gate_summary.json
           if-no-files-found: ignore
           retention-days: 30
@@ -1121,9 +1160,46 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Download verified release artifacts & E2E summary
+      - name: Validate verified release artifact IDs (fail-closed)
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "tool/ci")
+          from e2e_evidence import resolve_producer_artifact_ids
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          _, errs = resolve_producer_artifact_ids(
+              needs,
+              [
+                  ("package-windows", "artifact_id"),
+                  ("package-ios", "ipa_artifact_id"),
+                  ("verify-ios-e2e", "summary_artifact_id"),
+              ],
+          )
+          if errs:
+              for e in errs:
+                  print(f"::error::publish-release artifact ID check failed: {e}", file=sys.stderr)
+              sys.exit(1)
+          PY
+      - name: Download verified Windows release package (exact artifact-id)
         uses: actions/download-artifact@v4
         with:
+          artifact-ids: ${{ needs.package-windows.outputs.artifact_id }}
+          path: dist
+          merge-multiple: true
+      - name: Download verified iOS release IPA (exact artifact-id)
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.package-ios.outputs.ipa_artifact_id }}
+          path: dist
+          merge-multiple: true
+      - name: Download verified iOS E2E gate summary (exact artifact-id)
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}
           path: dist
           merge-multiple: true
       - name: Compute checksums, write verification manifest, and publish GitHub Release
@@ -1194,18 +1270,34 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Download available verification reports
+      - id: download_verify_report
+        name: Download verify report (exact artifact-id)
+        if: ${{ !cancelled() && needs.verify.outputs.report_artifact_id != '' }}
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          path: dist/triage_in
+          artifact-ids: ${{ needs.verify.outputs.report_artifact_id }}
+          path: dist/triage_in/verify
+          merge-multiple: true
+      - id: download_ios_e2e_summary
+        name: Download verify-ios-e2e summary (exact artifact-id)
+        if: ${{ !cancelled() && needs.verify-ios-e2e.outputs.summary_artifact_id != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.verify-ios-e2e.outputs.summary_artifact_id }}
+          path: dist/triage_in/ios_e2e
           merge-multiple: true
       - name: Emit module-attributed release failure triage
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
           RELEASE_TAG: ${{ github.event.inputs.tag_name || github.ref_name }}
           EVIDENCE_RUN_ID: ${{ github.run_id }}
           EVIDENCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DOWNLOAD_VERIFY_OUTCOME: ${{ steps.download_verify_report.outcome }}
+          DOWNLOAD_IOS_OUTCOME: ${{ steps.download_ios_e2e_summary.outcome }}
         run: |
           set -euo pipefail
           CHECKOUT_SHA=$(git rev-parse HEAD)
@@ -1215,14 +1307,16 @@ jobs:
             --run-id "$EVIDENCE_RUN_ID" \
             --run-url "$EVIDENCE_RUN_URL" \
             --needs-json "$NEEDS_JSON" \
-            --ios-summary dist/triage_in/ios_gate_summary.json \
-            --unit-report dist/triage_in/scoped_test_report.json \
+            --ios-summary dist/triage_in/ios_e2e/ios_gate_summary.json \
+            --unit-report dist/triage_in/verify/scoped_test_report.json \
+            --unit-download-outcome "${DOWNLOAD_VERIFY_OUTCOME}" \
+            --ios-download-outcome "${DOWNLOAD_IOS_OUTCOME}" \
             --out-json dist/triage_out/release_failure_triage.json
       - name: Upload release failure triage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: release-failure-triage-${{ github.run_id }}
+          name: release-failure-triage-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/triage_out/
           if-no-files-found: ignore
           retention-days: 14

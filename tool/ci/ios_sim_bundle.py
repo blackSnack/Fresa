@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -17,6 +18,12 @@ import sys
 import tarfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+
+ARTIFACT_ID_RE = re.compile(r"^[1-9][0-9]*$")
+
+
+def is_valid_artifact_id(val: Any) -> bool:
+    return isinstance(val, str) and bool(ARTIFACT_ID_RE.fullmatch(val.strip()))
 
 
 def _utc_now() -> str:
@@ -91,8 +98,16 @@ def unpack_and_verify_sim_bundle(
     expected_tree: str,
     expected_run_id: str,
     copy_summary_to: Sequence[Path] = (),
+    artifact_id: str = "",
+    require_artifact_id: bool = False,
 ) -> Dict[str, Any]:
     errors: List[str] = []
+    cleaned_artifact_id = artifact_id.strip() if isinstance(artifact_id, str) else ""
+    if require_artifact_id and not is_valid_artifact_id(cleaned_artifact_id):
+        errors.append(
+            f"invalid or missing ios-sim-build bundle_artifact_id={artifact_id!r} "
+            "(expected positive integer artifact ID)"
+        )
     manifest_path = bundle_dir / "sim_bundle_manifest.json"
     tar_path = bundle_dir / "runner_app.tar"
     driver_path = bundle_dir / "driver_exe"
@@ -180,10 +195,12 @@ def aggregate_windows_gate(
     evidence_path: Path,
     repo_root: Path,
     scope_reason: str = "",
+    require_artifact_id: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed aggregator for required status check `build-windows`."""
     needs = json.loads(needs_json) if needs_json.strip() else {}
     errors: List[str] = []
+    producer_artifact_ids: Dict[str, str] = {}
 
     for req in ("scope", "verify"):
         res = (needs.get(req) or {}).get("result")
@@ -191,9 +208,20 @@ def aggregate_windows_gate(
             errors.append(f"needs.{req}.result={res!r} (expected 'success')")
 
     if run_windows:
-        win_res = (needs.get("windows-build-test") or {}).get("result")
+        win_info = needs.get("windows-build-test") or {}
+        win_res = win_info.get("result") if isinstance(win_info, dict) else None
         if win_res != "success":
             errors.append(f"needs.windows-build-test.result={win_res!r} (expected 'success')")
+        if require_artifact_id:
+            outputs = win_info.get("outputs") if isinstance(win_info, dict) else None
+            raw_id = outputs.get("evidence_artifact_id") if isinstance(outputs, dict) else None
+            cleaned_id = raw_id.strip() if isinstance(raw_id, str) else ""
+            if not is_valid_artifact_id(cleaned_id):
+                errors.append(
+                    f"windows-build-test: invalid or missing needs.windows-build-test.outputs.evidence_artifact_id={raw_id!r}"
+                )
+            else:
+                producer_artifact_ids["windows-build-test"] = cleaned_id
         if not evidence_path.is_file():
             errors.append(f"missing Windows build evidence: {evidence_path}")
         else:
@@ -228,6 +256,7 @@ def aggregate_windows_gate(
         "sha": expected_sha,
         "tree_sha": expected_tree,
         "run_id": str(expected_run_id),
+        "producer_artifact_ids": producer_artifact_ids,
         "recorded_at": _utc_now(),
         "status": "PASS" if not errors else "FAIL",
         "errors": errors,
@@ -257,6 +286,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_unp.add_argument("--copy-summary-to", action="append", default=[])
     p_unp.add_argument("--github-env", default="")
     p_unp.add_argument("--env-prefix", default="SIM_BUNDLE_")
+    p_unp.add_argument("--artifact-id", default="")
+    p_unp.add_argument("--require-artifact-id", action="store_true")
 
     p_win = sub.add_parser("aggregate-windows")
     p_win.add_argument("--needs-json", required=True)
@@ -267,6 +298,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_win.add_argument("--evidence-path", default="dist/windows-build-evidence/windows_build_evidence.json")
     p_win.add_argument("--repo-root", default=".")
     p_win.add_argument("--scope-reason", default="")
+    p_win.add_argument("--require-artifact-id", action="store_true")
     p_win.add_argument("--summary-out", default="dist/windows-gate/windows_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -292,6 +324,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             expected_tree=args.expected_tree,
             expected_run_id=args.expected_run_id,
             copy_summary_to=[Path(p) for p in args.copy_summary_to],
+            artifact_id=args.artifact_id,
+            require_artifact_id=args.require_artifact_id,
         )
         print(json.dumps(res, indent=2))
         if not res["verified"]:
@@ -316,6 +350,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             evidence_path=Path(args.evidence_path),
             repo_root=Path(args.repo_root),
             scope_reason=args.scope_reason,
+            require_artifact_id=args.require_artifact_id,
         )
         out_p = Path(args.summary_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
