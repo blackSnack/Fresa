@@ -14,12 +14,14 @@ import datetime
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 INVALID_OUTCOMES = frozenset({"", "removed_no_duplicate_build", "unknown"})
 VALID_REAL_OUTCOMES = frozenset({"success", "failure", "cancelled", "skipped"})
+ARTIFACT_ID_RE = re.compile(r"^[1-9][0-9]*$")
 MIN_VIDEO_BYTES = 1024
 MIN_IMAGE_BYTES = 256
 
@@ -140,6 +142,49 @@ def _opt_int(val: Optional[str]) -> Optional[int]:
         return None
     s = val.strip()
     return int(s) if s.isdigit() else None
+
+
+def is_valid_artifact_id(val: Any) -> bool:
+    """Return True iff `val` is a strict positive base-10 artifact ID string."""
+    if not isinstance(val, str):
+        return False
+    return bool(ARTIFACT_ID_RE.fullmatch(val.strip()))
+
+
+def resolve_producer_artifact_ids(
+    needs: Dict[str, Any],
+    producer_output_specs: Sequence[Tuple[str, str]],
+) -> Tuple[Dict[str, str], List[str]]:
+    """Validate and resolve exact numeric `needs.<job>.outputs.<key>` artifact IDs.
+
+    Fails closed when any required producer job has a missing, empty, non-numeric,
+    zero/negative, or duplicate (reused across distinct producers) artifact ID.
+    """
+    resolved: Dict[str, str] = {}
+    errors: List[str] = []
+    seen_ids: Dict[str, str] = {}
+
+    for job_name, output_key in producer_output_specs:
+        info = needs.get(job_name)
+        outputs = info.get("outputs") if isinstance(info, dict) else None
+        raw_val = outputs.get(output_key) if isinstance(outputs, dict) else None
+        cleaned = raw_val.strip() if isinstance(raw_val, str) else ""
+        if not is_valid_artifact_id(cleaned):
+            errors.append(
+                f"{job_name}: invalid or missing needs.{job_name}.outputs.{output_key}={raw_val!r} "
+                "(expected positive integer artifact ID)"
+            )
+            continue
+        prev_job = seen_ids.get(cleaned)
+        if prev_job is not None and prev_job != job_name:
+            errors.append(
+                f"{job_name}: reused duplicate artifact_id={cleaned!r} already claimed by {prev_job!r}"
+            )
+            continue
+        seen_ids[cleaned] = job_name
+        resolved[job_name] = cleaned
+
+    return resolved, errors
 
 
 def _is_clip_sim_audio_env_blocked(log_text: str) -> bool:
@@ -476,6 +521,7 @@ def aggregate_ios(
     release_job_name: str = "ios-build-release",
     required_suites: Optional[List[str]] = None,
     require_sim_build_job: bool = False,
+    require_producer_artifact_ids: bool = False,
 ) -> Dict[str, Any]:
     needs = json.loads(needs_json) if needs_json.strip() else {}
     failures: List[str] = []
@@ -509,6 +555,20 @@ def aggregate_ios(
         job_results[job_name] = res
         if res != "success":
             failures.append(f"{job_name}: needs.{job_name}.result={res!r} (expected 'success')")
+
+    producer_artifact_ids: Dict[str, str] = {}
+    if require_producer_artifact_ids:
+        producer_specs: List[Tuple[str, str]] = [
+            (
+                job_name,
+                "bundle_artifact_id" if job_name == "ios-sim-build" else "evidence_artifact_id",
+            )
+            for job_name in required_jobs
+        ]
+        producer_artifact_ids, art_id_errors = resolve_producer_artifact_ids(
+            needs, producer_specs
+        )
+        failures.extend(art_id_errors)
 
     # 2. Verify ios-build-release (or release.yml package-ios) gate evidence when required.
     if require_ios_release:
@@ -676,6 +736,7 @@ def aggregate_ios(
         "job_results": job_results,
         "required_jobs": required_jobs,
         "required_gates": required_gates_list,
+        "producer_artifact_ids": producer_artifact_ids,
         "gates": gates_out,
         "failures": failures,
     }
@@ -733,6 +794,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_agg.add_argument("--release-job-name", default="ios-build-release")
     p_agg.add_argument("--required-suites", default="")
     p_agg.add_argument("--require-sim-build-job", action="store_true")
+    p_agg.add_argument("--require-producer-artifact-ids", action="store_true")
     p_agg.add_argument("--summary-out", default="dist/e2e/ios_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -807,6 +869,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             release_job_name=args.release_job_name,
             required_suites=req_suites,
             require_sim_build_job=args.require_sim_build_job,
+            require_producer_artifact_ids=args.require_producer_artifact_ids,
         )
         print(json.dumps(summary, indent=2))
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

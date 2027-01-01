@@ -57,6 +57,7 @@ jobs:
       run_ios_sim_build: ${{ steps.detect.outputs.run_ios_sim_build }}
       group_a_suites: ${{ steps.detect.outputs.group_a_suites }}
       group_b_suites: ${{ steps.detect.outputs.group_b_suites }}
+      scope_plan_artifact_id: ${{ steps.upload_scope_plan.outputs.artifact-id }}
       full_ios: ${{ steps.detect.outputs.full_ios }}
     steps:
       - uses: actions/checkout@v4
@@ -110,9 +111,10 @@ jobs:
                   sf.write("\n")
           PY
       - name: Upload scope plan artifact
+        id: upload_scope_plan
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ci-scope-plan-${{ github.run_id }}
+          name: echo-ci-scope-plan-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/scope/scope_plan.json
           retention-days: 3
 
@@ -123,10 +125,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Download scope plan
+        if: ${{ needs.scope.outputs.scope_plan_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ci-scope-plan-${{ github.run_id }}
+          artifact-ids: ${{ needs.scope.outputs.scope_plan_artifact_id }}
           path: dist/scope
+          merge-multiple: true
       - uses: subosito/flutter-action@v2
         if: ${{ needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' || needs.scope.outputs.run_smb_strict == 'true' }}
         with:
@@ -253,7 +257,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-windows-verify-evidence-${{ env.VERIFY_SHORT_SHA || github.run_id }}
+          name: echo-windows-verify-evidence-${{ env.VERIFY_SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/windows-verify-evidence/
           if-no-files-found: ignore
           retention-days: 14
@@ -296,6 +300,8 @@ jobs:
     if: ${{ needs.scope.outputs.run_windows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 25
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_windows_build_evidence.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -441,10 +447,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $payload | ConvertTo-Json -Depth 4 | Set-Content -Path $outPath -Encoding UTF8
       - name: Upload Windows build evidence
+        id: upload_windows_build_evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-windows-build-evidence-${{ env.BUILD_SHORT_SHA || github.run_id }}
+          name: echo-windows-build-evidence-${{ env.BUILD_SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/windows-build-evidence/
           if-no-files-found: ignore
           retention-days: 14
@@ -468,11 +475,12 @@ jobs:
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Download Windows build evidence
-        if: ${{ needs.scope.outputs.run_windows == 'true' }}
+        if: ${{ needs.scope.outputs.run_windows == 'true' && needs.windows-build-test.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-windows-build-evidence-${{ env.SHORT_SHA || github.run_id }}
+          artifact-ids: ${{ needs.windows-build-test.outputs.evidence_artifact_id }}
           path: dist/windows-build-evidence
+          merge-multiple: true
       - name: Aggregate Windows gate (fail-closed)
         shell: bash
         env:
@@ -491,6 +499,7 @@ jobs:
             --evidence-path dist/windows-build-evidence/windows_build_evidence.json \
             --repo-root "$GITHUB_WORKSPACE" \
             --scope-reason "${SCOPE_REASON:-}" \
+            --require-artifact-id \
             --summary-out dist/windows-gate/windows_gate_summary.json
 
   ios-build-release:
@@ -498,6 +507,8 @@ jobs:
     if: ${{ needs.scope.outputs.run_ios_release == 'true' }}
     runs-on: macos-15-intel
     timeout-minutes: 25
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_ios_gate_build_release.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -630,10 +641,11 @@ jobs:
               json.dump(payload, fh, indent=2)
           PY
       - name: Upload iOS build-release gate evidence
+        id: upload_ios_gate_build_release
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}
+          name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/e2e/build_release/
           if-no-files-found: ignore
           retention-days: 7
@@ -645,6 +657,8 @@ jobs:
     if: ${{ needs.scope.outputs.run_ios_sim_build == 'true' }}
     runs-on: macos-15-intel
     timeout-minutes: 22
+    outputs:
+      bundle_artifact_id: ${{ steps.upload_ios_sim_bundle.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -705,9 +719,10 @@ jobs:
             --run-id "${GITHUB_RUN_ID}" \
             --build-sec "$SIM_BUILD_SEC"
       - name: Upload verified Simulator Runner.app + AOT driver bundle
+        id: upload_ios_sim_bundle
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/sim_bundle/
           retention-days: 2
 
@@ -718,6 +733,8 @@ jobs:
     if: ${{ needs.scope.outputs.group_a_suites != '' }}
     runs-on: macos-15-intel
     timeout-minutes: 32
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_ios_e2e_group_a.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
@@ -762,12 +779,16 @@ jobs:
               plistlib.dump(d, f)
           '
       - name: Download shared Simulator Runner.app + driver bundle
+        if: ${{ needs.ios-sim-build.outputs.bundle_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
           path: dist/sim_bundle
+          merge-multiple: true
       - name: Verify & unpack shared Simulator bundle
         shell: bash
+        env:
+          SIM_BUNDLE_ARTIFACT_ID: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
         run: |
           set -euo pipefail
           mkdir -p apps/echo_app/build
@@ -777,6 +798,8 @@ jobs:
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \
             --expected-run-id "${GITHUB_RUN_ID}" \
+            --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
+            --require-artifact-id \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_align" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout" \
@@ -1230,10 +1253,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Upload iOS Group A E2E evidence
+        id: upload_ios_e2e_group_a
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}
+          name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             dist/e2e/group1_smb_align/
             dist/e2e/group1_issue296/
@@ -1248,6 +1272,8 @@ jobs:
     if: ${{ needs.scope.outputs.group_b_suites != '' }}
     runs-on: macos-15-intel
     timeout-minutes: 28
+    outputs:
+      evidence_artifact_id: ${{ steps.upload_ios_e2e_group_b.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
@@ -1279,12 +1305,16 @@ jobs:
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
       - name: Download shared Simulator Runner.app + driver bundle
+        if: ${{ needs.ios-sim-build.outputs.bundle_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}
+          artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
           path: dist/sim_bundle
+          merge-multiple: true
       - name: Verify & unpack shared Simulator bundle
         shell: bash
+        env:
+          SIM_BUNDLE_ARTIFACT_ID: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}
         run: |
           set -euo pipefail
           mkdir -p apps/echo_app/build
@@ -1294,6 +1324,8 @@ jobs:
             --expected-sha "$CHECKOUT_SHA" \
             --expected-tree "$TREE_SHA" \
             --expected-run-id "${GITHUB_RUN_ID}" \
+            --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
+            --require-artifact-id \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/playback_progress" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save" \
             --github-env "$GITHUB_ENV" \
@@ -1619,10 +1651,11 @@ jobs:
           fi
           exit "$VERIFY_RC"
       - name: Upload iOS Group B E2E evidence
+        id: upload_ios_e2e_group_b
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}
+          name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             dist/e2e/playback_progress/
             dist/e2e/group3_clip_save/
@@ -1655,23 +1688,24 @@ jobs:
           echo "TREE_SHA=$TREE_SHA" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
       - name: Download iOS build-release gate evidence
-        if: ${{ needs.scope.outputs.run_ios_release == 'true' }}
+        if: ${{ needs.scope.outputs.run_ios_release == 'true' && needs.ios-build-release.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}
+          artifact-ids: ${{ needs.ios-build-release.outputs.evidence_artifact_id }}
           path: dist/e2e/build_release
+          merge-multiple: true
       - name: Download iOS Group A E2E evidence
-        if: ${{ needs.scope.outputs.group_a_suites != '' }}
+        if: ${{ needs.scope.outputs.group_a_suites != '' && needs.ios-e2e-group-a.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}
+          artifact-ids: ${{ needs.ios-e2e-group-a.outputs.evidence_artifact_id }}
           path: dist/e2e
           merge-multiple: true
       - name: Download iOS Group B E2E evidence
-        if: ${{ needs.scope.outputs.group_b_suites != '' }}
+        if: ${{ needs.scope.outputs.group_b_suites != '' && needs.ios-e2e-group-b.outputs.evidence_artifact_id != '' }}
         uses: actions/download-artifact@v4
         with:
-          name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}
+          artifact-ids: ${{ needs.ios-e2e-group-b.outputs.evidence_artifact_id }}
           path: dist/e2e
           merge-multiple: true
       - name: Aggregate required iOS gates (fail-closed)
@@ -1718,6 +1752,7 @@ jobs:
               --required-ios-release "${RUN_IOS_RELEASE:-false}" \
               --required-suites "$REQ_SUITES" \
               --require-sim-build-job \
+              --require-producer-artifact-ids \
               --allow-clip-save-sim-audio-env-blocked \
               --summary-out dist/e2e/ios_gate_summary.json
           else
@@ -1754,7 +1789,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}
+          name: echo-ios-e2e-evidence-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}
           path: dist/e2e/
           if-no-files-found: ignore
           retention-days: 14
