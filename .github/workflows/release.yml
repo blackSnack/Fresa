@@ -942,6 +942,7 @@ jobs:
               --bundle-id app.echospeak.echoApp \
               --app-path "$GROUP_B_APP_PATH" \
               --fixtures-dir "$GROUP_B_FIXTURE_DIR/photos334" \
+              --require-prebuilt-uitest \
               --prebuilt-uitest-dir "$GROUP_B_PHOTOS_AUTH_UITEST_DIR"
       - name: 'Run Release Group B.1: Playback progress persistence E2E'
         timeout-minutes: 8
