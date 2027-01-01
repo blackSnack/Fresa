@@ -78,6 +78,7 @@ jobs:
             ${{ runner.temp }}/issue263_fixtures/synth_2h_manifest.json
             ${{ runner.temp }}/issue263_fixtures/verify_1h.json
             ${{ runner.temp }}/issue263_fixtures/verify_2h.json
+          if-no-files-found: error
           retention-days: 3
 
   ios-long-sparse-263:
@@ -91,12 +92,22 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Download verified 1h/2h fixtures by exact numeric artifact-id
-        uses: actions/download-artifact@v4
+      - name: Guard exact positive-integer fixture artifact-id before download
+        shell: bash
         env:
           FIXTURE_ARTIFACT_ID: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${FIXTURE_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid or missing fixture_artifact_id: '${FIXTURE_ARTIFACT_ID:-}'" >&2
+            exit 1
+          fi
+          echo "Validated exact fixture_artifact_id=$FIXTURE_ARTIFACT_ID"
+      - name: Download verified 1h/2h fixtures by exact numeric artifact-id
+        uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/issue263_fixtures
       - name: Re-verify fixture SHA-256 and size on macOS (duration/tracks from Linux ffprobe provenance)
         shell: bash
@@ -107,7 +118,13 @@ jobs:
           OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
           FIX_DIR="$RUNNER_TEMP/issue263_fixtures"
           mkdir -p "$OUT_DIR"
-          test -n "$FIXTURE_ARTIFACT_ID"
+          for req in synth_1h_sparse.mkv synth_1h_manifest.json synth_2h_sparse.mkv synth_2h_manifest.json verify_1h.json verify_2h.json; do
+            if [ ! -f "$FIX_DIR/$req" ]; then
+              echo "::error::Missing expected fixture file directly under $FIX_DIR: $req" >&2
+              ls -laR "$FIX_DIR" >&2 || true
+              exit 1
+            fi
+          done
           {
             echo "fixture_artifact_id=$FIXTURE_ARTIFACT_ID"
             echo "provenance_note=duration/audioStreams probed on ubuntu-latest via ffprobe; SHA-256 and byte size re-verified on macOS below"

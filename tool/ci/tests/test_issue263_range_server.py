@@ -162,6 +162,29 @@ class TestIssue263RangeServer(unittest.TestCase):
         code, _, _ = self._req("GET", "/__stats?gen=99999")
         self.assertEqual(code, 404)
 
+    def test_isolated_workflow_guards_artifact_id_and_merge_multiple(self) -> None:
+        wf_path = CI_DIR.parents[1] / ".github" / "workflows" / "issue263-long-sparse-ios.yml"
+        text = wf_path.read_text(encoding="utf-8")
+        # Upload must fail closed if files missing.
+        self.assertIn("if-no-files-found: error", text)
+        # Pre-download positive-integer guard MUST appear BEFORE download-artifact.
+        guard_idx = text.find("^[1-9][0-9]*$")
+        dl_idx = text.find("actions/download-artifact@v4")
+        self.assertGreater(guard_idx, 0)
+        self.assertGreater(dl_idx, guard_idx)
+        # download-artifact with artifact-ids MUST set merge-multiple: true.
+        self.assertIn("merge-multiple: true", text)
+        # All 6 expected files verified directly in $FIX_DIR.
+        for req in (
+            "synth_1h_sparse.mkv",
+            "synth_1h_manifest.json",
+            "synth_2h_sparse.mkv",
+            "synth_2h_manifest.json",
+            "verify_1h.json",
+            "verify_2h.json",
+        ):
+            self.assertIn(req, text)
+
 
 if __name__ == "__main__":
     unittest.main()
