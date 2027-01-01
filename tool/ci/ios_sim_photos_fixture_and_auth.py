@@ -27,7 +27,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)
@@ -578,11 +578,162 @@ def write_uitest_project(root_dir: Path, bundle_id: str) -> Path:
     return proj_dir
 
 
+def build_auth_uitest_build_cmd(
+    proj_path: Path,
+    derived_data_path: Path,
+) -> List[str]:
+    return [
+        "xcodebuild",
+        "build-for-testing",
+        "-project",
+        str(proj_path),
+        "-scheme",
+        "PhotosAuthUITests",
+        "-destination",
+        "generic/platform=iOS Simulator",
+        "-derivedDataPath",
+        str(derived_data_path),
+        "CODE_SIGNING_REQUIRED=NO",
+    ]
+
+
+def build_auth_uitest_run_cmd(
+    *,
+    udid: str,
+    xctestrun_path: Optional[Path] = None,
+    proj_path: Optional[Path] = None,
+    derived_data_path: Optional[Path] = None,
+) -> List[str]:
+    if xctestrun_path is not None:
+        return [
+            "xcodebuild",
+            "test-without-building",
+            "-xctestrun",
+            str(xctestrun_path),
+            "-destination",
+            f"id={udid}",
+            "-parallel-testing-enabled",
+            "NO",
+            "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
+            "-collect-test-diagnostics",
+            "never",
+        ]
+    if proj_path is None or derived_data_path is None:
+        raise ValueError(
+            "Either xctestrun_path or both proj_path and derived_data_path must be provided"
+        )
+    return [
+        "xcodebuild",
+        "test",
+        "-project",
+        str(proj_path),
+        "-scheme",
+        "PhotosAuthUITests",
+        "-destination",
+        f"id={udid}",
+        "-derivedDataPath",
+        str(derived_data_path),
+        "-parallel-testing-enabled",
+        "NO",
+        "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
+        "-collect-test-diagnostics",
+        "never",
+        "CODE_SIGNING_REQUIRED=NO",
+    ]
+
+
+def find_prebuilt_auth_uitest(prebuilt_dir: Path) -> Tuple[Path, Path]:
+    """Fail-closed lookup of prebuilt PhotosAuthUITests `.xctestrun` + Runner.app."""
+    if not prebuilt_dir.is_dir():
+        raise FileNotFoundError(
+            f"Prebuilt PhotosAuthUITests directory not found: {prebuilt_dir}"
+        )
+    search_roots = [
+        prebuilt_dir,
+        prebuilt_dir / "products",
+        prebuilt_dir / "DerivedData" / "Build" / "Products",
+    ]
+    xctestrun: Optional[Path] = None
+    products_root: Optional[Path] = None
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        matches = sorted(root.glob("PhotosAuthUITests*.xctestrun"))
+        if not matches:
+            matches = sorted(root.glob("*.xctestrun"))
+        if matches:
+            xctestrun = matches[0]
+            products_root = root
+            break
+    if xctestrun is None or products_root is None:
+        raise FileNotFoundError(
+            f"No .xctestrun found under prebuilt PhotosAuthUITests dir: {prebuilt_dir}"
+        )
+    runner_candidates = sorted(
+        products_root.glob("**/PhotosAuthUITests-Runner.app/Info.plist")
+    )
+    if not runner_candidates:
+        raise FileNotFoundError(
+            f"Missing PhotosAuthUITests-Runner.app/Info.plist under {products_root}"
+        )
+    return xctestrun, runner_candidates[0].parent
+
+
+def build_auth_uitest(
+    *,
+    out_dir: Path,
+    bundle_id: str,
+) -> int:
+    """Compile PhotosAuthUITests once via `xcodebuild build-for-testing` and stage
+    the self-contained `products/` directory (`__TESTROOT__`) for Group B reuse."""
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proj_path = write_uitest_project(out_dir, bundle_id)
+    dd_path = out_dir / "DerivedData"
+    t0 = time.monotonic()
+    cmd = build_auth_uitest_build_cmd(proj_path, dd_path)
+    res = _run(cmd, check=False, capture=True)
+    elapsed = time.monotonic() - t0
+    print(
+        f"[PHOTOS_AUTH_PREBUILD] build_for_testing rc={res.returncode} "
+        f"sec={elapsed:.2f}",
+        flush=True,
+    )
+    if res.returncode != 0:
+        tail = "\n".join((res.stdout or "").splitlines()[-60:])
+        print(f"[PHOTOS_AUTH_PREBUILD] xcodebuild_tail:\n{tail}", flush=True)
+        return res.returncode
+
+    src_products = dd_path / "Build" / "Products"
+    xctestrun, runner_app = find_prebuilt_auth_uitest(src_products)
+    staged_products = out_dir / "products"
+    shutil.copytree(src_products, staged_products, symlinks=True)
+    staged_xctestrun, staged_runner = find_prebuilt_auth_uitest(staged_products)
+    manifest = {
+        "schema_version": 1,
+        "bundle_id": bundle_id,
+        "build_sec": round(elapsed, 2),
+        "xctestrun_relpath": str(staged_xctestrun.relative_to(staged_products)),
+        "runner_relpath": str(staged_runner.relative_to(staged_products)),
+    }
+    (staged_products / "photos_auth_uitest_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    print(
+        f"[PHOTOS_AUTH_PREBUILD] staged={staged_products} "
+        f"xctestrun={xctestrun.name} runner={runner_app.name}",
+        flush=True,
+    )
+    return 0
+
+
 def seed_and_authorize(
     udid: str,
     bundle_id: str,
     fixtures_dir: Path,
     app_path: Optional[Path] = None,
+    prebuilt_uitest_dir: Optional[Path] = None,
 ) -> int:
     print(
         f"[PHOTOS_AUTH_SETUP] udid={udid} bundle_id={bundle_id} fixtures_dir={fixtures_dir}",
@@ -656,29 +807,38 @@ def seed_and_authorize(
 
     # 2. Authorize via real PHPhotoLibrary.requestAuthorization(.readWrite) +
     #    official Apple XCUITest tapping SpringBoard's real system dialog.
-    work_dir = Path(tempfile.mkdtemp(prefix="echo_photos_auth_uitest_"))
+    work_dir: Optional[Path] = None
     try:
-        proj_path = write_uitest_project(work_dir, bundle_id)
-        dd_path = work_dir / "DerivedData"
         t_ui = time.monotonic()
-        ui_cmd = [
-            "xcodebuild",
-            "test",
-            "-project",
-            str(proj_path),
-            "-scheme",
-            "PhotosAuthUITests",
-            "-destination",
-            f"id={udid}",
-            "-derivedDataPath",
-            str(dd_path),
-            "-parallel-testing-enabled",
-            "NO",
-            "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
-            "-collect-test-diagnostics",
-            "never",
-            "CODE_SIGNING_REQUIRED=NO",
-        ]
+        if prebuilt_uitest_dir is not None:
+            try:
+                xctestrun_path, _runner_app = find_prebuilt_auth_uitest(
+                    prebuilt_uitest_dir
+                )
+            except FileNotFoundError as exc:
+                print(
+                    f"[PHOTOS_AUTH_SETUP] ERROR fail-closed prebuilt uitest invalid: {exc}",
+                    flush=True,
+                )
+                return 1
+            print(
+                f"[PHOTOS_AUTH_SETUP] mode=test_without_building xctestrun={xctestrun_path}",
+                flush=True,
+            )
+            ui_cmd = build_auth_uitest_run_cmd(
+                udid=udid,
+                xctestrun_path=xctestrun_path,
+            )
+        else:
+            work_dir = Path(tempfile.mkdtemp(prefix="echo_photos_auth_uitest_"))
+            proj_path = write_uitest_project(work_dir, bundle_id)
+            dd_path = work_dir / "DerivedData"
+            print("[PHOTOS_AUTH_SETUP] mode=cold_build_and_test", flush=True)
+            ui_cmd = build_auth_uitest_run_cmd(
+                udid=udid,
+                proj_path=proj_path,
+                derived_data_path=dd_path,
+            )
         ui_res = _run(ui_cmd, check=False, capture=True)
         ui_out = ui_res.stdout or ""
         print(
@@ -702,8 +862,10 @@ def seed_and_authorize(
         if ui_res.returncode != 0:
             tail = "\n".join(ui_out.splitlines()[-60:])
             print(f"[PHOTOS_AUTH_SETUP] xcodebuild_tail:\n{tail}", flush=True)
+            return ui_res.returncode
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     # Terminate app cleanly before Flutter drive starts.
     _run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False, capture=True)
@@ -742,23 +904,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_prep.add_argument("--ffmpeg", required=True)
     p_prep.add_argument("--out-dir", required=True)
 
+    p_build = sub.add_parser("build-auth-uitest")
+    p_build.add_argument("--out-dir", required=True)
+    p_build.add_argument("--bundle-id", default="app.echospeak.echoApp")
+
     p_auth = sub.add_parser("seed-and-authorize")
     p_auth.add_argument("--udid", required=True)
     p_auth.add_argument("--bundle-id", default="app.echospeak.echoApp")
     p_auth.add_argument("--fixtures-dir", required=True)
     p_auth.add_argument("--app-path", default="")
+    p_auth.add_argument("--prebuilt-uitest-dir", default="")
 
     args = parser.parse_args(argv)
     if args.cmd == "prepare-fixtures":
         prepare_fixtures(args.ffmpeg, Path(args.out_dir))
         return 0
+    if args.cmd == "build-auth-uitest":
+        return build_auth_uitest(
+            out_dir=Path(args.out_dir),
+            bundle_id=args.bundle_id,
+        )
     if args.cmd == "seed-and-authorize":
         app_path = Path(args.app_path) if args.app_path else None
+        prebuilt_dir = (
+            Path(args.prebuilt_uitest_dir) if args.prebuilt_uitest_dir else None
+        )
         return seed_and_authorize(
             udid=args.udid,
             bundle_id=args.bundle_id,
             fixtures_dir=Path(args.fixtures_dir),
             app_path=app_path,
+            prebuilt_uitest_dir=prebuilt_dir,
         )
     return 2
 

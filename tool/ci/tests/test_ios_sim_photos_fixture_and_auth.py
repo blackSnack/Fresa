@@ -54,6 +54,58 @@ class TestIosSimPhotosFixtureAndAuth(unittest.TestCase):
             self.assertIn("-echo_ci_request_photos_auth", swift)
             self.assertIn("Allow Full Access", swift)
 
+    def test_build_for_testing_and_test_without_building_commands_preserve_real_dialog(
+        self,
+    ) -> None:
+        build_cmd = mod.build_auth_uitest_build_cmd(
+            Path("/tmp/PhotosAuthHelper.xcodeproj"),
+            Path("/tmp/DerivedData"),
+        )
+        self.assertEqual(build_cmd[:2], ["xcodebuild", "build-for-testing"])
+        self.assertIn("generic/platform=iOS Simulator", build_cmd)
+        self.assertIn("PhotosAuthUITests", build_cmd)
+
+        run_cmd = mod.build_auth_uitest_run_cmd(
+            udid="SIM-UDID-1",
+            xctestrun_path=Path("/tmp/products/PhotosAuthUITests_iphonesimulator18.5-x86_64.xctestrun"),
+        )
+        self.assertEqual(run_cmd[:2], ["xcodebuild", "test-without-building"])
+        self.assertIn("-xctestrun", run_cmd)
+        self.assertIn("id=SIM-UDID-1", run_cmd)
+        self.assertIn(
+            "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
+            run_cmd,
+        )
+
+    def test_find_prebuilt_auth_uitest_positive_and_fail_closed_negative_controls(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            products = Path(tmp) / "products"
+            runner_dir = products / "Debug-iphonesimulator" / "PhotosAuthUITests-Runner.app"
+            runner_dir.mkdir(parents=True)
+            (runner_dir / "Info.plist").write_text("<plist/>", encoding="utf-8")
+            xctestrun = products / "PhotosAuthUITests_iphonesimulator18.5-x86_64.xctestrun"
+            xctestrun.write_text("<plist/>", encoding="utf-8")
+
+            found_run, found_runner = mod.find_prebuilt_auth_uitest(products)
+            self.assertEqual(found_run, xctestrun)
+            self.assertEqual(found_runner, runner_dir)
+
+            # Negative control 1: missing Runner.app fails closed.
+            (runner_dir / "Info.plist").unlink()
+            with self.assertRaises(FileNotFoundError):
+                mod.find_prebuilt_auth_uitest(products)
+
+            # Negative control 2: missing .xctestrun fails closed.
+            xctestrun.unlink()
+            with self.assertRaises(FileNotFoundError):
+                mod.find_prebuilt_auth_uitest(products)
+
+            # Negative control 3: non-existent directory fails closed.
+            with self.assertRaises(FileNotFoundError):
+                mod.find_prebuilt_auth_uitest(Path(tmp) / "does-not-exist")
+
 
 if __name__ == "__main__":
     unittest.main()

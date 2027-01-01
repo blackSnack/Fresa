@@ -51,6 +51,7 @@ def pack_sim_bundle(
     tree_sha: str,
     run_id: str,
     build_sec: int,
+    photos_auth_uitest_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if not (app_dir / "Info.plist").is_file():
         raise FileNotFoundError(f"Runner.app missing Info.plist: {app_dir}")
@@ -84,6 +85,26 @@ def pack_sim_bundle(
         "driver_exe_bytes": dst_driver.stat().st_size,
         "driver_exe_sha256": _sha256_file(dst_driver),
     }
+    if photos_auth_uitest_dir is not None:
+        if not photos_auth_uitest_dir.is_dir():
+            raise FileNotFoundError(
+                f"photos_auth_uitest_dir not found: {photos_auth_uitest_dir}"
+            )
+        xctestruns = sorted(photos_auth_uitest_dir.glob("*.xctestrun"))
+        runners = sorted(
+            photos_auth_uitest_dir.glob("**/PhotosAuthUITests-Runner.app/Info.plist")
+        )
+        if not xctestruns or not runners:
+            raise FileNotFoundError(
+                f"photos_auth_uitest_dir missing .xctestrun or PhotosAuthUITests-Runner.app: "
+                f"{photos_auth_uitest_dir}"
+            )
+        auth_tar = out_dir / "photos_auth_uitest.tar"
+        with tarfile.open(auth_tar, "w") as tf:
+            tf.add(photos_auth_uitest_dir, arcname="photos_auth_uitest")
+        manifest["photos_auth_uitest_tar_bytes"] = auth_tar.stat().st_size
+        manifest["photos_auth_uitest_tar_sha256"] = _sha256_file(auth_tar)
+
     (out_dir / "sim_bundle_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
@@ -100,6 +121,7 @@ def unpack_and_verify_sim_bundle(
     copy_summary_to: Sequence[Path] = (),
     artifact_id: str = "",
     require_artifact_id: bool = False,
+    require_photos_auth_uitest: bool = False,
 ) -> Dict[str, Any]:
     errors: List[str] = []
     cleaned_artifact_id = artifact_id.strip() if isinstance(artifact_id, str) else ""
@@ -143,6 +165,16 @@ def unpack_and_verify_sim_bundle(
         if actual_drv_sha != manifest.get("driver_exe_sha256"):
             errors.append("driver_exe sha256 mismatch")
 
+        auth_expected_sha = manifest.get("photos_auth_uitest_tar_sha256")
+        auth_tar_path = bundle_dir / "photos_auth_uitest.tar"
+        if require_photos_auth_uitest or auth_expected_sha:
+            if not auth_expected_sha:
+                errors.append("manifest missing photos_auth_uitest_tar_sha256")
+            elif not auth_tar_path.is_file():
+                errors.append(f"missing photos_auth_uitest.tar: {auth_tar_path}")
+            elif _sha256_file(auth_tar_path) != auth_expected_sha:
+                errors.append("photos_auth_uitest.tar sha256 mismatch")
+
     if errors:
         return {"verified": False, "errors": errors, "manifest": manifest}
 
@@ -167,6 +199,35 @@ def unpack_and_verify_sim_bundle(
     if not (app_dst / "Info.plist").is_file():
         return {"verified": False, "errors": ["extracted Runner.app missing Info.plist"], "manifest": manifest}
 
+    photos_auth_uitest_dst: Optional[Path] = None
+    auth_tar_path = bundle_dir / "photos_auth_uitest.tar"
+    if isinstance(manifest, dict) and manifest.get("photos_auth_uitest_tar_sha256"):
+        photos_auth_uitest_dst = unpack_dir / "photos_auth_uitest"
+        if photos_auth_uitest_dst.exists():
+            shutil.rmtree(photos_auth_uitest_dst)
+        if os.name == "posix" and shutil.which("tar"):
+            proc = subprocess.run(
+                ["tar", "-xf", str(auth_tar_path), "-C", str(unpack_dir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if proc.returncode != 0:
+                return {
+                    "verified": False,
+                    "errors": [f"photos_auth_uitest.tar extract failed: {proc.stdout}"],
+                    "manifest": manifest,
+                }
+        else:
+            with tarfile.open(auth_tar_path, "r") as tf:
+                tf.extractall(path=unpack_dir)
+        if not list(photos_auth_uitest_dst.glob("*.xctestrun")):
+            return {
+                "verified": False,
+                "errors": ["extracted photos_auth_uitest missing .xctestrun"],
+                "manifest": manifest,
+            }
+
     drv_dst = unpack_dir / "driver_exe"
     shutil.copy2(driver_path, drv_dst)
     drv_dst.chmod(drv_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -180,6 +241,7 @@ def unpack_and_verify_sim_bundle(
         "errors": [],
         "app_path": str(app_dst),
         "driver_exe": str(drv_dst),
+        "photos_auth_uitest_dir": str(photos_auth_uitest_dst) if photos_auth_uitest_dst else "",
         "build_sec": int(manifest.get("build_sec", 0)) if manifest else 0,
         "manifest": manifest,
     }
@@ -276,6 +338,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_pack.add_argument("--tree-sha", required=True)
     p_pack.add_argument("--run-id", required=True)
     p_pack.add_argument("--build-sec", type=int, default=0)
+    p_pack.add_argument("--photos-auth-uitest-dir", default="")
 
     p_unp = sub.add_parser("unpack-verify")
     p_unp.add_argument("--bundle-dir", required=True)
@@ -288,6 +351,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_unp.add_argument("--env-prefix", default="SIM_BUNDLE_")
     p_unp.add_argument("--artifact-id", default="")
     p_unp.add_argument("--require-artifact-id", action="store_true")
+    p_unp.add_argument("--require-photos-auth-uitest", action="store_true")
 
     p_win = sub.add_parser("aggregate-windows")
     p_win.add_argument("--needs-json", required=True)
@@ -312,6 +376,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             tree_sha=args.tree_sha,
             run_id=args.run_id,
             build_sec=args.build_sec,
+            photos_auth_uitest_dir=(
+                Path(args.photos_auth_uitest_dir)
+                if args.photos_auth_uitest_dir
+                else None
+            ),
         )
         print(json.dumps(manifest, indent=2))
         return 0
@@ -326,6 +395,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             copy_summary_to=[Path(p) for p in args.copy_summary_to],
             artifact_id=args.artifact_id,
             require_artifact_id=args.require_artifact_id,
+            require_photos_auth_uitest=args.require_photos_auth_uitest,
         )
         print(json.dumps(res, indent=2))
         if not res["verified"]:
@@ -337,6 +407,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 fh.write(f"{args.env_prefix}APP_PATH={res['app_path']}\n")
                 fh.write(f"{args.env_prefix}DRIVER_EXE={res['driver_exe']}\n")
                 fh.write(f"{args.env_prefix}BUILD_SEC={res['build_sec']}\n")
+                if res.get("photos_auth_uitest_dir"):
+                    fh.write(
+                        f"{args.env_prefix}PHOTOS_AUTH_UITEST_DIR="
+                        f"{res['photos_auth_uitest_dir']}\n"
+                    )
         return 0
 
     if args.cmd == "aggregate-windows":
