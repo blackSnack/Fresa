@@ -31,14 +31,16 @@ import 'package:media_kit/media_kit.dart';
 /// - VERIFIED REAL: ARM64 iOS Simulator (iPhone & iPad), `Mpv.framework`
 ///   (`libmpv`), `MediaKitEngineAdapter`, `MediaKitVideoSurfaceWidget`,
 ///   `FullscreenPlayerOverlay`, `EchoApp`, `LocalVfsStreamProxy` HTTP loopback
-///   port rollover, and local on-disk MP4 playback.
-/// - FAKE / LOOPBACK / SYNTHETIC (NOT claimed as real protocol or OS switch):
+///   port rollover, local on-disk MP4 playback, real load-watchdog timeout
+///   negative control, and (when `ECHO_353_OS_SYNC_DIR` is set) REAL iOS
+///   SpringBoard Home -> background -> `app.activate()` lifecycle transitions
+///   delivered by UIKit (zero synthetic `handleAppLifecycleStateChanged`!).
+/// - FAKE / LOOPBACK / NOT_RUN (NEVER claimed as real protocol or physical):
 ///   * `_LoopbackOnlySmbTransport` / `_BytesSmbVfsAdapter`: in-memory bytes
 ///     double (NOT a real SMB2/3 server).
 ///   * WebDAV Ep3 URL: plain loopback HTTP Range file server (NOT a real
 ///     WebDAV `PROPFIND`/auth server).
-///   * `binding.handleAppLifecycleStateChanged`: synthetic Flutter binding
-///     lifecycle dispatch (NOT real iOS SpringBoard Home/app-switcher switch).
+///   * Physical iPhone/iPad (hardware lock screen, Jetsam, CoreAudio): NOT_RUN.
 /// - Zero PhotoKit dependency: keeps Issue #334's mandatory PhotoKit check
 ///   completely isolated and intact in Group B (`playback_progress`).
 ///
@@ -46,10 +48,33 @@ import 'package:media_kit/media_kit.dart';
 ///   `--dart-define=ECHO_353_VIDEO_URL=http://127.0.0.1:<port>/issue353_25s.mp4`
 ///   `--dart-define=ECHO_353_WEBDAV_URL=http://127.0.0.1:<port>/webdav/issue353_ep3.mp4`
 ///   `--dart-define=ECHO_353_DEVICE_FAMILY=iphone|ipad` (optional)
+///   `--dart-define=ECHO_353_OS_SYNC_DIR=/tmp/echo353_os_sync_<family>` (enables real OS SpringBoard XCUITest handshake)
 const String _videoUrl = String.fromEnvironment('ECHO_353_VIDEO_URL');
 const String _webdavUrl = String.fromEnvironment('ECHO_353_WEBDAV_URL');
 const String _deviceFamilyTag =
     String.fromEnvironment('ECHO_353_DEVICE_FAMILY');
+const String _osSyncDirPath = String.fromEnvironment('ECHO_353_OS_SYNC_DIR');
+
+final class _RealOsLifecycleObserver with WidgetsBindingObserver {
+  int pausedCount = 0;
+  int resumedCount = 0;
+  final List<String> transitions = <String>[];
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    transitions.add(state.name);
+    if (state == AppLifecycleState.paused) {
+      pausedCount++;
+    } else if (state == AppLifecycleState.resumed) {
+      resumedCount++;
+    }
+    // ignore: avoid_print
+    print(
+      '[E2E_353_OS_LIFECYCLE] state=${state.name} '
+      'paused=$pausedCount resumed=$resumedCount',
+    );
+  }
+}
 
 const String _srtSmbEp1 = '''
 1
@@ -433,6 +458,12 @@ void main() {
         }
       }
 
+      final useRealOsLifecycle = _osSyncDirPath.isNotEmpty;
+      final osObserver = _RealOsLifecycleObserver();
+      WidgetsBinding.instance.addObserver(osObserver);
+      addTearDown(() => WidgetsBinding.instance.removeObserver(osObserver));
+      var osCycleSeq = 0;
+
       void sendBg() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
         binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
@@ -445,19 +476,83 @@ void main() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       }
 
-      // Never call tester.pump() while AppLifecycleState.paused in
-      // LiveTestWidgetsFlutterBinding: SchedulerBinding sets framesEnabled=false
-      // while paused, so pump() waits forever for a suspended vsync frame.
-      Future<void> runSyntheticBgFgCycle({
+      // Drives a background -> foreground lifecycle cycle.
+      // When ECHO_353_OS_SYNC_DIR is set, requests the companion XCUITest to
+      // press REAL SpringBoard Home, hold in real background, and call
+      // app.activate() — NEVER calling synthetic handleAppLifecycleStateChanged.
+      // Never calls tester.pump() while paused (framesEnabled == false).
+      Future<void> runBgFgCycle({
+        required String label,
         Duration holdPaused = const Duration(milliseconds: 500),
       }) async {
-        sendBg();
-        await Future<void>.delayed(holdPaused);
-        sendFg();
+        if (!useRealOsLifecycle) {
+          sendBg();
+          await Future<void>.delayed(holdPaused);
+          sendFg();
+          await _pumpReal(
+            tester,
+            rounds: 4,
+            delay: const Duration(milliseconds: 50),
+          );
+          return;
+        }
+        osCycleSeq++;
+        final cycle = osCycleSeq;
+        final pausedBefore = osObserver.pausedCount;
+        final resumedBefore = osObserver.resumedCount;
+        final syncDir = Directory(_osSyncDirPath);
+        if (!syncDir.existsSync()) {
+          syncDir.createSync(recursive: true);
+        }
+        final reqFile = File('${syncDir.path}${sep}request_bg_$cycle.json');
+        final doneFile = File('${syncDir.path}${sep}done_fg_$cycle.json');
+        reqFile.writeAsStringSync(
+          jsonEncode(<String, Object>{
+            'cycle': cycle,
+            'label': label,
+          }),
+          flush: true,
+        );
+        // ignore: avoid_print
+        print('[E2E_353] stage=os_bg_requested cycle=$cycle label=$label');
+        final doneDeadline = DateTime.now().add(const Duration(seconds: 90));
+        while (!doneFile.existsSync() &&
+            DateTime.now().isBefore(doneDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+        expect(
+          doneFile.existsSync(),
+          isTrue,
+          reason:
+              'Timed out waiting for real SpringBoard XCUITest done_fg_$cycle.json ($label)',
+        );
+        final resumeDeadline = DateTime.now().add(const Duration(seconds: 15));
+        while ((osObserver.pausedCount <= pausedBefore ||
+                osObserver.resumedCount <= resumedBefore) &&
+            DateTime.now().isBefore(resumeDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(
+          osObserver.pausedCount,
+          greaterThan(pausedBefore),
+          reason:
+              'Real UIKit did not deliver AppLifecycleState.paused on OS cycle $cycle ($label)',
+        );
+        expect(
+          osObserver.resumedCount,
+          greaterThan(resumedBefore),
+          reason:
+              'Real UIKit did not deliver AppLifecycleState.resumed on OS cycle $cycle ($label)',
+        );
         await _pumpReal(
           tester,
-          rounds: 4,
-          delay: const Duration(milliseconds: 50),
+          rounds: 6,
+          delay: const Duration(milliseconds: 60),
+        );
+        // ignore: avoid_print
+        print(
+          '[E2E_353] stage=os_fg_confirmed cycle=$cycle label=$label '
+          'osPaused=${osObserver.pausedCount} osResumed=${osObserver.resumedCount}',
         );
       }
 
@@ -773,7 +868,7 @@ void main() {
         'playing=${transport.currentState.isPlaying} icon=${readFsPlayIcon()}',
       );
 
-      await runSyntheticBgFgCycle();
+      await runBgFgCycle(label: 'A_smb_playing');
       await _waitForCondition(
         tester,
         () {
@@ -837,7 +932,7 @@ void main() {
       final pausedPosBeforeBg = transport.currentState.position.inMilliseconds;
       final pausedUriBeforeBg = transport.currentState.source!.uri;
 
-      await runSyntheticBgFgCycle();
+      await runBgFgCycle(label: 'B_smb_user_paused');
       await _waitForCondition(
         tester,
         () {
@@ -891,9 +986,11 @@ void main() {
       );
       expect(readFsPlayIcon(), EchoV6IconKind.pause);
 
-      for (var cycle = 1; cycle <= 2; cycle++) {
+      final repeatCount = useRealOsLifecycle ? 1 : 2;
+      for (var cycle = 1; cycle <= repeatCount; cycle++) {
         final prevUri = transport.currentState.source!.uri;
-        await runSyntheticBgFgCycle(
+        await runBgFgCycle(
+          label: 'C_smb_repeat_$cycle',
           holdPaused: const Duration(milliseconds: 450),
         );
         await _waitForCondition(
@@ -1020,7 +1117,7 @@ void main() {
 
       // Verify Local with backgroundPlayback=true stays playing across bg -> fg.
       final localPosBeforeBg = transport.currentState.position.inMilliseconds;
-      await runSyntheticBgFgCycle();
+      await runBgFgCycle(label: 'D1_local_switch');
       await _waitForCondition(
         tester,
         () =>
@@ -1088,7 +1185,7 @@ void main() {
       expect(find.textContaining('WebDavGolf'), findsOneWidget);
 
       final webdavPosBeforeBg = transport.currentState.position.inMilliseconds;
-      await runSyntheticBgFgCycle();
+      await runBgFgCycle(label: 'D2_http_range_switch');
       await _waitForCondition(
         tester,
         () =>
@@ -1121,6 +1218,57 @@ void main() {
         reason: 'Final exitFullscreen must dismiss overlay cleanly',
       );
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpReal(tester, rounds: 4, delay: const Duration(milliseconds: 50));
+
+      // =====================================================================
+      // NEGATIVE CONTROL: Real MediaKitEngineAdapter load watchdog MUST fire
+      // on a genuinely stalled HTTP endpoint (accepts TCP, sends zero bytes)
+      // even after non-fatal videotoolbox_vld/file-cache filtering.
+      // =====================================================================
+      final stalledServer =
+          await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final acceptedSockets = <Socket>[];
+      final acceptSub = stalledServer.listen(acceptedSockets.add);
+      final watchdogPlayer = Player();
+      final watchdogAdapter = MediaKitEngineAdapter(
+        player: watchdogPlayer,
+        loadWatchdogDelay: const Duration(seconds: 2),
+      );
+      // Let VideoController's post-frame native texture initialization run
+      // before open()/dispose() awaits waitForVideoControllerInitializationIfAttached.
+      await _pumpReal(tester, rounds: 3, delay: const Duration(milliseconds: 50));
+      String? watchdogError;
+      try {
+        final stallHandle = MediaSourceHandle(
+          uri:
+              'http://127.0.0.1:${stalledServer.port}/stalled_negative_control.mp4',
+          scheme: MediaSourceScheme.stream,
+        );
+        expect((await watchdogAdapter.open(stallHandle)).isOk, isTrue);
+        await _waitForCondition(
+          tester,
+          () => (watchdogAdapter.currentState.errorMessage ?? '')
+              .contains('媒体加载超时'),
+          timeout: const Duration(seconds: 12),
+          reason:
+              'Real libmpv load watchdog negative control MUST surface timeout on stalled TCP socket',
+          debugDetails: () =>
+              'durMs=${watchdogAdapter.currentState.duration.inMilliseconds} '
+              'err=${watchdogAdapter.currentState.errorMessage}',
+        );
+        watchdogError = watchdogAdapter.currentState.errorMessage;
+        // ignore: avoid_print
+        print('[E2E_353] stage=watchdog_negative_control PASS err=$watchdogError');
+      } finally {
+        await watchdogAdapter.dispose();
+        await acceptSub.cancel();
+        for (final sock in acceptedSockets) {
+          sock.destroy();
+        }
+        await stalledServer.close();
+      }
+
       final summary = <String, Object?>{
         'status': 'PASS',
         'hostOs': hostOs.name,
@@ -1128,6 +1276,14 @@ void main() {
         'deviceFamilyTag': _deviceFamilyTag,
         'logicalSize':
             '${logicalSize.width.toStringAsFixed(0)}x${logicalSize.height.toStringAsFixed(0)}',
+        'realOsLifecycleVerified': useRealOsLifecycle &&
+            osObserver.pausedCount >= osCycleSeq &&
+            osObserver.resumedCount >= osCycleSeq,
+        'osCyclesCompleted': osCycleSeq,
+        'osPausedCount': osObserver.pausedCount,
+        'osResumedCount': osObserver.resumedCount,
+        'watchdogNegativeControl': 'PASS',
+        'watchdogError': watchdogError,
         'coverageLayers': <String, Object>{
           'nativeLibmpv': 'REAL_ARM64_MPV_FRAMEWORK',
           'flutterPlayerAndFullscreenSurface': 'REAL_ECHO_APP_MEDIA_KIT_SURFACE',
@@ -1136,8 +1292,10 @@ void main() {
               'REAL_LOCAL_VFS_STREAM_PROXY_WITH_IN_MEMORY_BYTES_FAKE_TRANSPORT_NOT_REAL_SMB_SERVER',
           'webdavLayer':
               'PLAIN_LOOPBACK_HTTP_RANGE_FILE_SERVER_NOT_REAL_WEBDAV_PROPFIND_SERVER',
-          'lifecycleLayer':
-              'SYNTHETIC_FLUTTER_BINDING_DISPATCH_NOT_REAL_IOS_SPRINGBOARD_HOME_SWITCH',
+          'lifecycleLayer': useRealOsLifecycle
+              ? 'REAL_IOS_SIMULATOR_SPRINGBOARD_HOME_AND_ACTIVATE_XCUITEST'
+              : 'SYNTHETIC_FLUTTER_BINDING_DISPATCH_NOT_REAL_IOS_SPRINGBOARD_HOME_SWITCH',
+          'watchdogNegativeControl': 'REAL_LIBMPV_STALLED_TCP_WATCHDOG_TIMEOUT',
           'physicalDevice': 'NOT_RUN',
         },
         'smbRangeRequests': vfs.rangeRequests,
@@ -1154,14 +1312,14 @@ void main() {
         flush: true,
       );
 
-      await tester.pumpWidget(const SizedBox.shrink());
-      await _pumpReal(tester, rounds: 4, delay: const Duration(milliseconds: 50));
       // ignore: avoid_print
       print(
         '[E2E_353] SUMMARY status=PASS formFactor=${hostFormFactor.name} '
+        'realOsLifecycle=$useRealOsLifecycle osPaused=${osObserver.pausedCount} '
+        'osResumed=${osObserver.resumedCount} watchdogNegCtrl=PASS '
         'smbRangeReqs=${vfs.rangeRequests} smbAfterFgPosMs=$smbPosAfterFg '
-        'pausedStayPaused=true repeatedCycles=2 localSwitch=PASS '
-        'webdavSwitch=PASS shots=${capturedShots.length}',
+        'pausedStayPaused=true localSwitch=PASS webdavSwitch=PASS '
+        'shots=${capturedShots.length}',
       );
     },
   );
