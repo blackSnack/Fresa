@@ -72,6 +72,41 @@ class SmbTransport {
   Uint8List _preauthIntegrityHash = Uint8List(64);
 
   final Map<int, CompleteResponse> responses = {};
+  int _connectionGen = 0;
+  bool _disconnected = false;
+  bool _disconnectNotified = false;
+  bool _socketInitialized = false;
+  bool _readingResponses = false;
+
+  bool get isDisconnected => _disconnected;
+
+  int get currentConnectionGeneration => _connectionGen;
+
+  void handleSocketClosedForGeneration(int generation, String reason) {
+    _handleTransportClosed(reason, generation: generation);
+  }
+
+  void _handleTransportClosed(String reason, {required int generation}) {
+    if (generation != _connectionGen) {
+      // Stale callback from an older socket must never affect a newer connection.
+      return;
+    }
+    _disconnected = true;
+    if (responses.isNotEmpty) {
+      final pending = List<CompleteResponse>.of(responses.values);
+      responses.clear();
+      final err = SmbIOException(reason);
+      for (final entry in pending) {
+        if (!entry.completer.isCompleted) {
+          entry.completer.completeError(err);
+        }
+      }
+    }
+    if (!_disconnectNotified) {
+      _disconnectNotified = true;
+      onDisconnect?.call(this);
+    }
+  }
 
   SmbTransport(
     this.config,
@@ -85,9 +120,17 @@ class SmbTransport {
     if (config.debugPrint) {
       print("Smb transport close called");
     }
-    await _inp.close();
-    // await _out.close();
-    await _socket.close();
+    final gen = _connectionGen;
+    _handleTransportClosed("SMB transport closed", generation: gen);
+    if (_socketInitialized) {
+      _socketInitialized = false;
+      try {
+        await _inp.close();
+      } catch (_) {}
+      try {
+        await _socket.close();
+      } catch (_) {}
+    }
   }
 
   SmbNegotiationResponse? getNegotiatedResponse() => _negotiated;
@@ -139,35 +182,75 @@ class SmbTransport {
     if (config.debugPrint) {
       print("SmbTransport was disconnect call");
     }
-    await _socket.close();
+    final gen = _connectionGen;
+    _negotiated = null;
+    _smb2 = false;
+    _handleTransportClosed("SMB transport disconnected", generation: gen);
+    if (_socketInitialized) {
+      _socketInitialized = false;
+      try {
+        await _inp.close();
+      } catch (_) {}
+      try {
+        if (hard) {
+          _socket.destroy();
+        } else {
+          await _socket.close();
+        }
+      } catch (_) {}
+    }
     return true;
   }
 
-  void onListenReader() async {
-    if (responses.isNotEmpty) {
-      var key = await _peekKey();
-      while (key != null) {
-        var completer = responses.remove(key);
-        if (completer != null) {
-          await _doRecv(completer.response);
-          completer.response.setReceived();
-          // bool isAsync = completer.response is ServerMessageBlock2 &&
-          //     (completer.response as ServerMessageBlock2).async;
-          if (completer.response.isReceived()) {
-            // print("Success complete response $key");
-            completer.completer.complete(completer.response);
-          } else {
-            responses[key] = completer;
-            // print("Recvd async");
+  void onListenReader() {
+    if (_readingResponses) return;
+    _drainIncomingResponses(_connectionGen);
+  }
+
+  Future<void> _drainIncomingResponses(int gen) async {
+    if (_readingResponses) return;
+    _readingResponses = true;
+    CompleteResponse? activeEntry;
+    try {
+      while (!_disconnected &&
+          gen == _connectionGen &&
+          responses.isNotEmpty &&
+          _inp.available() > 0) {
+        final key = await _peekKey();
+        if (key == null || gen != _connectionGen) {
+          break;
+        }
+        final entry = responses.remove(key);
+        if (entry != null) {
+          activeEntry = entry;
+          await _doRecv(entry.response);
+          entry.response.setReceived();
+          activeEntry = null;
+          if (entry.response.isReceived()) {
+            if (!entry.completer.isCompleted) {
+              entry.completer.complete(entry.response);
+            }
+          } else if (!_disconnected && gen == _connectionGen) {
+            responses[key] = entry;
+          } else if (!entry.completer.isCompleted) {
+            entry.completer.completeError(
+              SmbIOException("SMB socket disconnected"),
+            );
           }
         } else {
-          print("Error complete response $key");
-        }
-        key = null;
-        if (responses.isNotEmpty && _inp.available() > 0) {
-          key = await _peekKey();
+          if (config.debugPrint) {
+            print("Error complete response $key");
+          }
         }
       }
+    } catch (e) {
+      final err = e is Exception ? e : SmbIOException("SMB read error: $e");
+      if (activeEntry != null && !activeEntry.completer.isCompleted) {
+        activeEntry.completer.completeError(err);
+      }
+      _handleTransportClosed("SMB read failed: $e", generation: gen);
+    } finally {
+      _readingResponses = false;
     }
   }
 
@@ -185,17 +268,28 @@ class SmbTransport {
       }
       var socket = await Socket.connect(host, _port,
           timeout: Duration(milliseconds: config.soTimeout));
+      final gen = ++_connectionGen;
       _socket = socket;
+      _socketInitialized = true;
+      _disconnected = false;
+      _disconnectNotified = false;
       // ignore: unawaited_futures
-      socket.done.then((e) {
+      socket.done.then((_) {
         if (config.debugPrint) {
           print("Smb socket diconnected from done");
         }
-        onDisconnect?.call(this);
+        _handleTransportClosed("SMB socket disconnected", generation: gen);
+      }, onError: (_) {
+        _handleTransportClosed("SMB socket error", generation: gen);
       });
 
-      _inp = SocketReader2(socket, onListenReader,
-          debugPrint: config.debugPrintLowLevel);
+      _inp = SocketReader2(
+        socket,
+        onListenReader,
+        debugPrint: config.debugPrintLowLevel,
+        onClosed: () =>
+            _handleTransportClosed("SMB socket closed", generation: gen),
+      );
       _out = SocketWriter(socket, debugPrint: config.debugPrintLowLevel);
     }
 
@@ -638,23 +732,54 @@ class SmbTransport {
       response.reset();
       _negotiated?.setupRequest(request);
 
-      for (var i = 0; i < 5; i++) {
-        await doSend(request, params);
+      if (_disconnected) {
+        throw SmbIOException("SMB socket disconnected");
+      }
 
-        if (params?.contains(RequestParam.RETAIN_PAYLOAD) == true) {
-          response.setRetainPayload();
+      if (params?.contains(RequestParam.RETAIN_PAYLOAD) == true) {
+        response.setRetainPayload();
+      }
+      _assignMessageIds(request);
+      final key = request.getMid();
+
+      for (var i = 0; i < 5; i++) {
+        if (_disconnected) {
+          throw SmbIOException("SMB socket disconnected");
+        }
+        final completer = Completer<CommonServerMessageBlockResponse>();
+        responses[key] = (response: response, completer: completer);
+
+        try {
+          await doSend(request, params);
+        } catch (_) {
+          if (identical(responses[key]?.completer, completer)) {
+            responses.remove(key);
+          }
+          completer.future.ignore();
+          rethrow;
         }
 
         try {
-          var resp = await waitResponse(request.getMid(), response);
+          var resp = await completer.future.timeout(waitResponseTimeout);
           if (config.debugPrint) {
             print("Recv $resp");
           }
           return resp as T;
         } on TimeoutException catch (_) {
+          if (identical(responses[key]?.completer, completer)) {
+            responses.remove(key);
+          }
+          if (_disconnected) {
+            throw SmbIOException("SMB socket disconnected");
+          }
           if (config.debugPrint) {
             print("SmbTransport sent TimeoutException $i");
           }
+        } catch (_) {
+          if (identical(responses[key]?.completer, completer)) {
+            responses.remove(key);
+          }
+          rethrow;
         }
       }
       throw SmbException("SmbTransport cant send request: $request");
@@ -665,9 +790,7 @@ class SmbTransport {
 
   AtomicInteger nextMessageId = AtomicInteger(2);
 
-  @protected
-  Future<void> doSend(CommonServerMessageBlockRequest request,
-      [Set<RequestParam>? params]) async {
+  void _assignMessageIds(CommonServerMessageBlockRequest request) {
     CommonServerMessageBlockRequest? chain = request;
     while (chain != null) {
       if (chain.getMid() == 0) {
@@ -675,6 +798,12 @@ class SmbTransport {
       }
       chain = chain.getNext();
     }
+  }
+
+  @protected
+  Future<void> doSend(CommonServerMessageBlockRequest request,
+      [Set<RequestParam>? params]) async {
+    _assignMessageIds(request);
 
     int reqCredits = 1;
     if (request.getCreditCost() == 0) {
@@ -696,8 +825,17 @@ class SmbTransport {
       //
       // For some reason this can sometimes get broken up into another
       // "NBSS Continuation Message" frame according to WireShark
-      _out.write(buffer, 0, 4 + n);
-      await _out.flush();
+      if (_disconnected) {
+        throw SmbIOException("SMB socket disconnected");
+      }
+      final gen = _connectionGen;
+      try {
+        _out.write(buffer, 0, 4 + n);
+        await _out.flush();
+      } catch (e) {
+        _handleTransportClosed("SMB socket write failed: $e", generation: gen);
+        throw SmbIOException("SMB socket write failed: $e");
+      }
     } finally {
       getBufferCache().releaseBuffer(buffer);
     }
@@ -712,9 +850,18 @@ class SmbTransport {
     int key,
     CommonServerMessageBlockResponse response,
   ) async {
+    if (_disconnected) {
+      throw SmbIOException("SMB socket disconnected");
+    }
     Completer<CommonServerMessageBlockResponse> completer = Completer();
     responses[key] = (response: response, completer: completer);
-    return completer.future.timeout(waitResponseTimeout);
+    try {
+      return await completer.future.timeout(waitResponseTimeout);
+    } finally {
+      if (identical(responses[key]?.completer, completer)) {
+        responses.remove(key);
+      }
+    }
   }
 
   @protected
