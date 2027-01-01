@@ -6,18 +6,23 @@ Handshake protocol (schemaVersion=2, fail-closed):
 1. XCUITest starts first and atomically writes `uitest_ready.json` containing
    `schemaVersion=2`, `runNonce`, `bundleId`, `expectedCycles`, and `readyEpochMs`.
 2. Flutter integration test waits for `uitest_ready.json` (validating schemaVersion
-   and runNonce) BEFORE starting playback & issuing `request_bg_<cycle>.json`,
-   eliminating the 23-29s XCUITest cold-start skew that let the 25s video hit EOF
-   before Home was pressed (`d59f459` attempt 2 jobs 164598974252/164598974408).
+   and runNonce, and aborting immediately if `uitest_failed.json` appears) BEFORE
+   starting playback & issuing `request_bg_<cycle>.json`.
 3. On each `request_bg_<cycle>.json`, XCUITest validates schemaVersion, runNonce,
    freshness (`requestedEpochMs >= readyEpochMs` and age <= `max_request_age_ms`),
    presses real `XCUIDevice.shared.press(.home)`, asserts SpringBoard enters
-   `.runningForeground`, AND asserts the target app actually transitions to
-   background (`XCUIApplication.State.runningBackground == 3` or
-   `.runningBackgroundSuspended == 2`, NEVER `.runningForeground == 4`).
-4. Host thread captures real `xcrun simctl io <udid> screenshot` during background.
-5. After `hold_bg_sec`, XCUITest calls `app.activate()`, asserts `.runningForeground`,
-   and atomically writes `done_fg_<cycle>.json` with exact timestamps.
+   `.runningForeground`, AND waits via Apple's official XCTest `app.wait(for:timeout:)`
+   under a single unified background-transition deadline (`bgStateTimeoutSec`) for
+   real background state (`runningBackgroundSuspended == 2` or
+   `runningBackground == 3`, NEVER accepting `.runningForeground == 4`).
+4. On any error/assertion failure, a Swift `defer` block atomically writes
+   `uitest_failed.json` and calls `app.activate()` if the app is not in foreground
+   so Flutter fails fast instead of hanging suspended on SpringBoard.
+5. On the macOS host, `_run_uitest` runs `xcodebuild test-without-building` under
+   an external bounded watchdog (`--max-uitest-sec`) with process-group reaping;
+   if the sidecar hangs or exits non-zero without writing `uitest_failed.json`,
+   the host writes `uitest_failed.json` atomically and wakes the app via `simctl`
+   so Flutter fails fast.
 """
 
 from __future__ import annotations
@@ -26,15 +31,18 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 PROTOCOL_SCHEMA_VERSION = 2
 VALID_BACKGROUND_APP_STATES = (2, 3)  # runningBackgroundSuspended=2, runningBackground=3
 DEFAULT_MAX_REQUEST_TO_HOME_MS = 8000
+DEFAULT_BG_STATE_TIMEOUT_SEC = 8.0
+DEFAULT_MAX_UITEST_SEC = 210.0
 
 
 def render_lifecycle_uitest_swift(
@@ -45,6 +53,7 @@ def render_lifecycle_uitest_swift(
     expected_cycles: int,
     hold_bg_sec: float = 2.5,
     max_request_age_ms: int = DEFAULT_MAX_REQUEST_TO_HOME_MS,
+    bg_state_timeout_sec: float = DEFAULT_BG_STATE_TIMEOUT_SEC,
 ) -> str:
     if expected_cycles < 1 or expected_cycles > 10:
         raise ValueError(f"expected_cycles must be in [1, 10], got {expected_cycles}")
@@ -54,6 +63,10 @@ def render_lifecycle_uitest_swift(
         raise ValueError("run_nonce must be non-empty")
     if max_request_age_ms < 500:
         raise ValueError(f"max_request_age_ms too small: {max_request_age_ms}")
+    if bg_state_timeout_sec < 1.0 or bg_state_timeout_sec > 15.0:
+        raise ValueError(
+            f"bg_state_timeout_sec must be in [1.0, 15.0], got {bg_state_timeout_sec}"
+        )
     escaped_bundle = bundle_id.replace("\\", "\\\\").replace('"', '\\"')
     escaped_dir = sync_dir.replace("\\", "\\\\").replace('"', '\\"')
     escaped_nonce = run_nonce.replace("\\", "\\\\").replace('"', '\\"')
@@ -77,6 +90,29 @@ final class Issue353LifecycleUITests: XCTestCase {{
     try data.write(to: URL(fileURLWithPath: path), options: .atomic)
   }}
 
+  /// Uses official XCTest `app.wait(for:timeout:)` under one strict unified
+  /// deadline (no tight `app.state` polling loop). Accepts ONLY real background
+  /// states `.runningBackgroundSuspended` (2) or `.runningBackground` (3).
+  private func waitForRealBackgroundState(
+    app: XCUIApplication,
+    totalBudgetSec: TimeInterval
+  ) -> Int {{
+    let deadline = Date().addingTimeInterval(totalBudgetSec)
+    let firstSlice = min(totalBudgetSec * 0.65, max(0.5, deadline.timeIntervalSinceNow))
+    if app.wait(for: .runningBackgroundSuspended, timeout: firstSlice) {{
+      return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
+    }}
+    let rem1 = deadline.timeIntervalSinceNow
+    if rem1 > 0.2, app.wait(for: .runningBackground, timeout: rem1) {{
+      return Int(XCUIApplication.State.runningBackground.rawValue)
+    }}
+    let rem2 = deadline.timeIntervalSinceNow
+    if rem2 > 0.2, app.wait(for: .runningBackgroundSuspended, timeout: rem2) {{
+      return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
+    }}
+    return Int(app.state.rawValue)
+  }}
+
   func testDriveRealSpringBoardBackgroundResumeCycles() throws {{
     let schemaVersion = {PROTOCOL_SCHEMA_VERSION}
     let bundleId = "{escaped_bundle}"
@@ -85,12 +121,44 @@ final class Issue353LifecycleUITests: XCTestCase {{
     let expectedCycles = {expected_cycles}
     let holdBgSec: TimeInterval = {hold_bg_sec:.2f}
     let maxRequestAgeMs: Int64 = {max_request_age_ms}
+    let bgStateTimeoutSec: TimeInterval = {bg_state_timeout_sec:.2f}
     let fm = FileManager.default
     try fm.createDirectory(atPath: syncDir, withIntermediateDirectories: true)
 
     let app = XCUIApplication(bundleIdentifier: bundleId)
     let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     var records: [[String: Any]] = []
+    var completedAllCycles = false
+    var currentCycle = 0
+    var failureReason = "uitest_aborted_before_completion"
+    var lastObservedAppStateRaw = -1
+    let failedPath = "\\(syncDir)/uitest_failed.json"
+
+    defer {{
+      if !completedAllCycles {{
+        let failPayload: [String: Any] = [
+          "schemaVersion": schemaVersion,
+          "runNonce": expectedNonce,
+          "bundleId": bundleId,
+          "cycle": currentCycle,
+          "reason": failureReason,
+          "appStateRaw": lastObservedAppStateRaw,
+          "failedEpochMs": nowEpochMs(),
+        ]
+        try? writeJsonAtomically(failPayload, to: failedPath)
+        print("[OS_353_UITEST] FAIL_FAST cycle=\\(currentCycle) reason=\\(failureReason) appStateRaw=\\(lastObservedAppStateRaw)")
+        if app.state != .runningForeground {{
+          app.activate()
+          _ = app.wait(for: .runningForeground, timeout: 5)
+        }}
+      }}
+    }}
+
+    func failAndReturn(_ reason: String, appStateRaw: Int = -1) {{
+      failureReason = reason
+      lastObservedAppStateRaw = appStateRaw
+      XCTFail("[OS_353_UITEST] \\(reason)")
+    }}
 
     // Atomic readiness handshake so Flutter never starts playback or writes
     // request_bg_1 before XCUITest is actively polling.
@@ -106,73 +174,70 @@ final class Issue353LifecycleUITests: XCTestCase {{
     print("[OS_353_UITEST] READY schema=\\(schemaVersion) nonce=\\(expectedNonce) readyEpochMs=\\(readyEpochMs)")
 
     for cycle in 1...expectedCycles {{
+      currentCycle = cycle
       let reqPath = "\\(syncDir)/request_bg_\\(cycle).json"
       let inBgPath = "\\(syncDir)/in_bg_\\(cycle).json"
       let donePath = "\\(syncDir)/done_fg_\\(cycle).json"
 
-      let deadline = Date().addingTimeInterval(120)
-      while !fm.fileExists(atPath: reqPath) && Date() < deadline {{
+      let reqDeadline = Date().addingTimeInterval(120)
+      while !fm.fileExists(atPath: reqPath) && Date() < reqDeadline {{
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
       }}
-      XCTAssertTrue(
-        fm.fileExists(atPath: reqPath),
-        "[OS_353_UITEST] Timed out waiting for \\(reqPath)"
-      )
+      guard fm.fileExists(atPath: reqPath) else {{
+        failAndReturn("cycle=\\(cycle) timed out waiting for \\(reqPath)")
+        return
+      }}
 
       let reqData = try Data(contentsOf: URL(fileURLWithPath: reqPath))
       guard let reqObj = try JSONSerialization.jsonObject(with: reqData) as? [String: Any] else {{
-        XCTFail("[OS_353_UITEST] cycle=\\(cycle) malformed JSON in \\(reqPath)")
+        failAndReturn("cycle=\\(cycle) malformed JSON in \\(reqPath)")
         return
       }}
       let reqSchema = (reqObj["schemaVersion"] as? NSNumber)?.intValue ?? -1
       let reqNonce = (reqObj["runNonce"] as? String) ?? ""
       let requestedEpochMs = (reqObj["requestedEpochMs"] as? NSNumber)?.int64Value ?? 0
-      XCTAssertEqual(
-        reqSchema,
-        schemaVersion,
-        "[OS_353_UITEST] cycle=\\(cycle) schemaVersion mismatch: \\(reqSchema) != \\(schemaVersion)"
-      )
-      XCTAssertEqual(
-        reqNonce,
-        expectedNonce,
-        "[OS_353_UITEST] cycle=\\(cycle) runNonce mismatch: \\(reqNonce) != \\(expectedNonce)"
-      )
-      XCTAssertGreaterThanOrEqual(
-        requestedEpochMs,
-        readyEpochMs,
-        "[OS_353_UITEST] cycle=\\(cycle) stale request predating uitest_ready (\\(requestedEpochMs) < \\(readyEpochMs))"
-      )
+      if reqSchema != schemaVersion {{
+        failAndReturn("cycle=\\(cycle) schemaVersion mismatch: \\(reqSchema) != \\(schemaVersion)")
+        return
+      }}
+      if reqNonce != expectedNonce {{
+        failAndReturn("cycle=\\(cycle) runNonce mismatch: \\(reqNonce) != \\(expectedNonce)")
+        return
+      }}
+      if requestedEpochMs < readyEpochMs {{
+        failAndReturn("cycle=\\(cycle) stale request predating uitest_ready (\\(requestedEpochMs) < \\(readyEpochMs))")
+        return
+      }}
 
       let homePressedEpochMs = nowEpochMs()
       let requestToHomeMs = homePressedEpochMs - requestedEpochMs
-      XCTAssertLessThanOrEqual(
-        requestToHomeMs,
-        maxRequestAgeMs,
-        "[OS_353_UITEST] cycle=\\(cycle) request->Home lag \\(requestToHomeMs)ms exceeded \\(maxRequestAgeMs)ms"
-      )
+      if requestToHomeMs > maxRequestAgeMs {{
+        failAndReturn("cycle=\\(cycle) request->Home lag \\(requestToHomeMs)ms exceeded \\(maxRequestAgeMs)ms")
+        return
+      }}
       print("[OS_353_UITEST] cycle=\\(cycle) requestToHomeMs=\\(requestToHomeMs) -> pressing real Home")
 
-      // Real iOS Simulator SpringBoard Home transition.
+      // Real iOS Simulator SpringBoard Home transition under ONE unified budget.
+      let transitionDeadline = Date().addingTimeInterval(bgStateTimeoutSec)
       XCUIDevice.shared.press(.home)
-      let sbForeground = springboard.wait(for: .runningForeground, timeout: 12)
-      XCTAssertTrue(
-        sbForeground,
-        "[OS_353_UITEST] cycle=\\(cycle) SpringBoard did not enter runningForeground"
-      )
-
-      // Strictly require the target app to leave runningForeground (4) and enter
-      // real background state: runningBackground (3) or runningBackgroundSuspended (2).
-      let bgDeadline = Date().addingTimeInterval(8.0)
-      var appStateInBg = app.state.rawValue
-      while appStateInBg != 2 && appStateInBg != 3 && Date() < bgDeadline {{
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        appStateInBg = app.state.rawValue
+      let sbBudget = max(1.0, transitionDeadline.timeIntervalSinceNow)
+      let sbForeground = springboard.wait(for: .runningForeground, timeout: sbBudget)
+      if !sbForeground {{
+        failAndReturn("cycle=\\(cycle) SpringBoard did not enter runningForeground within \\(bgStateTimeoutSec)s")
+        return
       }}
+
+      let remForBg = max(0.5, transitionDeadline.timeIntervalSinceNow)
+      let appStateInBg = waitForRealBackgroundState(app: app, totalBudgetSec: remForBg)
       let bgEnteredEpochMs = nowEpochMs()
-      XCTAssertTrue(
-        appStateInBg == 2 || appStateInBg == 3,
-        "[OS_353_UITEST] cycle=\\(cycle) app did not enter background state (expected raw 2 or 3, got \\(appStateInBg))"
-      )
+      lastObservedAppStateRaw = appStateInBg
+      if appStateInBg != 2 && appStateInBg != 3 {{
+        failAndReturn(
+          "cycle=\\(cycle) app did not enter background state (expected raw 2 or 3, got \\(appStateInBg))",
+          appStateRaw: appStateInBg
+        )
+        return
+      }}
 
       try writeJsonAtomically([
         "schemaVersion": schemaVersion,
@@ -189,12 +254,12 @@ final class Issue353LifecycleUITests: XCTestCase {{
 
       // Real iOS Simulator foreground activation.
       app.activate()
-      let appForeground = app.wait(for: .runningForeground, timeout: 15)
+      let appForeground = app.wait(for: .runningForeground, timeout: 12)
       let fgReturnedEpochMs = nowEpochMs()
-      XCTAssertTrue(
-        appForeground,
-        "[OS_353_UITEST] cycle=\\(cycle) App did not return to runningForeground"
-      )
+      if !appForeground {{
+        failAndReturn("cycle=\\(cycle) App did not return to runningForeground", appStateRaw: Int(app.state.rawValue))
+        return
+      }}
 
       let cycleRec: [String: Any] = [
         "schemaVersion": schemaVersion,
@@ -225,6 +290,7 @@ final class Issue353LifecycleUITests: XCTestCase {{
       "realSpringBoardHomePressed": true,
       "cycles": records,
     ], to: "\\(syncDir)/os_lifecycle_uitest_summary.json")
+    completedAllCycles = true
     print("[OS_353_UITEST] SUMMARY status=PASS cycles=\\(records.count)")
   }}
 }}
@@ -414,7 +480,7 @@ def render_lifecycle_uitest_pbxproj() -> str:
 \t\t\tisa = XCConfigurationList;
 \t\t\tbuildConfigurations = (
 \t\t\t\tBB0000100000000000000003 /* Debug */,
-\t\t\t\tBB00001000000000000004 /* Release */,
+\t\t\t\tBB0000100000000000000004 /* Release */,
 \t\t\t);
 \t\t\tdefaultConfigurationIsVisible = 0;
 \t\t\tdefaultConfigurationName = Debug;
@@ -482,6 +548,7 @@ def write_lifecycle_uitest_project(
     expected_cycles: int,
     hold_bg_sec: float = 2.5,
     max_request_age_ms: int = DEFAULT_MAX_REQUEST_TO_HOME_MS,
+    bg_state_timeout_sec: float = DEFAULT_BG_STATE_TIMEOUT_SEC,
 ) -> Path:
     proj_dir = root_dir / "Issue353LifecycleHelper.xcodeproj"
     schemes_dir = proj_dir / "xcshareddata" / "xcschemes"
@@ -502,6 +569,7 @@ def write_lifecycle_uitest_project(
             expected_cycles=expected_cycles,
             hold_bg_sec=hold_bg_sec,
             max_request_age_ms=max_request_age_ms,
+            bg_state_timeout_sec=bg_state_timeout_sec,
         ),
         encoding="utf-8",
         newline="\n",
@@ -517,6 +585,114 @@ def find_xctestrun(derived_data: Path) -> Path:
     return matches[0]
 
 
+def write_failure_marker_atomically(
+    *,
+    sync_dir: Path,
+    run_nonce: str,
+    reason: str,
+    bundle_id: str = "app.echospeak.echoApp",
+    cycle: int = 0,
+    app_state_raw: int = -1,
+    overwrite: bool = False,
+) -> Path:
+    sync_dir.mkdir(parents=True, exist_ok=True)
+    target = sync_dir / "uitest_failed.json"
+    if target.is_file() and not overwrite:
+        return target
+    payload = {
+        "schemaVersion": PROTOCOL_SCHEMA_VERSION,
+        "runNonce": run_nonce,
+        "bundleId": bundle_id,
+        "cycle": cycle,
+        "reason": reason,
+        "appStateRaw": app_state_raw,
+        "failedEpochMs": int(time.time() * 1000),
+    }
+    tmp = sync_dir / f".uitest_failed.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def run_bounded_sidecar_command(
+    cmd: Sequence[str],
+    *,
+    timeout_sec: float,
+    grace_sec: float = 5.0,
+    sync_dir: Path,
+    run_nonce: str,
+    bundle_id: str = "app.echospeak.echoApp",
+    on_failure_wake: Optional[Callable[[], None]] = None,
+) -> Dict[str, Any]:
+    """Run sidecar command with an external bounded watchdog & fail-fast marker."""
+    if timeout_sec <= 0:
+        raise ValueError(f"timeout_sec must be > 0, got {timeout_sec}")
+    popen_kwargs: Dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    t0 = time.monotonic()
+    proc = subprocess.Popen(list(cmd), **popen_kwargs)
+    timed_out = False
+    stdout_text = ""
+    try:
+        stdout_text, _ = proc.communicate(timeout=timeout_sec)
+        rc = int(proc.returncode if proc.returncode is not None else 1)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.terminate()
+        try:
+            stdout_text, _ = proc.communicate(timeout=grace_sec)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
+            stdout_text, _ = proc.communicate()
+        rc = 124
+    elapsed = time.monotonic() - t0
+
+    if timed_out or rc != 0:
+        reason = (
+            f"external_host_watchdog_timeout_after_{timeout_sec:.1f}s"
+            if timed_out
+            else f"uitest_exited_rc_{rc}"
+        )
+        write_failure_marker_atomically(
+            sync_dir=sync_dir,
+            run_nonce=run_nonce,
+            bundle_id=bundle_id,
+            reason=reason,
+            overwrite=False,
+        )
+        if on_failure_wake is not None:
+            try:
+                on_failure_wake()
+            except Exception:
+                pass
+
+    return {
+        "returncode": rc,
+        "timed_out": timed_out,
+        "elapsed_sec": round(elapsed, 3),
+        "stdout": stdout_text or "",
+    }
+
+
 def verify_os_lifecycle_evidence(
     *,
     sync_dir: Path,
@@ -529,6 +705,15 @@ def verify_os_lifecycle_evidence(
     errors: List[str] = []
     if not expected_nonce.strip():
         errors.append("expected_nonce must be non-empty")
+
+    failed_path = sync_dir / "uitest_failed.json"
+    failed_marker: Optional[Dict[str, Any]] = None
+    if failed_path.is_file():
+        try:
+            failed_marker = json.loads(failed_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            failed_marker = {"parseError": str(exc)}
+        errors.append(f"failure marker present ({failed_path.name}): {failed_marker}")
 
     ready_path = sync_dir / "uitest_ready.json"
     ready: Optional[Dict[str, Any]] = None
@@ -630,6 +815,7 @@ def verify_os_lifecycle_evidence(
     return {
         "verified": len(errors) == 0,
         "errors": errors,
+        "failed_marker": failed_marker,
         "ready": ready,
         "summary": summary,
         "host_bg_screenshots": host_shots,
@@ -649,6 +835,7 @@ def _build_uitest(args: argparse.Namespace) -> int:
         expected_cycles=args.expected_cycles,
         hold_bg_sec=args.hold_bg_sec,
         max_request_age_ms=args.max_request_to_home_ms,
+        bg_state_timeout_sec=args.bg_state_timeout_sec,
     )
     dd_path = out_dir / "DerivedData"
     cmd = [
@@ -735,23 +922,40 @@ def _run_uitest(args: argparse.Namespace) -> int:
         "-collect-test-diagnostics",
         "never",
     ]
-    t0 = time.monotonic()
+
+    def _wake_app_on_sidecar_failure() -> None:
+        # Best-effort wake so Flutter leaves background suspension and reads
+        # `uitest_failed.json` immediately instead of hanging until test timeout.
+        subprocess.run(
+            ["xcrun", "simctl", "launch", args.udid, args.bundle_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+
     try:
-        res = subprocess.run(
+        run_res = run_bounded_sidecar_command(
             cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+            timeout_sec=args.max_uitest_sec,
+            grace_sec=5.0,
+            sync_dir=sync_dir,
+            run_nonce=args.run_nonce,
+            bundle_id=args.bundle_id,
+            on_failure_wake=_wake_app_on_sidecar_failure,
         )
     finally:
         stop_event.set()
         shot_thread.join(timeout=5.0)
 
-    elapsed = time.monotonic() - t0
-    out_text = res.stdout or ""
+    out_text = str(run_res["stdout"])
     if args.log_path:
         Path(args.log_path).write_text(out_text, encoding="utf-8", errors="replace")
-    print(f"[OS_353_RUN] rc={res.returncode} sec={elapsed:.2f}", flush=True)
+    print(
+        f"[OS_353_RUN] rc={run_res['returncode']} timed_out={run_res['timed_out']} "
+        f"sec={run_res['elapsed_sec']:.2f}",
+        flush=True,
+    )
     for line in out_text.splitlines():
         if any(
             tok in line
@@ -764,9 +968,9 @@ def _run_uitest(args: argparse.Namespace) -> int:
             )
         ):
             print(line, flush=True)
-    if res.returncode != 0:
+    if run_res["returncode"] != 0:
         print("\n".join(out_text.splitlines()[-50:]), flush=True)
-        return res.returncode
+        return int(run_res["returncode"])
 
     ver = verify_os_lifecycle_evidence(
         sync_dir=sync_dir,
@@ -795,10 +999,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         type=int,
         default=DEFAULT_MAX_REQUEST_TO_HOME_MS,
     )
+    p_build.add_argument(
+        "--bg-state-timeout-sec",
+        type=float,
+        default=DEFAULT_BG_STATE_TIMEOUT_SEC,
+    )
 
     p_run = sub.add_parser("run-uitest")
     p_run.add_argument("--built-dir", required=True)
     p_run.add_argument("--udid", required=True)
+    p_run.add_argument("--bundle-id", default="app.echospeak.echoApp")
     p_run.add_argument("--sync-dir", required=True)
     p_run.add_argument("--run-nonce", required=True)
     p_run.add_argument("--expected-cycles", type=int, default=5)
@@ -806,6 +1016,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--max-request-to-home-ms",
         type=int,
         default=DEFAULT_MAX_REQUEST_TO_HOME_MS,
+    )
+    p_run.add_argument(
+        "--max-uitest-sec",
+        type=float,
+        default=DEFAULT_MAX_UITEST_SEC,
     )
     p_run.add_argument("--log-path", default="")
 

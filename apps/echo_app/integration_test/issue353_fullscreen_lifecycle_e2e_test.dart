@@ -470,6 +470,18 @@ void main() {
       var osReadyEpochMs = 0;
       final osCycleTraces = <Map<String, Object?>>[];
 
+      void checkOsUitestFailedMarker(String stageLabel) {
+        if (!useRealOsLifecycle) return;
+        final failedFile = File('$_osSyncDirPath${sep}uitest_failed.json');
+        if (failedFile.existsSync()) {
+          final raw = failedFile.readAsStringSync().trim();
+          fail(
+            'Real SpringBoard XCUITest sidecar failed during $stageLabel '
+            '(${failedFile.path}): $raw',
+          );
+        }
+      }
+
       // Wait for XCUITest atomic readiness marker BEFORE opening/playing media
       // so XCUITest cold-start never consumes the 25s media duration before Home.
       Future<void> waitForOsUitestReady() async {
@@ -483,8 +495,10 @@ void main() {
         final readyFile = File('$_osSyncDirPath${sep}uitest_ready.json');
         final deadline = DateTime.now().add(const Duration(seconds: 90));
         while (!readyFile.existsSync() && DateTime.now().isBefore(deadline)) {
+          checkOsUitestFailedMarker('waitForOsUitestReady');
           await Future<void>.delayed(const Duration(milliseconds: 150));
         }
+        checkOsUitestFailedMarker('waitForOsUitestReady');
         expect(
           readyFile.existsSync(),
           isTrue,
@@ -610,8 +624,10 @@ void main() {
         final doneDeadline = DateTime.now().add(const Duration(seconds: 60));
         while (!doneFile.existsSync() &&
             DateTime.now().isBefore(doneDeadline)) {
+          checkOsUitestFailedMarker('cycle=$cycle($label)');
           await Future<void>.delayed(const Duration(milliseconds: 100));
         }
+        checkOsUitestFailedMarker('cycle=$cycle($label)');
         expect(
           doneFile.existsSync(),
           isTrue,

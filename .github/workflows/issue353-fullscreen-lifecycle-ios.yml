@@ -151,7 +151,8 @@ jobs:
             --run-nonce "$OS_RUN_NONCE" \
             --expected-cycles 5 \
             --hold-bg-sec 2.5 \
-            --max-request-to-home-ms 8000
+            --max-request-to-home-ms 8000 \
+            --bg-state-timeout-sec 8.0
           echo "OS_SYNC_DIR=$OS_SYNC_DIR" >> "$GITHUB_ENV"
           echo "OS_UITEST_DIR=$OS_UITEST_DIR" >> "$GITHUB_ENV"
           echo "OS_RUN_NONCE=$OS_RUN_NONCE" >> "$GITHUB_ENV"
@@ -339,10 +340,12 @@ jobs:
             run-uitest \
             --built-dir "$OS_UITEST_DIR" \
             --udid "$SIM_UDID" \
+            --bundle-id app.echospeak.echoApp \
             --sync-dir "$OS_SYNC_DIR" \
             --run-nonce "$OS_RUN_NONCE" \
             --expected-cycles 5 \
             --max-request-to-home-ms 8000 \
+            --max-uitest-sec 210 \
             --log-path "$OUT_DIR/os_lifecycle_uitest.log" \
             >"$OUT_DIR/os_lifecycle_driver.log" 2>&1 &
           UITEST_PID=$!
