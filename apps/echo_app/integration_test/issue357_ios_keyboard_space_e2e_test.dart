@@ -84,6 +84,12 @@ void main() {
     '#357 real iOS XCUITest software keyboard host tracks true active index, confirmed text, raw PlatformDispatcher viewInsets, backspace, and composing',
     timeout: const Timeout(Duration(minutes: 4)),
     (tester) async {
+      // IntegrationTestWidgetsFlutterBinding does not auto-enable platform
+      // semantics; XCUITest requires ensureSemantics() to see Flutter controls
+      // ('开始', TextField, etc.).
+      final semanticsHandle = tester.ensureSemantics();
+      addTearDown(semanticsHandle.dispose);
+
       const words = <String>[
         'welcome',
         'everyone',
