@@ -1173,7 +1173,16 @@ void main() {
       );
       expect(res.isOk, isTrue);
       final joined = diag.join('\n');
-      expect(joined, contains('align_sparse_win idx=0 reqStartMs=60000 actualStartMs=60000 firstPosMs=60020 bytes=1280000 pcmDurMs=40000 openMs=140 decodeMs=310 tracks=2 spans=2 cov=0.55'));
+      expect(
+        joined,
+        matches(
+          RegExp(
+            r'align_sparse_win idx=0 reqStartMs=60000 actualStartMs=60000 '
+            r'firstPosMs=60020 bytes=1280000 pcmDurMs=40000 openMs=140 '
+            r'decodeMs=310 vadMs=\d+ tracks=2 spans=2 cov=0\.55',
+          ),
+        ),
+      );
       expect(joined, contains('align_sparse_win idx=1 reqStartMs=150000 actualStartMs=150000 firstPosMs=150020'));
       expect(joined, isNot(contains('sample.mkv')));
     },

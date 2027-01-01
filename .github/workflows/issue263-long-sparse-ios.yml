@@ -7,6 +7,8 @@ on:
     paths:
       - 'packages/engine_subtitle/lib/src/audio_subtitle_aligner.dart'
       - 'packages/engine_subtitle/test/sparse_multi_anchor_aligner_test.dart'
+      - 'apps/echo_app/lib/src/silero_vad_runner.dart'
+      - 'apps/echo_app/lib/src/platform_audio_extractor.dart'
       - 'apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart'
       - 'tool/fixtures/build_long_sparse_fixture.py'
       - 'tool/ci/issue263_range_server.py'

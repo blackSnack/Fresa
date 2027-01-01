@@ -224,6 +224,14 @@ Future<File> ensureSileroVadModelFile({
   return modelFile;
 }
 
+/// Per-shard Silero VAD native stage breakdown (ms) for diagnostics.
+typedef SileroVadStageTimings = ({
+  int initMs,
+  int createMs,
+  int inferMs,
+  int freeMs,
+});
+
 /// Runs offline Silero VAD over a raw 16-bit signed little-endian mono PCM file
 /// inside one or more background [Isolate]s, streaming chunks so memory stays
 /// tiny even for multi-hour movies while supporting cooperative cancellation.
@@ -236,6 +244,7 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
   double threshold = 0.50,
   CancelToken? cancelToken,
   int? maxShards,
+  void Function(SileroVadStageTimings timings)? onStageTimings,
 }) async {
   if (cancelToken?.isCancelled ?? false) {
     return AudioSpeechEnvelope(frameMs: frameMs, levels: Uint8List(0));
@@ -277,9 +286,11 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
 
   final numThreads = shards.length > 1 ? 1 : 2;
   try {
-    final shardSpanLists = await Future.wait<List<AudioSpeechSpan>>(
+    final shardResults =
+        await Future.wait<({List<AudioSpeechSpan> spans, SileroVadStageTimings timings})>(
       shards.map(
-        (shard) => Isolate.run<List<AudioSpeechSpan>>(
+        (shard) =>
+            Isolate.run<({List<AudioSpeechSpan> spans, SileroVadStageTimings timings})>(
           () => _executeSileroVadShardSync(
             pcmPath: pcmPath,
             modelPath: modelPath,
@@ -293,6 +304,25 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
         ),
       ),
     );
+    if (onStageTimings != null && shardResults.isNotEmpty) {
+      var initMax = 0;
+      var createMax = 0;
+      var inferMax = 0;
+      var freeMax = 0;
+      for (final r in shardResults) {
+        if (r.timings.initMs > initMax) initMax = r.timings.initMs;
+        if (r.timings.createMs > createMax) createMax = r.timings.createMs;
+        if (r.timings.inferMs > inferMax) inferMax = r.timings.inferMs;
+        if (r.timings.freeMs > freeMax) freeMax = r.timings.freeMs;
+      }
+      onStageTimings((
+        initMs: initMax,
+        createMs: createMax,
+        inferMs: inferMax,
+        freeMs: freeMax,
+      ));
+    }
+    final shardSpanLists = shardResults.map((r) => r.spans).toList(growable: false);
     if (cancelToken?.isCancelled ?? false) {
       return AudioSpeechEnvelope(frameMs: frameMs, levels: Uint8List(0));
     }
@@ -334,7 +364,7 @@ Future<AudioSpeechEnvelope> runSileroVadOnPcm16File({
   }
 }
 
-List<AudioSpeechSpan> _executeSileroVadShardSync({
+({List<AudioSpeechSpan> spans, SileroVadStageTimings timings}) _executeSileroVadShardSync({
   required String pcmPath,
   required String modelPath,
   required bool isWindows,
@@ -344,16 +374,18 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
   required SileroVadShard shard,
   String? cancelSentinelPath,
 }) {
+  const zeroTimings = (initMs: 0, createMs: 0, inferMs: 0, freeMs: 0);
   final file = File(pcmPath);
   if (!file.existsSync() || shard.readEndSample <= shard.readStartSample) {
-    return const <AudioSpeechSpan>[];
+    return (spans: const <AudioSpeechSpan>[], timings: zeroTimings);
   }
   final cancelFile =
       cancelSentinelPath == null ? null : File(cancelSentinelPath);
   if (cancelFile != null && cancelFile.existsSync()) {
-    return const <AudioSpeechSpan>[];
+    return (spans: const <AudioSpeechSpan>[], timings: zeroTimings);
   }
 
+  final initSw = Stopwatch()..start();
   if (isWindows) {
     // Preload the bundled onnxruntime.dll (1.28.2) from the executable folder
     // before sherpa-onnx-c-api.dll loads so Windows 11's older
@@ -365,7 +397,9 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
     }
   }
   sherpa.initBindings();
+  initSw.stop();
   const windowSize = kSileroVadWindowSize;
+  final createSw = Stopwatch()..start();
   final config = sherpa.VadModelConfig(
     sileroVad: sherpa.SileroVadModelConfig(
       model: modelPath,
@@ -385,6 +419,7 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
     config: config,
     bufferSizeInSeconds: 60.0,
   );
+  createSw.stop();
   final spans = <AudioSpeechSpan>[];
   final coreStartMs = (shard.coreStartSample * 1000) ~/ sampleRate;
   final coreEndMs = (shard.coreEndSample * 1000) ~/ sampleRate;
@@ -406,6 +441,8 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
     }
   }
 
+  final inferSw = Stopwatch()..start();
+  var freeMs = 0;
   final raf = file.openSync(mode: FileMode.read);
   try {
     raf.setPositionSync(shard.readStartSample * 2);
@@ -422,7 +459,15 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
 
     while (remainingSamples > 0) {
       if (cancelFile != null && cancelFile.existsSync()) {
-        return const <AudioSpeechSpan>[];
+        return (
+          spans: const <AudioSpeechSpan>[],
+          timings: (
+            initMs: initSw.elapsedMilliseconds,
+            createMs: createSw.elapsedMilliseconds,
+            inferMs: inferSw.elapsedMilliseconds,
+            freeMs: freeMs,
+          ),
+        );
       }
       final toReadSamples = math.min<int>(readChunkSamples, remainingSamples);
       final bytesRead = raf.readIntoSync(rawBuf, 0, toReadSamples * 2);
@@ -435,10 +480,22 @@ List<AudioSpeechSpan> _executeSileroVadShardSync({
     stepper.flushRemainder();
     vad.flush();
     drainSegments();
+    inferSw.stop();
   } finally {
     raf.closeSync();
+    final freeSw = Stopwatch()..start();
     vad.free();
+    freeSw.stop();
+    freeMs = freeSw.elapsedMilliseconds;
   }
 
-  return spans;
+  return (
+    spans: spans,
+    timings: (
+      initMs: initSw.elapsedMilliseconds,
+      createMs: createSw.elapsedMilliseconds,
+      inferMs: inferSw.elapsedMilliseconds,
+      freeMs: freeMs,
+    ),
+  );
 }

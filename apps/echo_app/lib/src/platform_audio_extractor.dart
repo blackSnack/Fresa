@@ -577,6 +577,7 @@ final class PlatformAudioEnvelopeExtractor
     }) async {
       try {
         final vadSw = Stopwatch()..start();
+        SileroVadStageTimings? vadStages;
         final AudioSpeechEnvelope localEnv;
         if (customVad != null) {
           localEnv = await customVad(
@@ -593,6 +594,7 @@ final class PlatformAudioEnvelopeExtractor
             frameMs: frameMs,
             cancelToken: cancelToken,
             maxShards: 1,
+            onStageTimings: (t) => vadStages = t,
           );
         }
         vadSw.stop();
@@ -615,11 +617,16 @@ final class PlatformAudioEnvelopeExtractor
           speechSpans: shiftedSpans,
           isNeuralVad: localEnv.isNeuralVad || localEnv.speechSpans.isNotEmpty,
         );
+        final stageStr = vadStages == null
+            ? ''
+            : ' vadInitMs=${vadStages!.initMs} vadCreateMs=${vadStages!.createMs}'
+                ' vadInferMs=${vadStages!.inferMs} vadFreeMs=${vadStages!.freeMs}';
         _emitDiag(
           'align_sparse_win idx=$windowIndex reqStartMs=$requestedStartMs '
           'actualStartMs=$actualStartMs firstPosMs=$firstTimePosMs '
           'bytes=$decodedBytes pcmDurMs=$winDurationMs '
-          'openMs=$openMs decodeMs=$decodeMs vadMs=${vadSw.elapsedMilliseconds} '
+          'openMs=$openMs decodeMs=$decodeMs vadMs=${vadSw.elapsedMilliseconds}'
+          '$stageStr '
           'tracks=$audioTrackCount '
           'spans=${shiftedSpans.length} '
           'cov=${window.speechCoverageRatio.toStringAsFixed(2)}',
