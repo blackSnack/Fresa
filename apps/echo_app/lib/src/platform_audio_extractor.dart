@@ -148,6 +148,7 @@ final class PlatformAudioEnvelopeExtractor
     FfmpegPcm16Fallback? ffmpegFallback,
     LoopbackUriRefresher? loopbackUriRefresher,
     this.onDiagnostic,
+    this.vadNumThreadsOverride,
     Duration nativeCallTimeout = const Duration(minutes: 15),
     Duration cancelGraceTimeout = const Duration(seconds: 3),
   })  : _channel =
@@ -175,6 +176,7 @@ final class PlatformAudioEnvelopeExtractor
   final FfmpegPcm16Fallback? _ffmpegFallback;
   final LoopbackUriRefresher? _loopbackUriRefresher;
   final void Function(String event)? onDiagnostic;
+  final int? vadNumThreadsOverride;
   final Duration _nativeCallTimeout;
   final Duration _cancelGraceTimeout;
   static int _seq = 0;
@@ -594,6 +596,7 @@ final class PlatformAudioEnvelopeExtractor
             frameMs: frameMs,
             cancelToken: cancelToken,
             maxShards: 1,
+            numThreadsOverride: vadNumThreadsOverride,
             onStageTimings: (t) => vadStages = t,
           );
         }

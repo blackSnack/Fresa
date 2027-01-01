@@ -455,6 +455,9 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
   final Completer<void> completed = Completer<void>();
   AudioSpeechEnvelope? lastEnvelope;
   String? lastError;
+  Stopwatch? refSw;
+  int? extractStartMs;
+  int? extractDoneMs;
 
   @override
   Future<Result<AudioSpeechEnvelope, EchoError>> extractSpeechEnvelope({
@@ -470,6 +473,7 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   }) async {
+    extractStartMs ??= refSw?.elapsedMilliseconds;
     final res = await _inner.extractSpeechEnvelope(
       sourceUri: sourceUri,
       frameMs: frameMs,
@@ -483,6 +487,7 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
       cancelToken: cancelToken,
       onProgress: onProgress,
     );
+    extractDoneMs = refSw?.elapsedMilliseconds;
     if (res.isOk) {
       lastEnvelope = res.valueOrNull;
     } else {
@@ -495,6 +500,11 @@ final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
 
 Future<({
   int elapsedMs,
+  int extractStartMs,
+  int extractDoneMs,
+  int updateCbMs,
+  int uiIdleMs,
+  int settleDoneMs,
   AlignedSubtitleTrack? updatedTrack,
   List<String> diag,
   int rangeRequests,
@@ -512,11 +522,13 @@ Future<({
   required String audioTrackId,
   required Directory caseCacheDir,
   required Duration maxWait,
+  int? vadNumThreadsOverride,
 }) async {
   final diag = <String>[];
   final inner = PlatformAudioEnvelopeExtractor(
     cacheDirectory: caseCacheDir,
     onDiagnostic: diag.add,
+    vadNumThreadsOverride: vadNumThreadsOverride,
   );
   final extractor = _CapturingEnvelopeExtractor(inner);
   final facade = PlayerSubtitleTrackFacade(
@@ -533,6 +545,10 @@ Future<({
   final slotController = ValueNotifier<SubtitleSlot?>(SubtitleSlot.primaryTarget);
   AlignedSubtitleTrack? updated;
   final updateDone = Completer<void>();
+  int? updateCbMs;
+  int? uiIdleMs;
+  final sw = Stopwatch();
+  extractor.refSw = sw;
 
   final gen = await endpoint.resetCounters();
   final caseUri = endpoint.uriForGeneration(gen, caseTag: mediaId);
@@ -558,6 +574,7 @@ Future<({
               pickLocalSubtitle: () async => null,
               onTrackUpdated: (t) {
                 updated = t;
+                updateCbMs ??= sw.elapsedMilliseconds;
                 if (!updateDone.isCompleted) updateDone.complete();
               },
               sourceScheme: 'smb',
@@ -574,23 +591,42 @@ Future<({
     final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
     expect(alignBtn, findsOneWidget);
 
-    final sw = Stopwatch()..start();
+    sw.start();
     await tester.tap(alignBtn);
     // Allow real native async extraction + repository write-back + UI settle.
     final deadline = DateTime.now().add(maxWait);
     while (DateTime.now().isBefore(deadline)) {
       await tester.pump(const Duration(milliseconds: 50));
       final idle = find.byType(CircularProgressIndicator).evaluate().isEmpty;
+      if (idle && extractor.completed.isCompleted) {
+        uiIdleMs ??= sw.elapsedMilliseconds;
+      }
       if (updateDone.isCompleted || (extractor.completed.isCompleted && idle)) {
         break;
       }
     }
+    final preSettleMs = sw.elapsedMilliseconds;
     await tester.pumpAndSettle();
     sw.stop();
+    final settleDoneMs = sw.elapsedMilliseconds;
 
     final counters = await endpoint.readCounters();
+    // ignore: avoid_print
+    print(
+      '[E263_PHASES] media=$mediaId threads=${vadNumThreadsOverride ?? 1} '
+      'extStart=${extractor.extractStartMs ?? -1} '
+      'extDone=${extractor.extractDoneMs ?? -1} '
+      'updateCb=${updateCbMs ?? -1} '
+      'uiIdle=${uiIdleMs ?? preSettleMs} '
+      'preSettle=$preSettleMs settleDone=$settleDoneMs',
+    );
     return (
-      elapsedMs: sw.elapsedMilliseconds,
+      elapsedMs: settleDoneMs,
+      extractStartMs: extractor.extractStartMs ?? -1,
+      extractDoneMs: extractor.extractDoneMs ?? -1,
+      updateCbMs: updateCbMs ?? -1,
+      uiIdleMs: uiIdleMs ?? preSettleMs,
+      settleDoneMs: settleDoneMs,
       updatedTrack: updated,
       diag: diag,
       rangeRequests: counters.rangeRequests,
@@ -865,6 +901,85 @@ void main() {
         budgetMs: 15000,
         coldE2eShiftsMs: const <int>[12500, -18000],
       );
+    },
+  );
+
+  testWidgets(
+    '#263 1h same-runner ABBA numThreads=1 vs numThreads=2 comparison (fresh cache each)',
+    timeout: const Timeout(Duration(minutes: 4)),
+    skip: !has1h,
+    (tester) async {
+      final endpoint = await _openFixtureEndpoint(
+        tierLabel: '1h_abba',
+        mkvPath: _mkv1hPath,
+        manifestPath: _manifest1hPath,
+        mkvUrl: _mkv1hUrl,
+        manifestUrl: _manifest1hUrl,
+      );
+      final manifest = endpoint.manifest;
+      final durationMs = (manifest['durationMs'] as num).toInt();
+      final primaryTrackId = manifest['primaryTrackId'] as String;
+      final rawCues = manifest['cues'] as List<dynamic>;
+      final firstGroundCueStartMs =
+          (rawCues.first as Map<String, dynamic>)['startMs'] as int;
+      final tmpDir = await Directory.systemTemp.createTemp('echo_263_abba_');
+      final bundle = SqliteStorageBundle.open(
+        rootDir: tmpDir,
+        eventBus: DomainEventBus(),
+      );
+      await bundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.en);
+      try {
+        // True ABBA ordering on the exact same runner and exact same fixture bytes.
+        const order = <int>[1, 2, 2, 1];
+        String? baselineSpans;
+        for (var i = 0; i < order.length; i++) {
+          final threads = order[i];
+          final mediaId = await _importAndBind(
+            bundle: bundle,
+            title: '1h_abba_r${i}_t$threads',
+            sourceUri: '${endpoint.uri}?case=1h_abba_r${i}_t$threads',
+            durationMs: durationMs,
+            srtBytes: _buildSrtBytes(rawCues, shiftMs: 3600),
+          );
+          final res = await _runRealSheetAlign(
+            tester: tester,
+            bundle: bundle,
+            endpoint: endpoint,
+            mediaId: mediaId,
+            audioTrackId: primaryTrackId,
+            caseCacheDir: Directory('${tmpDir.path}${Platform.pathSeparator}vad_abba_$i'),
+            maxWait: const Duration(seconds: 45),
+            vadNumThreadsOverride: threads,
+          );
+          final snap = await bundle.subtitleSnapshot
+              .loadEffectiveSnapshot(StudyLibraryId.en, mediaId);
+          final errMs =
+              (snap.valueOrNull!.cues.first.startMs - firstGroundCueStartMs).abs();
+          final sig = res.envelope?.speechSpans
+                  .map((s) => '${s.startMs}-${s.endMs}')
+                  .join(',') ??
+              '';
+          baselineSpans ??= sig;
+          final winLogs = res.diag.where((e) => e.contains('align_sparse_win')).join(' | ');
+          // ignore: avoid_print
+          print(
+            '[E263_ABBA] round=$i threads=$threads '
+            'extStart=${res.extractStartMs} extDone=${res.extractDoneMs} '
+            'updateCb=${res.updateCbMs} uiIdle=${res.uiIdleMs} '
+            'settleDone=${res.settleDoneMs} errMs=$errMs '
+            'spanEq=${sig == baselineSpans} wins="$winLogs"',
+          );
+          expect(res.updatedTrack, isNotNull);
+          expect(errMs, lessThanOrEqualTo(250));
+          expect(sig, equals(baselineSpans));
+        }
+      } finally {
+        await endpoint.close();
+        await bundle.closeAll();
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      }
     },
   );
 
