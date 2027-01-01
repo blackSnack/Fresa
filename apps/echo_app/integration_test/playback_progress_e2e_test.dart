@@ -959,6 +959,332 @@ void main() {
         'smbResumed=$resumedSmbMs jaPos=${postRestartJa.lastPositionMs}',
       );
       expect(resumedSmbMs, greaterThanOrEqualTo(preRestartSmb.lastPositionMs - 1500));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpReal(tester, rounds: 4, delay: const Duration(milliseconds: 50));
+    },
+  );
+
+  testWidgets(
+    'Issue #353 real libmpv + MediaKitVideoSurfaceWidget fullscreen SMB background/foreground sync (playing resume, subtitle advance, bottom bar icon, and user-paused stay-paused)',
+    timeout: const Timeout(Duration(minutes: 3)),
+    (tester) async {
+      // ignore: avoid_print
+      print('[E2E_353] stage=start');
+      final videoBytes = await _loadSyntheticVideoBytes();
+      expect(videoBytes.length, greaterThan(1024));
+      // ignore: avoid_print
+      print('[E2E_353] stage=video_loaded bytes=${videoBytes.length}');
+
+      final tempDir =
+          Directory.systemTemp.createTempSync('echo_353_real_e2e_');
+      final sep = Platform.pathSeparator;
+      final storageRoot = Directory('${tempDir.path}${sep}storage')
+        ..createSync(recursive: true);
+
+      EchoCompositionRoot? root;
+      MediaKitEngineAdapter? transport;
+      addTearDown(() async {
+        await root?.dispose();
+        await transport?.dispose();
+        try {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
+      final seedBundle = SqliteStorageBundle.open(rootDir: storageRoot);
+      await seedBundle.globalStorage.setActiveLibraryId(StudyLibraryId.en);
+      await seedBundle.globalStorage.setSetting(
+        SettingsRepository.onboardingCompletedKey,
+        jsonEncode(true),
+      );
+      await seedBundle.globalStorage.setSetting(
+        SettingsRepository.coverAutoScrapeKey,
+        jsonEncode(false),
+      );
+      final connRes = await seedBundle.remoteConnections.saveConnection(
+        id: 'smb_conn_353_e2e',
+        protocol: VfsProtocol.smb,
+        name: 'Sim SMB 353',
+        endpointUrl: 'smb://127.0.0.1/share',
+      );
+      expect(connRes.isOk, isTrue, reason: '${connRes.errorOrNull}');
+      final smbRes = await seedBundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        const NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Issue353 SMB Fullscreen',
+          sourceScheme: MediaSourceScheme.smb,
+          sourceUri: 'smb://127.0.0.1/share/issue353.mkv',
+          sourceConnId: 'smb_conn_353_e2e',
+          durationMs: 0,
+        ),
+      );
+      expect(smbRes.isOk, isTrue, reason: '${smbRes.errorOrNull}');
+      final smbMediaId = smbRes.valueOrNull!.id;
+      await seedBundle.closeAll();
+
+      final hostOs = detectHostOperatingSystem();
+      final hostFormFactor =
+          await resolveHostDeviceFormFactor(osOverride: hostOs);
+      transport = MediaKitEngineAdapter();
+      final smbTransport = _LoopbackOnlySmbTransport(videoBytes);
+      final vfs = _BytesSmbVfsAdapter(videoBytes);
+      root = await bootstrapEchoCompositionRoot(
+        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
+          StudyLibraryId.en: _MinimalEnDict(),
+        },
+        storageRoot: storageRoot,
+        playbackTransport: transport,
+        smbTransport: smbTransport,
+        hostOs: hostOs,
+        hostFormFactor: hostFormFactor,
+        animateDictationBreathing: false,
+      );
+      root.container.read(playerBackgroundPlaybackProvider.notifier).state = true;
+
+      const srt353 = '''
+1
+00:00:00,000 --> 00:00:03,000
+CueZero Opening Subtitle
+
+2
+00:00:03,001 --> 00:00:07,000
+CueOne Midstream Subtitle
+
+3
+00:00:07,001 --> 00:01:00,000
+CueTwo Resumed Foreground Subtitle
+''';
+      final subRes = await root.container
+          .read(echoSubtitleRepositoryProvider)
+          .bindLocalSubtitle(
+            mediaId: smbMediaId,
+            slot: SubtitleSlot.primaryTarget,
+            languageCode: 'en',
+            bytes: Uint8List.fromList(srt353.codeUnits),
+            fileName: 'issue353.srt',
+          );
+      expect(subRes.isOk, isTrue, reason: '${subRes.errorOrNull}');
+
+      final boundaryKey = GlobalKey();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: boundaryKey,
+          child: UncontrolledProviderScope(
+            container: root.container,
+            child: ProviderScope(
+              overrides: <Override>[
+                smbEnableWindowsUncProvider.overrideWithValue(false),
+                vfsAdapterFactoryProvider.overrideWithValue((_, __) => vfs),
+              ],
+              child: const EchoApp(),
+            ),
+          ),
+        ),
+      );
+
+      await _tapFinder(
+        tester,
+        find.byKey(ValueKey<String>('library_card_$smbMediaId')),
+        label: 'library_card_353',
+      );
+      await _tapFinder(
+        tester,
+        find.byKey(const ValueKey<String>('detail_play_cta')),
+        label: 'detail_play_cta_353',
+      );
+      await _waitForFinder(tester, find.byType(IntensivePlayerView));
+      await _waitForCondition(
+        tester,
+        () =>
+            (transport!.currentState.source?.uri
+                    .startsWith('http://127.0.0.1:') ??
+                false) &&
+            transport.currentState.duration > Duration.zero,
+        timeout: const Duration(seconds: 30),
+        reason: 'Real libmpv must open SMB loopback video for #353',
+      );
+      final beforeUri = transport.currentState.source!.uri;
+      await transport.seek(const Duration(milliseconds: 3500));
+      await transport.play();
+      await _waitForCondition(
+        tester,
+        () =>
+            transport!.currentState.isPlaying &&
+            transport.currentState.position.inMilliseconds >= 4000,
+        timeout: const Duration(seconds: 20),
+        reason: 'Real libmpv must play past 4000ms before fullscreen',
+      );
+
+      // Enter real fullscreen route via MediaKitVideoRenderSurface.
+      expect((await transport.renderSurface.toggleFullscreen()).isOk, isTrue);
+      await _waitForFinder(tester, find.byType(FullscreenPlayerOverlay));
+      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 50));
+
+      Future<void> ensureFsControlsVisible() async {
+        final bottomBar =
+            find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
+        if (bottomBar.evaluate().isEmpty) return;
+        final gate = find
+            .ancestor(of: bottomBar, matching: find.byType(IgnorePointer))
+            .first;
+        if (tester.widget<IgnorePointer>(gate).ignoring) {
+          final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+          await tester.tapAt(Offset(size.width * 0.5, size.height * 0.25));
+          await _pumpReal(
+            tester,
+            rounds: 6,
+            delay: const Duration(milliseconds: 60),
+          );
+        }
+      }
+
+      EchoV6IconKind readFsPlayIcon() {
+        final btn = find.descendant(
+          of: find.byType(FullscreenPlayerOverlay),
+          matching: find.byKey(const ValueKey<String>('player_scrubber_play_btn')),
+        );
+        expect(btn, findsOneWidget);
+        return tester
+            .widget<EchoV6Icon>(
+              find.descendant(of: btn, matching: find.byType(EchoV6Icon)),
+            )
+            .kind;
+      }
+
+      await ensureFsControlsVisible();
+      expect(readFsPlayIcon(), EchoV6IconKind.pause);
+      final beforeBgPosMs = transport.currentState.position.inMilliseconds;
+      await _maybeCaptureScreenshot(
+        tester,
+        boundaryKey,
+        '05_issue353_fullscreen_before_bg.png',
+      );
+      // ignore: avoid_print
+      print(
+        '[E2E_353] stage=before_bg uri=$beforeUri posMs=$beforeBgPosMs '
+        'playing=${transport.currentState.isPlaying} icon=${readFsPlayIcon()}',
+      );
+
+      // Trigger real background -> foreground lifecycle transition (rebinds SMB loopback port!).
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _pumpReal(tester, rounds: 10, delay: const Duration(milliseconds: 80));
+
+      // Wait for real libmpv to open rebound port AND advance past 7.5s into CueTwo!
+      await _waitForCondition(
+        tester,
+        () {
+          final s = transport!.currentState;
+          return (s.source?.uri.startsWith('http://127.0.0.1:') ?? false) &&
+              s.source?.uri != beforeUri &&
+              s.isPlaying &&
+              s.position.inMilliseconds >= 7500;
+        },
+        timeout: const Duration(seconds: 35),
+        reason:
+            'After foreground resume, real libmpv must rebind SMB port, auto-play, and advance past 7500ms',
+        debugDetails: () {
+          final s = transport!.currentState;
+          return 'uri=${s.source?.uri} playing=${s.isPlaying} '
+              'posMs=${s.position.inMilliseconds} err=${s.errorMessage}';
+        },
+      );
+      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
+      await ensureFsControlsVisible();
+
+      final afterResumeUri = transport.currentState.source!.uri;
+      final afterResumePosMs = transport.currentState.position.inMilliseconds;
+      final afterResumeIcon = readFsPlayIcon();
+      final hasCueTwo = find.textContaining('CueTwo').evaluate().isNotEmpty;
+      // ignore: avoid_print
+      print(
+        '[E2E_353] stage=after_bg_resume uri=$afterResumeUri posMs=$afterResumePosMs '
+        'playing=${transport.currentState.isPlaying} icon=$afterResumeIcon '
+        'hasCueTwo=$hasCueTwo',
+      );
+      expect(afterResumeIcon, EchoV6IconKind.pause);
+      expect(
+        hasCueTwo,
+        isTrue,
+        reason: 'Fullscreen subtitle must advance to CueTwo in lockstep with real libmpv position',
+      );
+      await _maybeCaptureScreenshot(
+        tester,
+        boundaryKey,
+        '06_issue353_fullscreen_after_bg_resume.png',
+      );
+
+      // Pause from fullscreen bottom bar -> verify real libmpv pauses -> bg/fg MUST stay paused!
+      await ensureFsControlsVisible();
+      await _tapFinder(
+        tester,
+        find.descendant(
+          of: find.byType(FullscreenPlayerOverlay),
+          matching: find.byKey(const ValueKey<String>('player_scrubber_play_btn')),
+        ),
+        label: 'fullscreen_pause_btn_353',
+      );
+      await _waitForCondition(
+        tester,
+        () => !transport!.currentState.isPlaying,
+        timeout: const Duration(seconds: 10),
+        reason: 'Tapping fullscreen bottom bar must pause real libmpv',
+      );
+      expect(readFsPlayIcon(), EchoV6IconKind.play);
+
+      final pausedUriBeforeBg2 = transport.currentState.source!.uri;
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _pumpReal(tester, rounds: 5, delay: const Duration(milliseconds: 60));
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _waitForCondition(
+        tester,
+        () {
+          final s = transport!.currentState;
+          return (s.source?.uri.startsWith('http://127.0.0.1:') ?? false) &&
+              s.source?.uri != pausedUriBeforeBg2 &&
+              s.duration > Duration.zero;
+        },
+        timeout: const Duration(seconds: 30),
+        reason: 'Paused SMB foreground resume must rebind port without error',
+      );
+      await _pumpReal(tester, rounds: 8, delay: const Duration(milliseconds: 80));
+      await ensureFsControlsVisible();
+      expect(
+        transport.currentState.isPlaying,
+        isFalse,
+        reason: 'User-paused fullscreen playback must stay paused across background/foreground',
+      );
+      expect(readFsPlayIcon(), EchoV6IconKind.play);
+      await _maybeCaptureScreenshot(
+        tester,
+        boundaryKey,
+        '07_issue353_fullscreen_paused_after_bg.png',
+      );
+
+      // Exit fullscreen cleanly.
+      expect((await transport.renderSurface.exitFullscreen()).isOk, isTrue);
+      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
+      expect(find.byType(FullscreenPlayerOverlay), findsNothing);
+      expect(transport.renderSurface.isFullscreen, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpReal(tester, rounds: 4, delay: const Duration(milliseconds: 50));
+      // ignore: avoid_print
+      print(
+        '[E2E_353] SUMMARY realLibmpvFullscreenSync=PASS '
+        'beforePosMs=$beforeBgPosMs afterResumePosMs=$afterResumePosMs '
+        'hasCueTwo=$hasCueTwo pausedStayPaused=true',
+      );
     },
   );
 
@@ -1653,6 +1979,8 @@ void main() {
         );
       }
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpReal(tester, rounds: 4, delay: const Duration(milliseconds: 50));
       // ignore: avoid_print
       print(
         '[E2E_334] SUMMARY photoKitLive=PASS '
@@ -1667,326 +1995,6 @@ void main() {
         'memBackfillMb=${memAfterBackfill.toStringAsFixed(1)} '
         'memPlayMb=${memAfterPlay.toStringAsFixed(1)} '
         'finalCounters=$finalCounters',
-      );
-    },
-  );
-
-  testWidgets(
-    'Issue #353 real libmpv + MediaKitVideoSurfaceWidget fullscreen SMB background/foreground sync (playing resume, subtitle advance, bottom bar icon, and user-paused stay-paused)',
-    timeout: const Timeout(Duration(minutes: 3)),
-    (tester) async {
-      // ignore: avoid_print
-      print('[E2E_353] stage=start');
-      final videoBytes = await _loadSyntheticVideoBytes();
-      expect(videoBytes.length, greaterThan(1024));
-
-      final tempDir =
-          Directory.systemTemp.createTempSync('echo_353_real_e2e_');
-      final sep = Platform.pathSeparator;
-      final storageRoot = Directory('${tempDir.path}${sep}storage')
-        ..createSync(recursive: true);
-
-      EchoCompositionRoot? root;
-      MediaKitEngineAdapter? transport;
-      addTearDown(() async {
-        await root?.dispose();
-        await transport?.dispose();
-        try {
-          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-        } catch (_) {}
-      });
-
-      final seedBundle = SqliteStorageBundle.open(rootDir: storageRoot);
-      await seedBundle.globalStorage.setActiveLibraryId(StudyLibraryId.en);
-      await seedBundle.globalStorage.setSetting(
-        SettingsRepository.onboardingCompletedKey,
-        jsonEncode(true),
-      );
-      await seedBundle.globalStorage.setSetting(
-        SettingsRepository.coverAutoScrapeKey,
-        jsonEncode(false),
-      );
-      final connRes = await seedBundle.remoteConnections.saveConnection(
-        id: 'smb_conn_353_e2e',
-        protocol: VfsProtocol.smb,
-        name: 'Sim SMB 353',
-        endpointUrl: 'smb://127.0.0.1/share',
-      );
-      expect(connRes.isOk, isTrue, reason: '${connRes.errorOrNull}');
-      final smbRes = await seedBundle.mediaLibrary.importMediaItem(
-        StudyLibraryId.en,
-        const NewMediaItemRequest(
-          mediaType: 'video',
-          title: 'Issue353 SMB Fullscreen',
-          sourceScheme: MediaSourceScheme.smb,
-          sourceUri: 'smb://127.0.0.1/share/issue353.mkv',
-          sourceConnId: 'smb_conn_353_e2e',
-          durationMs: 0,
-        ),
-      );
-      expect(smbRes.isOk, isTrue, reason: '${smbRes.errorOrNull}');
-      final smbMediaId = smbRes.valueOrNull!.id;
-      await seedBundle.closeAll();
-
-      final hostOs = detectHostOperatingSystem();
-      final hostFormFactor =
-          await resolveHostDeviceFormFactor(osOverride: hostOs);
-      transport = MediaKitEngineAdapter();
-      final smbTransport = _LoopbackOnlySmbTransport(videoBytes);
-      final vfs = _BytesSmbVfsAdapter(videoBytes);
-      root = await bootstrapEchoCompositionRoot(
-        dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
-          StudyLibraryId.en: _MinimalEnDict(),
-        },
-        storageRoot: storageRoot,
-        playbackTransport: transport,
-        smbTransport: smbTransport,
-        hostOs: hostOs,
-        hostFormFactor: hostFormFactor,
-        animateDictationBreathing: false,
-      );
-      root.container.read(playerBackgroundPlaybackProvider.notifier).state = true;
-
-      const srt353 = '''
-1
-00:00:00,000 --> 00:00:03,000
-CueZero Opening Subtitle
-
-2
-00:00:03,001 --> 00:00:07,000
-CueOne Midstream Subtitle
-
-3
-00:00:07,001 --> 00:01:00,000
-CueTwo Resumed Foreground Subtitle
-''';
-      final subRes = await root.container
-          .read(echoSubtitleRepositoryProvider)
-          .bindLocalSubtitle(
-            mediaId: smbMediaId,
-            slot: SubtitleSlot.primaryTarget,
-            languageCode: 'en',
-            bytes: Uint8List.fromList(srt353.codeUnits),
-            fileName: 'issue353.srt',
-          );
-      expect(subRes.isOk, isTrue, reason: '${subRes.errorOrNull}');
-
-      final boundaryKey = GlobalKey();
-      await tester.pumpWidget(
-        RepaintBoundary(
-          key: boundaryKey,
-          child: UncontrolledProviderScope(
-            container: root.container,
-            child: ProviderScope(
-              overrides: <Override>[
-                smbEnableWindowsUncProvider.overrideWithValue(false),
-                vfsAdapterFactoryProvider.overrideWithValue((_, __) => vfs),
-              ],
-              child: const EchoApp(),
-            ),
-          ),
-        ),
-      );
-
-      await _tapFinder(
-        tester,
-        find.byKey(ValueKey<String>('library_card_$smbMediaId')),
-        label: 'library_card_353',
-      );
-      await _tapFinder(
-        tester,
-        find.byKey(const ValueKey<String>('detail_play_cta')),
-        label: 'detail_play_cta_353',
-      );
-      await _waitForFinder(tester, find.byType(IntensivePlayerView));
-      await _waitForCondition(
-        tester,
-        () =>
-            (transport!.currentState.source?.uri
-                    .startsWith('http://127.0.0.1:') ??
-                false) &&
-            transport.currentState.duration > Duration.zero,
-        timeout: const Duration(seconds: 30),
-        reason: 'Real libmpv must open SMB loopback video for #353',
-      );
-      final beforeUri = transport.currentState.source!.uri;
-      await transport.seek(const Duration(milliseconds: 3500));
-      await transport.play();
-      await _waitForCondition(
-        tester,
-        () =>
-            transport!.currentState.isPlaying &&
-            transport.currentState.position.inMilliseconds >= 4000,
-        timeout: const Duration(seconds: 20),
-        reason: 'Real libmpv must play past 4000ms before fullscreen',
-      );
-
-      // Enter real fullscreen route via MediaKitVideoRenderSurface.
-      expect((await transport.renderSurface.toggleFullscreen()).isOk, isTrue);
-      await _waitForFinder(tester, find.byType(FullscreenPlayerOverlay));
-      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 50));
-
-      Future<void> ensureFsControlsVisible() async {
-        final bottomBar =
-            find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
-        if (bottomBar.evaluate().isEmpty) return;
-        final gate = find
-            .ancestor(of: bottomBar, matching: find.byType(IgnorePointer))
-            .first;
-        if (tester.widget<IgnorePointer>(gate).ignoring) {
-          final size = tester.view.physicalSize / tester.view.devicePixelRatio;
-          await tester.tapAt(Offset(size.width * 0.5, size.height * 0.25));
-          await _pumpReal(
-            tester,
-            rounds: 6,
-            delay: const Duration(milliseconds: 60),
-          );
-        }
-      }
-
-      EchoV6IconKind readFsPlayIcon() {
-        final btn = find.descendant(
-          of: find.byType(FullscreenPlayerOverlay),
-          matching: find.byKey(const ValueKey<String>('player_scrubber_play_btn')),
-        );
-        expect(btn, findsOneWidget);
-        return tester
-            .widget<EchoV6Icon>(
-              find.descendant(of: btn, matching: find.byType(EchoV6Icon)),
-            )
-            .kind;
-      }
-
-      await ensureFsControlsVisible();
-      expect(readFsPlayIcon(), EchoV6IconKind.pause);
-      final beforeBgPosMs = transport.currentState.position.inMilliseconds;
-      await _maybeCaptureScreenshot(
-        tester,
-        boundaryKey,
-        '05_issue353_fullscreen_before_bg.png',
-      );
-      // ignore: avoid_print
-      print(
-        '[E2E_353] stage=before_bg uri=$beforeUri posMs=$beforeBgPosMs '
-        'playing=${transport.currentState.isPlaying} icon=${readFsPlayIcon()}',
-      );
-
-      // Trigger real background -> foreground lifecycle transition (rebinds SMB loopback port!).
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
-
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await _pumpReal(tester, rounds: 10, delay: const Duration(milliseconds: 80));
-
-      // Wait for real libmpv to open rebound port AND advance past 7.5s into CueTwo!
-      await _waitForCondition(
-        tester,
-        () {
-          final s = transport!.currentState;
-          return (s.source?.uri.startsWith('http://127.0.0.1:') ?? false) &&
-              s.source?.uri != beforeUri &&
-              s.isPlaying &&
-              s.position.inMilliseconds >= 7500;
-        },
-        timeout: const Duration(seconds: 35),
-        reason:
-            'After foreground resume, real libmpv must rebind SMB port, auto-play, and advance past 7500ms',
-        debugDetails: () {
-          final s = transport!.currentState;
-          return 'uri=${s.source?.uri} playing=${s.isPlaying} '
-              'posMs=${s.position.inMilliseconds} err=${s.errorMessage}';
-        },
-      );
-      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
-      await ensureFsControlsVisible();
-
-      final afterResumeUri = transport.currentState.source!.uri;
-      final afterResumePosMs = transport.currentState.position.inMilliseconds;
-      final afterResumeIcon = readFsPlayIcon();
-      final hasCueTwo = find.textContaining('CueTwo').evaluate().isNotEmpty;
-      // ignore: avoid_print
-      print(
-        '[E2E_353] stage=after_bg_resume uri=$afterResumeUri posMs=$afterResumePosMs '
-        'playing=${transport.currentState.isPlaying} icon=$afterResumeIcon '
-        'hasCueTwo=$hasCueTwo',
-      );
-      expect(afterResumeIcon, EchoV6IconKind.pause);
-      expect(
-        hasCueTwo,
-        isTrue,
-        reason: 'Fullscreen subtitle must advance to CueTwo in lockstep with real libmpv position',
-      );
-      await _maybeCaptureScreenshot(
-        tester,
-        boundaryKey,
-        '06_issue353_fullscreen_after_bg_resume.png',
-      );
-
-      // Pause from fullscreen bottom bar -> verify real libmpv pauses -> bg/fg MUST stay paused!
-      await ensureFsControlsVisible();
-      await _tapFinder(
-        tester,
-        find.descendant(
-          of: find.byType(FullscreenPlayerOverlay),
-          matching: find.byKey(const ValueKey<String>('player_scrubber_play_btn')),
-        ),
-        label: 'fullscreen_pause_btn_353',
-      );
-      await _waitForCondition(
-        tester,
-        () => !transport!.currentState.isPlaying,
-        timeout: const Duration(seconds: 10),
-        reason: 'Tapping fullscreen bottom bar must pause real libmpv',
-      );
-      expect(readFsPlayIcon(), EchoV6IconKind.play);
-
-      final pausedUriBeforeBg2 = transport.currentState.source!.uri;
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      await _pumpReal(tester, rounds: 5, delay: const Duration(milliseconds: 60));
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await _waitForCondition(
-        tester,
-        () {
-          final s = transport!.currentState;
-          return (s.source?.uri.startsWith('http://127.0.0.1:') ?? false) &&
-              s.source?.uri != pausedUriBeforeBg2 &&
-              s.duration > Duration.zero;
-        },
-        timeout: const Duration(seconds: 30),
-        reason: 'Paused SMB foreground resume must rebind port without error',
-      );
-      await _pumpReal(tester, rounds: 8, delay: const Duration(milliseconds: 80));
-      await ensureFsControlsVisible();
-      expect(
-        transport.currentState.isPlaying,
-        isFalse,
-        reason: 'User-paused fullscreen playback must stay paused across background/foreground',
-      );
-      expect(readFsPlayIcon(), EchoV6IconKind.play);
-      await _maybeCaptureScreenshot(
-        tester,
-        boundaryKey,
-        '07_issue353_fullscreen_paused_after_bg.png',
-      );
-
-      // Exit fullscreen cleanly.
-      expect((await transport.renderSurface.exitFullscreen()).isOk, isTrue);
-      await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
-      expect(find.byType(FullscreenPlayerOverlay), findsNothing);
-      expect(transport.renderSurface.isFullscreen, isFalse);
-      // ignore: avoid_print
-      print(
-        '[E2E_353] SUMMARY realLibmpvFullscreenSync=PASS '
-        'beforePosMs=$beforeBgPosMs afterResumePosMs=$afterResumePosMs '
-        'hasCueTwo=$hasCueTwo pausedStayPaused=true',
       );
     },
   );
