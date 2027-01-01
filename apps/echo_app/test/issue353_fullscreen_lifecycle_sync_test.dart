@@ -10,6 +10,7 @@ import 'package:core_style/core_style.dart';
 import 'package:echo_app/src/echo_app.dart';
 import 'package:echo_app/src/providers.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
+import 'package:engine_media/engine_media.dart';
 import 'package:engine_playback/engine_playback.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_import/feature_import.dart';
@@ -76,7 +77,7 @@ final class _FakePlayerStream extends Fake implements PlayerStream {
 /// [MediaKitEngineAdapter] and REAL [MediaKitVideoSurfaceWidget] (`Video` +
 /// `FullscreenInheritedWidget`) without native libmpv FFI.
 final class _LifecycleTestPlayer extends Fake implements Player {
-  _LifecycleTestPlayer()
+  _LifecycleTestPlayer({this.deferDurationOnOpen = false})
       : _playing = StreamController<bool>.broadcast(),
         _completed = StreamController<bool>.broadcast(),
         _duration = StreamController<Duration>.broadcast(),
@@ -88,6 +89,7 @@ final class _LifecycleTestPlayer extends Fake implements Player {
         _width = StreamController<int?>.broadcast(),
         _height = StreamController<int?>.broadcast();
 
+  final bool deferDurationOnOpen;
   final Duration mediaDuration = const Duration(seconds: 120);
   final _FakeNativePlatform _platform = _FakeNativePlatform();
   final StreamController<bool> _playing;
@@ -134,15 +136,18 @@ final class _LifecycleTestPlayer extends Fake implements Player {
     callLog.add('open:${media.uri}:play=$play');
     openedUris.add(media.uri);
     final start = media.start ?? Duration.zero;
+    final initialDuration = deferDurationOnOpen ? Duration.zero : mediaDuration;
     _state = _state.copyWith(
       playing: play,
       completed: false,
       position: start,
-      duration: mediaDuration,
+      duration: initialDuration,
       tracks: const Tracks(),
       track: Track(audio: AudioTrack.no(), subtitle: SubtitleTrack.no()),
     );
-    if (!_duration.isClosed) _duration.add(mediaDuration);
+    if (!deferDurationOnOpen && !_duration.isClosed) {
+      _duration.add(mediaDuration);
+    }
     if (!_position.isClosed) _position.add(start);
     if (!_playing.isClosed) _playing.add(play);
   }
@@ -1323,4 +1328,168 @@ void main() {
       }
     },
   );
+
+  test(
+    'Issue #353 autoPlayOnOpen race at duration=0: videotoolbox_vld hwaccel fallback does not drop play(), while genuine fatal errors still block play()',
+    timeout: const Timeout(Duration(seconds: 20)),
+    () async {
+      final player = _LifecycleTestPlayer(deferDurationOnOpen: true);
+      final recoverableLogs = <PlayerLog>[];
+      final transport = MediaKitEngineAdapter(
+        player: player,
+        videoController: _LifecycleTestVideoController(player),
+        thumbnailPort: _SpyThumbPort(),
+        throttleInterval: Duration.zero,
+        setNativeOutputSizeOverride: (_, __) async {},
+        onRecoverableLog: recoverableLogs.add,
+      );
+      final bridge = TransportMediaEngineBridge(transport);
+      addTearDown(() async {
+        await bridge.dispose();
+        await transport.dispose();
+      });
+
+      // Deterministic race wrapper: injects a PlayerLog right after open()
+      // completes (while duration is still 0) and BEFORE IntensivePlayerController
+      // checks `engine.currentState.errorMessage == null` for `autoPlayOnOpen`.
+      Future<({bool played, String? errorMessage})> runOpenRace(
+        PlayerLog injectedLog,
+      ) async {
+        final playCountBefore = player.directPlayCalls;
+        final controller = IntensivePlayerController(
+          engine: _PostOpenLogInjectingEngine(
+            delegate: bridge,
+            onAfterOpen: () async {
+              player._log.add(injectedLog);
+              await Future<void>.delayed(Duration.zero);
+            },
+          ),
+          request: const PlayerLaunchRequest(
+            mediaId: 'vt_race_353',
+            title: 'VT Race 353',
+            sourceScheme: 'smb',
+            sourceUri: 'http://127.0.0.1:50992/token/1/issue353_ep1.mp4',
+            initialPositionMs: 6800,
+            autoPlayOnOpen: true,
+            cues: <PlayerCueItem>[],
+          ),
+        );
+        try {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          return (
+            played: player.directPlayCalls > playCountBefore,
+            errorMessage: transport.currentState.errorMessage,
+          );
+        } finally {
+          controller.dispose();
+        }
+      }
+
+      // 1. Positive case: exact videotoolbox_vld hwaccel fallback at duration=0
+      // must NOT set errorMessage and MUST NOT cause autoPlayOnOpen to drop play().
+      final vtOutcome = await runOpenRace(
+        const PlayerLog(
+          prefix: 'ffmpeg/video',
+          level: 'error',
+          text:
+              'h264: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.',
+        ),
+      );
+      expect(vtOutcome.errorMessage, isNull);
+      expect(
+        vtOutcome.played,
+        isTrue,
+        reason:
+            'videotoolbox_vld hwaccel fallback at duration=0 must NOT drop autoPlayOnOpen play()',
+      );
+      expect(recoverableLogs, hasLength(1));
+
+      // 2. Negative control: real fatal decoder error at the exact same
+      // duration=0 boundary MUST still surface errorMessage and block autoPlayOnOpen.
+      final fatalOutcome = await runOpenRace(
+        const PlayerLog(
+          prefix: 'ffmpeg/video',
+          level: 'error',
+          text: 'h264: Invalid data found when processing input',
+        ),
+      );
+      expect(
+        fatalOutcome.errorMessage,
+        'h264: Invalid data found when processing input',
+      );
+      expect(
+        fatalOutcome.played,
+        isFalse,
+        reason: 'True fatal error at duration=0 MUST still block autoPlayOnOpen',
+      );
+    },
+  );
+}
+
+final class _PostOpenLogInjectingEngine implements IMediaEngine {
+  _PostOpenLogInjectingEngine({
+    required this.delegate,
+    required this.onAfterOpen,
+  });
+
+  final IMediaEngine delegate;
+  final Future<void> Function() onAfterOpen;
+
+  @override
+  MediaPlaybackState get currentState => delegate.currentState;
+
+  @override
+  Stream<MediaPlaybackState> get stateStream => delegate.stateStream;
+
+  @override
+  Stream<Duration> get positionStream => delegate.positionStream;
+
+  @override
+  Future<Result<void, EchoError>> open(
+    String uri, {
+    Duration initialPosition = Duration.zero,
+    Map<String, String>? httpHeaders,
+  }) async {
+    final res = await delegate.open(
+      uri,
+      initialPosition: initialPosition,
+      httpHeaders: httpHeaders,
+    );
+    await onAfterOpen();
+    return res;
+  }
+
+  @override
+  Future<Result<void, EchoError>> play() => delegate.play();
+
+  @override
+  Future<Result<void, EchoError>> pause() => delegate.pause();
+
+  @override
+  Future<Result<void, EchoError>> seek(Duration position) =>
+      delegate.seek(position);
+
+  @override
+  Future<Result<void, EchoError>> setRate(double rate) =>
+      delegate.setRate(rate);
+
+  @override
+  Future<Result<void, EchoError>> selectAudioTrack(String trackId) =>
+      delegate.selectAudioTrack(trackId);
+
+  @override
+  Future<Result<void, EchoError>> setAbLoop(Duration start, Duration end) =>
+      delegate.setAbLoop(start, end);
+
+  @override
+  Future<Result<void, EchoError>> clearAbLoop() => delegate.clearAbLoop();
+
+  @override
+  Future<Result<CapturedFrame, EchoError>> captureCurrentFrame({
+    int maxWidth = 720,
+  }) =>
+      delegate.captureCurrentFrame(maxWidth: maxWidth);
+
+  @override
+  Future<void> dispose() => delegate.dispose();
 }

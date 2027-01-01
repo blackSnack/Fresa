@@ -360,14 +360,32 @@ final class MediaKitEngineAdapter implements PlaybackTransportPort {
         .toList(growable: false);
   }
 
-  /// Returns `true` only for known non-fatal libmpv disk-cache fallback logs
-  /// (e.g. `Failed to create file cache.` on iOS sandbox when mpv falls back
-  /// to its in-memory demuxer cache). Real playback, network, codec, file, and
+  static final RegExp _recoverableVideotoolboxFallbackPattern = RegExp(
+    r'^[a-z0-9_]+:\s+failed setup for format videotoolbox_vld:\s+hwaccel initialisation returned error\.?$',
+  );
+
+  /// Returns `true` only for verified non-fatal libmpv fallback logs:
+  /// 1. Disk-cache fallback (`Failed to create file cache.`) on iOS sandbox
+  ///    when mpv falls back to in-memory demuxer caching (#129).
+  /// 2. Exact VideoToolbox hardware-decode fallback (`ffmpeg/video`:
+  ///    `<codec>: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.`)
+  ///    when mpv immediately falls back to software decoding; surfacing it at
+  ///    `duration == 0` cancels the load watchdog and causes `autoPlayOnOpen`
+  ///    to skip `engine.play()` (#353).
+  ///
+  /// Real playback, network, software-decoder, container, file, and
   /// audio-device errors always return `false`.
   static bool isRecoverableMpvErrorLog(PlayerLog log) {
     final normalized = log.text.trim().toLowerCase();
-    return normalized == 'failed to create file cache' ||
-        normalized == 'failed to create file cache.';
+    if (normalized == 'failed to create file cache' ||
+        normalized == 'failed to create file cache.') {
+      return true;
+    }
+    if (log.prefix.trim().toLowerCase() == 'ffmpeg/video' &&
+        _recoverableVideotoolboxFallbackPattern.hasMatch(normalized)) {
+      return true;
+    }
+    return false;
   }
 
   @override

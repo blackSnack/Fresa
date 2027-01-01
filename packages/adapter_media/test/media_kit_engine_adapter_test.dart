@@ -1034,5 +1034,97 @@ void main() {
         expect(adapter.renderSurface.isFullscreen, isFalse);
       },
     );
+
+    test(
+      'treats exact ffmpeg/video videotoolbox_vld hwaccel fallback at duration=0 as recoverable without cancelling watchdog or hiding fatal decoder/network/audio errors',
+      () async {
+        final player = _FakePlayer();
+        final recoverableLogs = <PlayerLog>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(milliseconds: 120),
+          onRecoverableLog: recoverableLogs.add,
+        );
+        addTearDown(adapter.dispose);
+
+        final streamMedia = MediaSourceHandle(
+          uri: 'http://127.0.0.1:50992/token/1/issue353_ep1.mp4',
+          scheme: MediaSourceScheme.stream,
+        );
+        expect((await adapter.open(streamMedia)).isOk, isTrue);
+
+        // Exact log observed on ARM64 iOS Simulator right after mpv_open_done
+        // while duration == 0 (libmpv immediately falls back to software H.264).
+        const vtFallback = PlayerLog(
+          prefix: 'ffmpeg/video',
+          level: 'error',
+          text:
+              'h264: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.',
+        );
+        player.emitLog(vtFallback);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(
+          adapter.currentState.errorMessage,
+          isNull,
+          reason:
+              'Non-fatal videotoolbox_vld hwaccel fallback must not populate errorMessage at duration=0',
+        );
+        expect(recoverableLogs, hasLength(1));
+        expect(recoverableLogs.single.text, vtFallback.text);
+
+        // Watchdog must stay armed so a genuine stall still times out.
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(adapter.currentState.errorMessage, contains('媒体加载超时'));
+
+        // Negative controls: real fatal decoder, container, network, audio, and
+        // wrong-prefix logs MUST remain non-recoverable and surface errorMessage.
+        const fatalLogs = <PlayerLog>[
+          PlayerLog(
+            prefix: 'ffmpeg/video',
+            level: 'error',
+            text: 'h264: Invalid data found when processing input',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg/video',
+            level: 'error',
+            text: 'hevc: Failed setup for format yuv420p: unsupported codec',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg/demuxer',
+            level: 'error',
+            text:
+                'h264: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.',
+          ),
+          PlayerLog(
+            prefix: 'cplayer',
+            level: 'error',
+            text: 'Could not open/initialize audio device -> no sound.',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg',
+            level: 'error',
+            text:
+                'tcp: Connection to tcp://127.0.0.1:50992 failed: Connection refused',
+          ),
+        ];
+        for (final fatal in fatalLogs) {
+          expect(
+            MediaKitEngineAdapter.isRecoverableMpvErrorLog(fatal),
+            isFalse,
+            reason: 'Fatal log must NOT be classified recoverable: $fatal',
+          );
+          expect((await adapter.open(streamMedia)).isOk, isTrue);
+          player.emitLog(fatal);
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            adapter.currentState.errorMessage,
+            fatal.text,
+            reason: 'Fatal log must surface errorMessage: $fatal',
+          );
+        }
+      },
+    );
   });
 }
