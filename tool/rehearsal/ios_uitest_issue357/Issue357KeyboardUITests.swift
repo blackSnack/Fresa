@@ -247,21 +247,57 @@ final class Issue357KeyboardUITests: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
         app.activate()
 
-        let startBtn = app.buttons.matching(
-            NSPredicate(format: "label == %@ OR identifier == %@", "开始", "dictation_start_btn")
-        ).firstMatch
-        if startBtn.waitForExistence(timeout: 12.0) && startBtn.isHittable {
-            startBtn.tap()
-            usleep(600_000)
+        // Wait for Flutter dictation host's "开始" control (rendered as GestureDetector
+        // + Text -> StaticText in iOS XCUITest, NOT Button).
+        let startPred = NSPredicate(format: "label == %@ OR identifier == %@", "开始", "dictation_start_btn")
+        let startDeadline = CFAbsoluteTimeGetCurrent() + 18.0
+        var tappedStart = false
+        while CFAbsoluteTimeGetCurrent() < startDeadline {
+            let st = app.staticTexts.matching(startPred).firstMatch
+            if st.exists && st.isHittable {
+                st.tap()
+                tappedStart = true
+                break
+            }
+            let btn = app.buttons.matching(startPred).firstMatch
+            if btn.exists && btn.isHittable {
+                btn.tap()
+                tappedStart = true
+                break
+            }
+            let anyEl = app.descendants(matching: .any).matching(startPred).firstMatch
+            if anyEl.exists && anyEl.isHittable {
+                anyEl.tap()
+                tappedStart = true
+                break
+            }
+            usleep(250_000)
         }
+        if !tappedStart {
+            saveScreenshot("00_no_start_btn.png")
+            try? app.debugDescription.write(
+                to: outDir.appendingPathComponent("00_no_start_hierarchy.txt"),
+                atomically: true,
+                encoding: .utf8
+            )
+            activeFailureReason = "start_button_not_found"
+            XCTFail("Could not find hittable '开始' control on dictation entry screen")
+            return
+        }
+        usleep(700_000)
 
         let field = app.textFields.firstMatch
-        if field.waitForExistence(timeout: 8.0) && field.isHittable {
+        if field.waitForExistence(timeout: 10.0) && field.isHittable {
             field.tap()
         }
 
         guard let baseKb = waitForKeyboardVisible(app, timeoutSec: 10.0) else {
             saveScreenshot("00_no_keyboard.png")
+            try? app.debugDescription.write(
+                to: outDir.appendingPathComponent("00_no_keyboard_hierarchy.txt"),
+                atomically: true,
+                encoding: .utf8
+            )
             activeFailureReason = "keyboard_not_visible"
             XCTFail("Real iOS software keyboard did not become visible")
             return

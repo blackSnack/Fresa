@@ -216,13 +216,13 @@ void main() {
             find.byKey(const ValueKey<String>('dictation_replay_pill'));
 
         // Wait for XCUITest to tap Start and focus the TextField via real taps.
-        final startDeadline = DateTime.now().add(const Duration(seconds: 60));
+        final startDeadline = DateTime.now().add(const Duration(seconds: 90));
         while (DateTime.now().isBefore(startDeadline) &&
             fieldFinder.evaluate().isEmpty) {
           await tester.pump(const Duration(milliseconds: 50));
         }
         expect(fieldFinder, findsOneWidget,
-            reason: 'XCUITest did not start dictation session within 60s');
+            reason: 'XCUITest did not start dictation session within 90s');
 
         final kbDeadline = DateTime.now().add(const Duration(seconds: 30));
         while (DateTime.now().isBefore(kbDeadline) &&
