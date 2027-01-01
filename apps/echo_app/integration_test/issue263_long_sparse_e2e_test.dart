@@ -106,12 +106,16 @@ void _validateManifestFailClosed(Map<String, dynamic> manifest, String label) {
 Future<Map<String, dynamic>> _callHostStatsRequired(
   Uri mkvUri, {
   required String action,
+  int? gen,
 }) async {
   final client = HttpClient()
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = const Duration(seconds: 3);
   try {
-    final target = mkvUri.replace(path: '/__$action', query: '');
+    final target = mkvUri.replace(
+      path: '/__$action',
+      query: gen == null ? '' : 'gen=$gen',
+    );
     final req = action == 'reset'
         ? await client.postUrl(target)
         : await client.getUrl(target);
@@ -155,6 +159,18 @@ final class _FixtureEndpoint {
   final bool isHostServed;
   int expectedGeneration = 0;
 
+  Uri uriForGeneration(int gen, {String? caseTag}) {
+    if (localServer != null && caseTag != null) {
+      return uri.replace(queryParameters: <String, String>{'case': caseTag});
+    }
+    return uri.replace(
+      queryParameters: <String, String>{
+        'gen': '$gen',
+        if (caseTag != null) 'case': caseTag,
+      },
+    );
+  }
+
   Future<int> resetCounters({bool armFirstRequest = false}) async {
     if (localServer != null) {
       localServer!.resetCounters(armFirstRequest: armFirstRequest);
@@ -176,7 +192,11 @@ final class _FixtureEndpoint {
     }
     final deadline = DateTime.now().add(timeout);
     while (DateTime.now().isBefore(deadline)) {
-      final s = await _callHostStatsRequired(uri, action: 'stats');
+      final s = await _callHostStatsRequired(
+        uri,
+        action: 'stats',
+        gen: expectedGen,
+      );
       final gen = (s['generation_id'] as num).toInt();
       final reqs = (s['range_requests'] as num).toInt();
       if (gen == expectedGen && reqs >= 1) {
@@ -207,7 +227,11 @@ final class _FixtureEndpoint {
         firstRangeHeader: localServer!.firstRangeHeader ?? '',
       );
     }
-    final s = await _callHostStatsRequired(uri, action: 'stats');
+    final s = await _callHostStatsRequired(
+      uri,
+      action: 'stats',
+      gen: expectedGeneration,
+    );
     final gen = (s['generation_id'] as num).toInt();
     expect(
       gen,
@@ -510,6 +534,8 @@ Future<({
   AlignedSubtitleTrack? updated;
   final updateDone = Completer<void>();
 
+  final gen = await endpoint.resetCounters();
+  final caseUri = endpoint.uriForGeneration(gen, caseTag: mediaId);
   try {
     await tester.pumpWidget(
       ProviderScope(
@@ -535,7 +561,7 @@ Future<({
                 if (!updateDone.isCompleted) updateDone.complete();
               },
               sourceScheme: 'smb',
-              sourceUri: endpoint.uri.toString(),
+              sourceUri: caseUri.toString(),
               audioController: audioController,
               slotController: slotController,
             ),
@@ -545,7 +571,6 @@ Future<({
     );
     await tester.pumpAndSettle();
 
-    await endpoint.resetCounters();
     final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
     expect(alignBtn, findsOneWidget);
 
@@ -839,6 +864,7 @@ void main() {
       final tmpDir = await Directory.systemTemp.createTemp('echo_263_native_cancel_');
       try {
         final expectedGen = await endpoint.resetCounters(armFirstRequest: true);
+        final cancelUri = endpoint.uriForGeneration(expectedGen, caseTag: 'native_cancel');
         final cancelToken = CancelToken();
         final realExtractor = PlatformAudioEnvelopeExtractor(
           cacheDirectory: tmpDir,
@@ -859,7 +885,7 @@ void main() {
         );
         final swCancel = Stopwatch()..start();
         final future = realExtractor.extractSpeechEnvelope(
-          sourceUri: endpoint.uri.toString(),
+          sourceUri: cancelUri.toString(),
           audioTrackId: primaryTrackId,
           probeWindows: plan.primary,
           cancelToken: cancelToken,

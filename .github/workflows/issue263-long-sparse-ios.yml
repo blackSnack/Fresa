@@ -5,6 +5,8 @@ on:
     branches:
       - master
     paths:
+      - 'packages/engine_subtitle/lib/src/audio_subtitle_aligner.dart'
+      - 'packages/engine_subtitle/test/sparse_multi_anchor_aligner_test.dart'
       - 'apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart'
       - 'tool/fixtures/build_long_sparse_fixture.py'
       - 'tool/ci/issue263_range_server.py'
@@ -19,7 +21,7 @@ concurrency:
 jobs:
   ios-long-sparse-263:
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -27,13 +29,26 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Bootstrap workspace & preflight media tools
+      - name: Bootstrap workspace & preflight macOS media tools
         shell: bash
         run: |
           set -euo pipefail
-          command -v ffmpeg >/dev/null
-          command -v ffprobe >/dev/null
-          command -v say >/dev/null
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          mkdir -p "$OUT_DIR"
+          {
+            echo "=== Tool Preflight ($(date -u +%Y-%m-%dT%H:%M:%SZ)) ==="
+            echo "PATH=$PATH"
+            if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+              echo "ffmpeg/ffprobe missing on runner; installing via official Homebrew..."
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+            fi
+            echo "ffmpeg=$(command -v ffmpeg)"
+            ffmpeg -version | head -n 1
+            echo "ffprobe=$(command -v ffprobe)"
+            ffprobe -version | head -n 1
+            echo "say=$(command -v say)"
+            say -v '?' | grep 'en_' | head -n 5
+          } 2>&1 | tee "$OUT_DIR/preflight.log"
           flutter precache --universal
           flutter pub get
       - name: Unit test Range fixture host server & verifier
@@ -66,7 +81,7 @@ jobs:
             --manifest "$FIX_DIR/synth_2h_manifest.json"
           echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
       - name: Boot iOS Simulator and run standalone 1h/2h E2E via host Range server
-        timeout-minutes: 18
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail

@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -38,7 +39,6 @@ class TestIssue263RangeServer(unittest.TestCase):
         }
         self.manifest_path = self.fix_dir / "synth_1h_manifest.json"
         self.manifest_path.write_text(json.dumps(self.manifest), encoding="utf-8")
-        # Non-whitelisted secret file inside the same directory
         (self.fix_dir / "secret.txt").write_text("nope", encoding="utf-8")
 
         self.server = srv_mod.create_server(self.fix_dir, "127.0.0.1", 0, rtt_ms=0)
@@ -51,8 +51,8 @@ class TestIssue263RangeServer(unittest.TestCase):
         self.server.server_close()
         self._tmp.cleanup()
 
-    def _req(self, method: str, path: str, headers: dict | None = None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+    def _req(self, method: str, path: str, headers: dict | None = None, port: int | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port or self.port, timeout=5)
         try:
             conn.request(method, path, headers=headers or {})
             res = conn.getresponse()
@@ -66,19 +66,16 @@ class TestIssue263RangeServer(unittest.TestCase):
         self.assertEqual(ok["actual_sha256"], self.sha)
         self.assertEqual(ok["actual_size"], len(self.mkv_bytes))
 
-        # Tampered SHA
         bad_sha = dict(self.manifest, sha256="0" * 64)
         self.manifest_path.write_text(json.dumps(bad_sha), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
 
-        # Wrong size
         bad_size = dict(self.manifest, fileSizeBytes=99999)
         self.manifest_path.write_text(json.dumps(bad_size), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Size mismatch"):
             srv_mod.verify_fixture_pair(self.mkv_path, self.manifest_path)
 
-        # Missing track metadata
         bad_trk = dict(self.manifest, primaryTrackId="9")
         self.manifest_path.write_text(json.dumps(bad_trk), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "primaryTrackId"):
@@ -89,46 +86,81 @@ class TestIssue263RangeServer(unittest.TestCase):
             code, _, _ = self._req("GET", path)
             self.assertEqual(code, 404, f"Expected 404 for {path}, got {code}")
 
-    def test_head_valid_range_and_malformed_416(self) -> None:
-        code_h, hdrs_h, body_h = self._req("HEAD", "/synth_1h_sparse.mkv")
-        self.assertEqual(code_h, 200)
+    def test_head_and_manifest_never_increment_range_requests(self) -> None:
+        _, _, body_rst = self._req("POST", "/__reset")
+        g1 = json.loads(body_rst)["generation_id"]
+
+        code_h, hdrs_h, body_h = self._req("HEAD", f"/synth_1h_sparse.mkv?gen={g1}", {"Range": "bytes=0-3"})
+        self.assertEqual(code_h, 206)
         self.assertEqual(body_h, b"")
         self.assertEqual(hdrs_h.get("Accept-Ranges"), "bytes")
-        self.assertEqual(int(hdrs_h.get("Content-Length", "0")), len(self.mkv_bytes))
 
-        code_r, hdrs_r, body_r = self._req("GET", "/synth_1h_sparse.mkv", {"Range": "bytes=2-5"})
+        code_m, _, _ = self._req("GET", f"/synth_1h_manifest.json?gen={g1}")
+        self.assertEqual(code_m, 200)
+
+        st = json.loads(self._req("GET", f"/__stats?gen={g1}")[2])
+        self.assertEqual(st["range_requests"], 0)
+        self.assertEqual(st["get_requests"], 0)
+        self.assertEqual(st["head_requests"], 1)
+        self.assertEqual(st["manifest_requests"], 1)
+        self.assertEqual(st["flushed_bytes"], 0)
+
+        code_r, hdrs_r, body_r = self._req("GET", f"/synth_1h_sparse.mkv?gen={g1}", {"Range": "bytes=2-5"})
         self.assertEqual(code_r, 206)
         self.assertEqual(body_r, b"2345")
         self.assertEqual(hdrs_r.get("Content-Range"), f"bytes 2-5/{len(self.mkv_bytes)}")
 
+        st_after = json.loads(self._req("GET", f"/__stats?gen={g1}")[2])
+        self.assertEqual(st_after["range_requests"], 1)
+        self.assertEqual(st_after["get_requests"], 1)
+        self.assertEqual(st_after["flushed_bytes"], 4)
+        self.assertEqual(st_after["first_range_header"], "bytes=2-5")
+
         for bad_rng in ("bytes=abc-", "bytes=9999-", "bytes=10-5", "bytes=0-1,2-3", "items=0-5"):
-            code_b, hdrs_b, _ = self._req("GET", "/synth_1h_sparse.mkv", {"Range": bad_rng})
+            code_b, hdrs_b, _ = self._req("GET", f"/synth_1h_sparse.mkv?gen={g1}", {"Range": bad_rng})
             self.assertEqual(code_b, 416, f"Expected 416 for {bad_rng}, got {code_b}")
             self.assertEqual(hdrs_b.get("Content-Range"), f"bytes */{len(self.mkv_bytes)}")
 
-    def test_health_reset_generation_and_stats(self) -> None:
-        code_ok, _, body_ok = self._req("GET", "/__health")
-        self.assertEqual(code_ok, 200)
-        self.assertTrue(json.loads(body_ok)["ok"])
+    def test_slow_stale_generation_request_cannot_pollute_new_generation(self) -> None:
+        slow_srv = srv_mod.create_server(self.fix_dir, "127.0.0.1", 0, rtt_ms=250)
+        slow_port = slow_srv.server_address[1]
+        t = threading.Thread(target=slow_srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            g1 = json.loads(self._req("POST", "/__reset", port=slow_port)[2])["generation_id"]
+            # Fire a slow request bound to g1.
+            done = threading.Event()
+            def _slow_get() -> None:
+                self._req("GET", f"/synth_1h_sparse.mkv?gen={g1}", {"Range": "bytes=0-9"}, port=slow_port)
+                done.set()
 
-        code_rst, _, body_rst = self._req("POST", "/__reset")
-        self.assertEqual(code_rst, 200)
-        g1 = json.loads(body_rst)["generation_id"]
+            worker = threading.Thread(target=_slow_get, daemon=True)
+            worker.start()
+            time.sleep(0.05)
 
-        self._req("GET", "/synth_1h_sparse.mkv", {"Range": "bytes=0-3"})
-        code_st, _, body_st = self._req("GET", "/__stats")
-        self.assertEqual(code_st, 200)
-        st = json.loads(body_st)
-        self.assertEqual(st["generation_id"], g1)
-        self.assertEqual(st["range_requests"], 1)
-        self.assertEqual(st["flushed_bytes"], 4)
-        self.assertEqual(st["attempted_bytes"], 4)
-        self.assertEqual(st["first_range_header"], "bytes=0-3")
+            # Reset to g2 while g1's slow request is still sleeping in RTT.
+            g2 = json.loads(self._req("POST", "/__reset", port=slow_port)[2])["generation_id"]
+            self.assertGreater(g2, g1)
 
-        _, _, body_rst2 = self._req("POST", "/__reset")
-        st2 = json.loads(body_rst2)
-        self.assertGreater(st2["generation_id"], g1)
-        self.assertEqual(st2["range_requests"], 0)
+            # Wait for g1's slow request to complete.
+            self.assertTrue(done.wait(timeout=5))
+
+            st1 = json.loads(self._req("GET", f"/__stats?gen={g1}", port=slow_port)[2])
+            st2 = json.loads(self._req("GET", f"/__stats?gen={g2}", port=slow_port)[2])
+            self.assertEqual(st1["range_requests"], 1)
+            self.assertEqual(st1["flushed_bytes"], 10)
+            self.assertEqual(st2["range_requests"], 0)
+            self.assertEqual(st2["get_requests"], 0)
+            self.assertEqual(st2["attempted_bytes"], 0)
+            self.assertEqual(st2["flushed_bytes"], 0)
+            self.assertEqual(st2["aborted_writes"], 0)
+        finally:
+            slow_srv.shutdown()
+            slow_srv.server_close()
+
+    def test_unknown_generation_returns_404(self) -> None:
+        code, _, _ = self._req("GET", "/__stats?gen=99999")
+        self.assertEqual(code, 404)
 
 
 if __name__ == "__main__":

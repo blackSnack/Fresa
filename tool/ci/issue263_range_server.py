@@ -8,18 +8,28 @@ Serves ONLY the 4 generated artifacts from a fixture directory:
   - /synth_2h_manifest.json
 
 Control endpoints (loopback test telemetry):
-  - GET  /__health -> 200 {"ok": true}
-  - POST /__reset  -> increments generation_id and zeroes counters
-  - GET  /__stats  -> current stats JSON (generation_id, range_requests,
-                      attempted_bytes, flushed_bytes, aborted_writes,
-                      first_range_header)
+  - GET  /__health        -> 200 {"ok": true}
+  - POST /__reset         -> allocates a new unique generation_id bucket
+  - GET  /__stats?gen=ID  -> returns stats ONLY for that generation_id bucket
+                             (late/slow requests from older generations never
+                             pollute newer generation buckets)
+
+Per-generation counters (strictly bound to request's ?gen=<id> query param):
+  - generation_id
+  - range_requests      (real GET 206 Range requests only; NEVER HEAD/manifest)
+  - get_requests        (real GET MKV requests, 200 or 206)
+  - head_requests       (HEAD MKV requests only)
+  - manifest_requests   (GET/HEAD manifest JSON requests only)
+  - attempted_bytes     (MKV GET bytes attempted before flush)
+  - flushed_bytes       (MKV GET bytes successfully flushed)
+  - aborted_writes      (MKV GET socket write aborts)
+  - first_range_header  (first real GET Range header for this generation)
 
 Security & protocol invariants:
   - Rejects path traversal (.., %2e, backslashes) and any non-whitelisted path.
   - Rejects malformed or out-of-range Range headers with HTTP 416.
   - Supports proper HEAD (headers only, 0 body bytes) and GET (200/206).
-  - Verifies real file SHA-256, byte size, durationMs, and audio track IDs
-    before serving.
+  - Verifies real file SHA-256, byte size, durationMs, and audio track IDs.
 
 Stdlib-only; portable across macOS, Linux, and Windows.
 """
@@ -30,9 +40,7 @@ import argparse
 import hashlib
 import http.server
 import json
-import os
 import re
-import sys
 import threading
 import time
 import urllib.parse
@@ -50,6 +58,20 @@ ALLOWED_ARTIFACTS = frozenset(
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _new_bucket(gen_id: int) -> Dict[str, Any]:
+    return {
+        "generation_id": gen_id,
+        "range_requests": 0,
+        "get_requests": 0,
+        "head_requests": 0,
+        "manifest_requests": 0,
+        "attempted_bytes": 0,
+        "flushed_bytes": 0,
+        "aborted_writes": 0,
+        "first_range_header": "",
+    }
 
 
 def sha256_file(path: Path) -> str:
@@ -79,12 +101,16 @@ def verify_fixture_pair(mkv_path: Path, manifest_path: Path) -> Dict[str, Any]:
         raise ValueError(f"Invalid manifest sha256: {expected_sha!r}")
     actual_sha = sha256_file(mkv_path)
     if actual_sha != expected_sha:
-        raise ValueError(f"SHA-256 mismatch for {mkv_path.name}: actual={actual_sha} != manifest={expected_sha}")
+        raise ValueError(
+            f"SHA-256 mismatch for {mkv_path.name}: actual={actual_sha} != manifest={expected_sha}"
+        )
 
     expected_size = manifest.get("fileSizeBytes")
     actual_size = mkv_path.stat().st_size
     if not isinstance(expected_size, int) or expected_size <= 0 or expected_size != actual_size:
-        raise ValueError(f"Size mismatch for {mkv_path.name}: actual={actual_size} != manifest={expected_size!r}")
+        raise ValueError(
+            f"Size mismatch for {mkv_path.name}: actual={actual_size} != manifest={expected_size!r}"
+        )
 
     dur_ms = manifest.get("durationMs")
     if not isinstance(dur_ms, int) or dur_ms <= 0:
@@ -137,9 +163,7 @@ def parse_single_range_header(header: str, total: int) -> Optional[Tuple[int, in
         suffix_len = int(end_s)
         if suffix_len <= 0:
             return None
-        start = max(0, total - suffix_len)
-        end = total - 1
-        return start, end
+        return max(0, total - suffix_len), total - 1
     start = int(start_s)
     end = int(end_s) if end_s else (total - 1)
     if start >= total or start > end:
@@ -148,7 +172,6 @@ def parse_single_range_header(header: str, total: int) -> Optional[Tuple[int, in
 
 
 def _resolve_whitelisted_artifact(raw_path: str, fix_dir: Path) -> Optional[Tuple[Path, str]]:
-    """Returns `(resolved_file_path, filename)` if strictly whitelisted."""
     decoded = urllib.parse.unquote(raw_path)
     if ".." in decoded or "\\" in decoded or "\x00" in decoded:
         return None
@@ -164,6 +187,17 @@ def _resolve_whitelisted_artifact(raw_path: str, fix_dir: Path) -> Optional[Tupl
     return candidate, rel
 
 
+def _parse_gen_param(query: str) -> Optional[int]:
+    params = urllib.parse.parse_qs(query)
+    vals = params.get("gen")
+    if not vals:
+        return None
+    try:
+        return int(vals[0])
+    except ValueError:
+        return None
+
+
 def create_server(
     fix_dir: Path,
     host: str,
@@ -173,15 +207,16 @@ def create_server(
     log_path: Optional[Path] = None,
 ) -> http.server.ThreadingHTTPServer:
     lock = threading.Lock()
-    stats: Dict[str, Any] = {
-        "generation_id": 0,
-        "range_requests": 0,
-        "attempted_bytes": 0,
-        "flushed_bytes": 0,
-        "aborted_writes": 0,
-        "first_range_header": "",
+    state: Dict[str, Any] = {
+        "latest_gen": 0,
+        "buckets": {0: _new_bucket(0)},
     }
     root = fix_dir.resolve()
+
+    def _get_bucket(gen_id: Optional[int]) -> Optional[Dict[str, Any]]:
+        if gen_id is None:
+            return None
+        return state["buckets"].get(gen_id)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -199,33 +234,34 @@ def create_server(
                 self.wfile.write(body)
 
         def do_POST(self) -> None:
-            clean = self.path.split("?", 1)[0]
-            if clean == "/__reset":
+            split = urllib.parse.urlsplit(self.path)
+            if split.path == "/__reset":
                 with lock:
-                    next_gen = int(stats["generation_id"]) + 1
-                    stats.update(
-                        {
-                            "generation_id": next_gen,
-                            "range_requests": 0,
-                            "attempted_bytes": 0,
-                            "flushed_bytes": 0,
-                            "aborted_writes": 0,
-                            "first_range_header": "",
-                        }
-                    )
-                    snap = dict(stats)
+                    next_gen = int(state["latest_gen"]) + 1
+                    state["latest_gen"] = next_gen
+                    bucket = _new_bucket(next_gen)
+                    state["buckets"][next_gen] = bucket
+                    snap = dict(bucket)
                 self._send_json(200, {"ok": True, **snap})
                 return
             self._send_json(404, {"error": "not_found"})
 
         def _serve_artifact(self) -> None:
-            clean = self.path.split("?", 1)[0]
+            split = urllib.parse.urlsplit(self.path)
+            clean = split.path
+            req_gen = _parse_gen_param(split.query)
+
             if clean == "/__health":
                 self._send_json(200, {"ok": True})
                 return
             if clean == "/__stats":
                 with lock:
-                    snap = dict(stats)
+                    target_gen = req_gen if req_gen is not None else int(state["latest_gen"])
+                    bucket = _get_bucket(target_gen)
+                    if bucket is None:
+                        self._send_json(404, {"error": f"unknown generation_id: {target_gen}"})
+                        return
+                    snap = dict(bucket)
                 self._send_json(200, snap)
                 return
 
@@ -234,8 +270,26 @@ def create_server(
                 self._send_json(404, {"error": "not_allowed_or_not_found"})
                 return
             fp, name = resolved
+            is_manifest = name.endswith(".json")
+            is_head = self.command == "HEAD"
+
+            # Bind this request strictly to the generation declared on its URL
+            # BEFORE any RTT sleep so slow/late requests never pollute newer gens.
+            with lock:
+                bound_bucket = _get_bucket(req_gen)
+
+            if is_manifest:
+                if bound_bucket is not None:
+                    with lock:
+                        bound_bucket["manifest_requests"] += 1
+            elif is_head:
+                if bound_bucket is not None:
+                    with lock:
+                        bound_bucket["head_requests"] += 1
+
             if rtt_ms > 0:
                 time.sleep(rtt_ms / 1000.0)
+
             total = fp.stat().st_size
             rng = self.headers.get("Range")
             start, end = 0, total - 1
@@ -250,13 +304,17 @@ def create_server(
                     return
                 start, end = parsed
                 status = 206
+
+            if not is_manifest and not is_head and bound_bucket is not None:
                 with lock:
-                    stats["range_requests"] += 1
-                    if not stats["first_range_header"]:
-                        stats["first_range_header"] = rng
+                    bound_bucket["get_requests"] += 1
+                    if status == 206:
+                        bound_bucket["range_requests"] += 1
+                        if not bound_bucket["first_range_header"]:
+                            bound_bucket["first_range_header"] = rng
 
             length = max(0, end - start + 1)
-            ctype = "application/json" if name.endswith(".json") else "video/x-matroska"
+            ctype = "application/json" if is_manifest else "video/x-matroska"
             self.send_response(status)
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Type", ctype)
@@ -264,7 +322,7 @@ def create_server(
                 self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
             self.send_header("Content-Length", str(length))
             self.end_headers()
-            if self.command == "HEAD":
+            if is_head:
                 return
 
             with fp.open("rb") as fh:
@@ -274,16 +332,19 @@ def create_server(
                     chunk = fh.read(min(65536, rem))
                     if not chunk:
                         break
-                    with lock:
-                        stats["attempted_bytes"] += len(chunk)
+                    if not is_manifest and bound_bucket is not None:
+                        with lock:
+                            bound_bucket["attempted_bytes"] += len(chunk)
                     try:
                         self.wfile.write(chunk)
                         self.wfile.flush()
-                        with lock:
-                            stats["flushed_bytes"] += len(chunk)
+                        if not is_manifest and bound_bucket is not None:
+                            with lock:
+                                bound_bucket["flushed_bytes"] += len(chunk)
                     except (BrokenPipeError, ConnectionResetError, OSError):
-                        with lock:
-                            stats["aborted_writes"] += 1
+                        if not is_manifest and bound_bucket is not None:
+                            with lock:
+                                bound_bucket["aborted_writes"] += 1
                         break
                     rem -= len(chunk)
 
