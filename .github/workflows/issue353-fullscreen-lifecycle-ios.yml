@@ -272,12 +272,15 @@ jobs:
                   if bounds is None:
                       return super().copyfile(source, outputfile)
                   remaining = bounds[1] - bounds[0] + 1
-                  while remaining > 0:
-                      chunk = source.read(min(65536, remaining))
-                      if not chunk:
-                          break
-                      outputfile.write(chunk)
-                      remaining -= len(chunk)
+                  try:
+                      while remaining > 0:
+                          chunk = source.read(min(65536, remaining))
+                          if not chunk:
+                              break
+                          outputfile.write(chunk)
+                          remaining -= len(chunk)
+                  except (BrokenPipeError, ConnectionResetError):
+                      return
 
           class ReuseTCPServer(socketserver.ThreadingTCPServer):
               allow_reuse_address = True

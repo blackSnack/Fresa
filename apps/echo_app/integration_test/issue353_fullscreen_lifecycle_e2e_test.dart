@@ -479,6 +479,35 @@ void main() {
         }
       }
 
+      Future<void> tapFsControl(
+        Finder finder, {
+        required String label,
+        Duration timeout = const Duration(seconds: 25),
+      }) async {
+        final deadline = DateTime.now().add(timeout);
+        final hitTestable = finder.hitTestable();
+        Offset? prevCenter;
+        while (DateTime.now().isBefore(deadline)) {
+          await ensureFsControlsVisible();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          await _pumpFrame(tester);
+          if (hitTestable.evaluate().isNotEmpty) {
+            final center = tester.getCenter(finder);
+            if (prevCenter != null && (center - prevCenter).distance < 0.5) {
+              await tester.tap(finder);
+              await _pumpFrame(tester);
+              return;
+            }
+            prevCenter = center;
+          } else {
+            prevCenter = null;
+          }
+        }
+        throw TestFailure(
+          'Timed out waiting for hit-testable fullscreen control $label',
+        );
+      }
+
       EchoV6IconKind readFsPlayIcon() {
         final btn = find.descendant(
           of: find.byType(FullscreenPlayerOverlay),
@@ -595,9 +624,28 @@ void main() {
           .valueOrNull!;
       await seedBundle.closeAll();
 
-      transport = MediaKitEngineAdapter();
+      final mpvPlayer = Player();
+      final mpvLogs = <String>[];
+      final mpvLogSub = mpvPlayer.stream.log.listen((log) {
+        if (log.level == 'error' || log.level == 'warn') {
+          final entry = '[${log.prefix}/${log.level}] ${log.text.trim()}';
+          if (mpvLogs.length < 30) mpvLogs.add(entry);
+          // ignore: avoid_print
+          print('[E2E_353_MPV_LOG] $entry');
+        }
+      });
+      transport = MediaKitEngineAdapter(
+        player: mpvPlayer,
+        onDiagnostic: (event) {
+          // ignore: avoid_print
+          print('[E2E_353_MPV_DIAG] $event');
+        },
+      );
       final smbTransport = _LoopbackOnlySmbTransport(videoBytes);
       final vfs = _BytesSmbVfsAdapter(videoBytes);
+      addTearDown(() async {
+        await mpvLogSub.cancel();
+      });
       root = await bootstrapEchoCompositionRoot(
         dictionaryAdaptersByLanguage: <StudyLibraryId, DictionaryPort>{
           StudyLibraryId.en: _MinimalEnDict(),
@@ -740,8 +788,13 @@ void main() {
             'Scenario A: foreground resume must rebind SMB port, keep playing, and advance past 7400ms',
         debugDetails: () {
           final s = transport!.currentState;
+          final ps = mpvPlayer.state;
           return 'uri=${s.source?.uri} playing=${s.isPlaying} '
-              'posMs=${s.position.inMilliseconds} err=${s.errorMessage}';
+              'posMs=${s.position.inMilliseconds} durMs=${s.duration.inMilliseconds} '
+              'err=${s.errorMessage} vfsReqs=${vfs.rangeRequests} '
+              'mpvPlaying=${ps.playing} mpvBuf=${ps.buffering} '
+              'mpvComp=${ps.completed} mpvPosMs=${ps.position.inMilliseconds} '
+              'mpvDurMs=${ps.duration.inMilliseconds} logs=${mpvLogs.length}';
         },
       );
       await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
@@ -766,9 +819,7 @@ void main() {
       // =====================================================================
       // SCENARIO B: User pause in fullscreen -> bg -> fg MUST stay paused
       // =====================================================================
-      await ensureFsControlsVisible();
-      await _tapFinder(
-        tester,
+      await tapFsControl(
         find.descendant(
           of: find.byType(FullscreenPlayerOverlay),
           matching:
@@ -824,9 +875,7 @@ void main() {
       // SCENARIO C: Repeated bg/fg cycles (2x) + exit & re-enter fullscreen
       // =====================================================================
       await transport.seek(const Duration(milliseconds: 1200));
-      await ensureFsControlsVisible();
-      await _tapFinder(
-        tester,
+      await tapFsControl(
         find.descendant(
           of: find.byType(FullscreenPlayerOverlay),
           matching:
@@ -889,8 +938,7 @@ void main() {
       );
 
       // Exit fullscreen via real UI exit button, confirm inline still playing, then re-enter.
-      await _tapFinder(
-        tester,
+      await tapFsControl(
         find.descendant(
           of: find.byType(FullscreenPlayerOverlay),
           matching:
@@ -950,10 +998,8 @@ void main() {
       expect(find.textContaining('SmbCharlie'), findsNothing);
 
       // Start playback on Local Ep2 from fullscreen controls & advance into LocalEcho.
-      await ensureFsControlsVisible();
       if (!transport.currentState.isPlaying) {
-        await _tapFinder(
-          tester,
+        await tapFsControl(
           find.descendant(
             of: find.byType(FullscreenPlayerOverlay),
             matching:
@@ -1021,10 +1067,8 @@ void main() {
       expect(find.textContaining('WebDavFoxtrot'), findsOneWidget);
       expect(find.textContaining('LocalEcho'), findsNothing);
 
-      await ensureFsControlsVisible();
       if (!transport.currentState.isPlaying) {
-        await _tapFinder(
-          tester,
+        await tapFsControl(
           find.descendant(
             of: find.byType(FullscreenPlayerOverlay),
             matching:
