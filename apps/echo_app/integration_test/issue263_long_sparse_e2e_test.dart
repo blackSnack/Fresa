@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:adapter_storage/adapter_storage.dart';
@@ -643,6 +644,100 @@ Future<({
   }
 }
 
+const String _kNoSpeechVadError = 'Silero VAD 未检测到有效人声区间，请手动微调延迟';
+
+({
+  int winCount,
+  int totalSpans,
+  bool allDecodedPositiveBytes,
+  bool allHaveTracks,
+  int doneWindows,
+  int doneSpans,
+  bool hasDone,
+}) _parseSparseDiagnostics(List<String> diag) {
+  final winBytesRe = RegExp(r'\bbytes=(\d+)\b');
+  final winTracksRe = RegExp(r'\btracks=(\d+)\b');
+  final winSpansRe = RegExp(r'\bspans=(\d+)\b');
+  final doneRe = RegExp(r'align_sparse_done\s+windows=(\d+)\s+spans=(\d+)\b');
+  var winCount = 0;
+  var totalSpans = 0;
+  var allBytesOk = true;
+  var allTracksOk = true;
+  var doneWindows = 0;
+  var doneSpans = 0;
+  var hasDone = false;
+
+  for (final line in diag) {
+    if (line.startsWith('align_sparse_win ')) {
+      winCount++;
+      final b = int.tryParse(winBytesRe.firstMatch(line)?.group(1) ?? '') ?? 0;
+      final t = int.tryParse(winTracksRe.firstMatch(line)?.group(1) ?? '') ?? 0;
+      final s = int.tryParse(winSpansRe.firstMatch(line)?.group(1) ?? '') ?? -1;
+      if (b <= 0) allBytesOk = false;
+      if (t < 2) allTracksOk = false;
+      if (s > 0) totalSpans += s;
+    } else if (line.startsWith('align_sparse_done ')) {
+      final m = doneRe.firstMatch(line);
+      if (m != null) {
+        hasDone = true;
+        doneWindows = int.tryParse(m.group(1) ?? '') ?? 0;
+        doneSpans = int.tryParse(m.group(2) ?? '') ?? -1;
+      }
+    }
+  }
+  return (
+    winCount: winCount,
+    totalSpans: totalSpans,
+    allDecodedPositiveBytes: winCount > 0 && allBytesOk,
+    allHaveTracks: winCount > 0 && allTracksOk,
+    doneWindows: doneWindows,
+    doneSpans: doneSpans,
+    hasDone: hasDone,
+  );
+}
+
+bool _isVerifiedNoSpeechDecode({
+  required String? extractError,
+  required int rangeRequests,
+  required List<String> diag,
+}) {
+  if (extractError != _kNoSpeechVadError) return false;
+  if (rangeRequests <= 0) return false;
+  final parsed = _parseSparseDiagnostics(diag);
+  return parsed.hasDone &&
+      parsed.doneWindows > 0 &&
+      parsed.doneSpans == 0 &&
+      parsed.winCount >= parsed.doneWindows &&
+      parsed.allDecodedPositiveBytes &&
+      parsed.allHaveTracks;
+}
+
+/// Builds a wrong-rhythm subtitle set anchored at the SAME real speech-bearing
+/// timestamps as [rawCues] so sparse probe windows genuinely hit decoded speech
+/// while cue cadence/durations no longer match the episode's dialogue.
+List<Map<String, dynamic>> _buildWrongRhythmCuesAtSpeechAnchors(
+  List<dynamic> rawCues,
+) {
+  final out = <Map<String, dynamic>>[];
+  for (var i = 0; i < rawCues.length; i++) {
+    final c = rawCues[i] as Map<String, dynamic>;
+    // Deterministic per-cue jitter (±1.8s..±5.4s) + altered duration breaks
+    // multi-cue constant-shift consensus while staying inside the same
+    // speech-bearing probe windows.
+    final jitterMs = ((i * 2719) % 7200) - 3600;
+    final durMs = 700 + ((i * 1103) % 2100);
+    final rawStartMs = (c['startMs'] as num).toInt();
+    final startMs = math.max<int>(1000, rawStartMs + jitterMs);
+    out.add(<String, dynamic>{
+      'index': (c['index'] as num).toInt(),
+      'startMs': startMs,
+      'endMs': startMs + durMs,
+      'text': c['text'] as String,
+    });
+  }
+  return out;
+}
+
 Future<void> _runTier({
   required WidgetTester tester,
   required String tierLabel,
@@ -766,34 +861,111 @@ Future<void> _runTier({
             .cues
             .first
             .startMs;
+    final wrongDiag = _parseSparseDiagnostics(wrongRes.diag);
     final wrongEnv = wrongRes.envelope;
-    final wrongWinCount = wrongEnv?.probeWindows.length ?? 0;
+    final wrongWinCount = wrongEnv?.probeWindows.length ?? wrongDiag.winCount;
     final wrongSpeechSpans = wrongEnv?.probeWindows.fold<int>(
           0,
           (sum, w) => sum + w.speechSpans.length,
         ) ??
-        0;
+        wrongDiag.totalSpans;
+    final wrongNoSpeechVerified = _isVerifiedNoSpeechDecode(
+      extractError: wrongRes.extractError,
+      rangeRequests: wrongRes.rangeRequests,
+      diag: wrongRes.diag,
+    );
     // ignore: avoid_print
     print(
       '[E263_NEG] tier=$tierLabel case=wrong_ep updated=${wrongRes.updatedTrack != null} '
       'updatedMediaId=${wrongRes.updatedTrack?.mediaId} before=$wrongBefore after=$wrongAfter '
       'delta=${wrongAfter - wrongBefore} extractError="${wrongRes.extractError ?? ""}" '
       'wins=$wrongWinCount speechSpans=$wrongSpeechSpans '
+      'done=${wrongDiag.hasDone}(${wrongDiag.doneWindows}/${wrongDiag.doneSpans}) '
+      'noSpeechVerified=$wrongNoSpeechVerified '
       'rangeReqs=${wrongRes.rangeRequests} '
       'attemptedBytes=${wrongRes.attemptedBytes} flushedBytes=${wrongRes.flushedBytes} '
       'abortedWrites=${wrongRes.abortedWrites}',
     );
-    if (wrongRes.extractError != null) {
-      failures.add('$tierLabel wrong_ep extraction failed instead of exercising rejection: ${wrongRes.extractError}');
-    }
-    if (wrongRes.rangeRequests <= 0 || wrongWinCount == 0 || wrongSpeechSpans == 0) {
+    if (wrongRes.extractError == null) {
+      if (wrongRes.rangeRequests <= 0 || wrongWinCount == 0 || wrongSpeechSpans == 0) {
+        failures.add(
+          '$tierLabel wrong_ep lacked decoded speech evidence '
+          '(rangeReqs=${wrongRes.rangeRequests}, wins=$wrongWinCount, speechSpans=$wrongSpeechSpans)',
+        );
+      }
+    } else if (!wrongNoSpeechVerified) {
       failures.add(
-        '$tierLabel wrong_ep lacked decoded speech evidence '
-        '(rangeReqs=${wrongRes.rangeRequests}, wins=$wrongWinCount, speechSpans=$wrongSpeechSpans)',
+        '$tierLabel wrong_ep failed without verified no-speech decode evidence: ${wrongRes.extractError}',
       );
     }
     if (wrongRes.updatedTrack != null || wrongAfter != wrongBefore) {
       failures.add('$tierLabel accepted wrong-episode cues (delta=${wrongAfter - wrongBefore}ms)');
+    }
+
+    // 2b. On tiers where manifest wrongEpisodeCues landed in silent windows,
+    // also run a deterministic WITH-SPEECH wrong-rhythm negative control so
+    // algorithmic rejection against real decoded speech is always proven.
+    if (wrongNoSpeechVerified) {
+      final rhythmCues = _buildWrongRhythmCuesAtSpeechAnchors(rawCues);
+      final rhythmId = await _importAndBind(
+        bundle: bundle,
+        title: '${tierLabel}_wrong_rhythm_speech',
+        sourceUri: '${endpoint.uri}?case=${tierLabel}_wrong_rhythm_speech',
+        durationMs: durationMs,
+        srtBytes: _buildSrtBytes(rhythmCues),
+      );
+      final rhythmBefore =
+          (await bundle.subtitleSnapshot.loadEffectiveSnapshot(StudyLibraryId.en, rhythmId))
+              .valueOrNull!
+              .cues
+              .first
+              .startMs;
+      final rhythmRes = await _runRealSheetAlign(
+        tester: tester,
+        bundle: bundle,
+        endpoint: endpoint,
+        mediaId: rhythmId,
+        audioTrackId: primaryTrackId,
+        caseCacheDir: Directory('${tmpDir.path}${Platform.pathSeparator}vad_wrong_rhythm'),
+        maxWait: const Duration(seconds: 45),
+      );
+      final rhythmAfter =
+          (await bundle.subtitleSnapshot.loadEffectiveSnapshot(StudyLibraryId.en, rhythmId))
+              .valueOrNull!
+              .cues
+              .first
+              .startMs;
+      final rhythmEnv = rhythmRes.envelope;
+      final rhythmWinCount = rhythmEnv?.probeWindows.length ?? 0;
+      final rhythmSpeechSpans = rhythmEnv?.probeWindows.fold<int>(
+            0,
+            (sum, w) => sum + w.speechSpans.length,
+          ) ??
+          0;
+      // ignore: avoid_print
+      print(
+        '[E263_NEG] tier=$tierLabel case=wrong_rhythm_speech '
+        'updated=${rhythmRes.updatedTrack != null} before=$rhythmBefore after=$rhythmAfter '
+        'delta=${rhythmAfter - rhythmBefore} extractError="${rhythmRes.extractError ?? ""}" '
+        'wins=$rhythmWinCount speechSpans=$rhythmSpeechSpans '
+        'rangeReqs=${rhythmRes.rangeRequests} flushedBytes=${rhythmRes.flushedBytes}',
+      );
+      if (rhythmRes.extractError != null) {
+        failures.add(
+          '$tierLabel wrong_rhythm_speech extraction failed instead of exercising with-speech rejection: ${rhythmRes.extractError}',
+        );
+      }
+      if (rhythmRes.rangeRequests <= 0 || rhythmWinCount == 0 || rhythmSpeechSpans == 0) {
+        failures.add(
+          '$tierLabel wrong_rhythm_speech lacked decoded speech evidence '
+          '(rangeReqs=${rhythmRes.rangeRequests}, wins=$rhythmWinCount, speechSpans=$rhythmSpeechSpans)',
+        );
+      }
+      if (rhythmRes.updatedTrack != null || rhythmAfter != rhythmBefore) {
+        failures.add(
+          '$tierLabel accepted wrong_rhythm_speech cues (delta=${rhythmAfter - rhythmBefore}ms)',
+        );
+      }
     }
 
     // 3. Negative control through real UI: wrong pure-noise track MUST NOT overwrite snapshot.
@@ -825,33 +997,28 @@ Future<void> _runTier({
             .cues
             .first
             .startMs;
-    final musicEnv = musicRes.envelope;
-    final musicWinCount = musicEnv?.probeWindows.length ?? 0;
-    final musicSpeechSpans = musicEnv?.probeWindows.fold<int>(
-          0,
-          (sum, w) => sum + w.speechSpans.length,
-        ) ??
-        0;
+    final musicDiag = _parseSparseDiagnostics(musicRes.diag);
+    final musicNoSpeechVerified = _isVerifiedNoSpeechDecode(
+      extractError: musicRes.extractError,
+      rangeRequests: musicRes.rangeRequests,
+      diag: musicRes.diag,
+    );
     // ignore: avoid_print
     print(
       '[E263_NEG] tier=$tierLabel case=music_track updated=${musicRes.updatedTrack != null} '
       'before=$musicBefore after=$musicAfter delta=${musicAfter - musicBefore} '
       'extractError="${musicRes.extractError ?? ""}" '
-      'wins=$musicWinCount speechSpans=$musicSpeechSpans '
+      'wins=${musicDiag.winCount} done=${musicDiag.hasDone}(${musicDiag.doneWindows}/${musicDiag.doneSpans}) '
+      'bytesOk=${musicDiag.allDecodedPositiveBytes} tracksOk=${musicDiag.allHaveTracks} '
+      'noSpeechVerified=$musicNoSpeechVerified '
       'rangeReqs=${musicRes.rangeRequests} flushedBytes=${musicRes.flushedBytes}',
     );
-    if (musicRes.extractError != null) {
-      failures.add('$tierLabel music_track extraction failed instead of exercising no-speech rejection: ${musicRes.extractError}');
-    }
-    if (musicRes.rangeRequests <= 0 || musicWinCount == 0) {
+    if (!musicNoSpeechVerified) {
       failures.add(
-        '$tierLabel music_track lacked native decode evidence '
-        '(rangeReqs=${musicRes.rangeRequests}, wins=$musicWinCount)',
-      );
-    }
-    if (musicSpeechSpans != 0) {
-      failures.add(
-        '$tierLabel music_track unexpectedly detected $musicSpeechSpans speech spans on noise-only track',
+        '$tierLabel music_track lacked verified no-speech decode evidence '
+        '(err="${musicRes.extractError ?? ""}", rangeReqs=${musicRes.rangeRequests}, '
+        'wins=${musicDiag.winCount}, done=${musicDiag.hasDone}/${musicDiag.doneWindows}/${musicDiag.doneSpans}, '
+        'bytesOk=${musicDiag.allDecodedPositiveBytes}, tracksOk=${musicDiag.allHaveTracks})',
       );
     }
     if (musicRes.updatedTrack != null || musicAfter != musicBefore) {
@@ -1209,4 +1376,70 @@ void main() {
       }
     },
   );
+
+  test('#263 negative-control diagnostic verifier rejects network/codec/partial failures', () {
+    const validDiag = <String>[
+      'align_sparse_win idx=0 reqStartMs=1000 actualStartMs=1000 firstPosMs=1000 bytes=1280000 pcmDurMs=40000 openMs=10 decodeMs=20 vadMs=30 tracks=2 spans=0 cov=0.00',
+      'align_sparse_win idx=1 reqStartMs=2000 actualStartMs=2000 firstPosMs=2000 bytes=1280000 pcmDurMs=40000 openMs=10 decodeMs=20 vadMs=30 tracks=2 spans=0 cov=0.00',
+      'align_sparse_done windows=2 spans=0 elapsedMs=100',
+    ];
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: _kNoSpeechVadError,
+        rangeRequests: 6,
+        diag: validDiag,
+      ),
+      isTrue,
+    );
+    // Network / codec error MUST fail.
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: '网络连接失败',
+        rangeRequests: 6,
+        diag: validDiag,
+      ),
+      isFalse,
+    );
+    // Missing Range traffic MUST fail.
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: _kNoSpeechVadError,
+        rangeRequests: 0,
+        diag: validDiag,
+      ),
+      isFalse,
+    );
+    // Missing align_sparse_done MUST fail.
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: _kNoSpeechVadError,
+        rangeRequests: 6,
+        diag: validDiag.sublist(0, 2),
+      ),
+      isFalse,
+    );
+    // Zero-byte window or non-zero speech spans MUST fail.
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: _kNoSpeechVadError,
+        rangeRequests: 6,
+        diag: const <String>[
+          'align_sparse_win idx=0 reqStartMs=1000 actualStartMs=1000 firstPosMs=1000 bytes=0 pcmDurMs=0 openMs=10 decodeMs=20 vadMs=30 tracks=2 spans=0 cov=0.00',
+          'align_sparse_done windows=1 spans=0 elapsedMs=10',
+        ],
+      ),
+      isFalse,
+    );
+    expect(
+      _isVerifiedNoSpeechDecode(
+        extractError: _kNoSpeechVadError,
+        rangeRequests: 6,
+        diag: const <String>[
+          'align_sparse_win idx=0 reqStartMs=1000 actualStartMs=1000 firstPosMs=1000 bytes=1280000 pcmDurMs=40000 openMs=10 decodeMs=20 vadMs=30 tracks=2 spans=2 cov=0.20',
+          'align_sparse_done windows=1 spans=2 elapsedMs=10',
+        ],
+      ),
+      isFalse,
+    );
+  });
 }
