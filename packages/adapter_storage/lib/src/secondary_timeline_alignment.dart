@@ -141,26 +141,37 @@ import 'package:engine_subtitle/engine_subtitle.dart';
     return seg.offsetMs;
   }
 
-  // Map each secondary cue (in cue-index order) to the nearest raw primary
-  // cue timestamp shifted into secondary's pre-scale coordinate space.
-  final secondarySegments = <SubtitleTimelineSegment>[];
-  var primaryCursor = 0;
-  for (final secCue in orderedSecondary) {
-    final targetPrimaryStart = secCue.startMs + estRaw.offsetMs;
-    while (primaryCursor + 1 < orderedPrimary.length) {
-      final curDist =
-          (orderedPrimary[primaryCursor].startMs - targetPrimaryStart).abs();
-      final nextDist =
-          (orderedPrimary[primaryCursor + 1].startMs - targetPrimaryStart)
-              .abs();
-      if (nextDist <= curDist) {
-        primaryCursor++;
+  int findNearestPrimaryIndex(int targetStartMs) {
+    var lo = 0;
+    var hi = orderedPrimary.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (orderedPrimary[mid].startMs < targetStartMs) {
+        lo = mid + 1;
       } else {
-        break;
+        hi = mid;
       }
     }
+    if (lo > 0) {
+      final prevDist = (orderedPrimary[lo - 1].startMs - targetStartMs).abs();
+      final currDist = (orderedPrimary[lo].startMs - targetStartMs).abs();
+      if (prevDist <= currDist) {
+        return lo - 1;
+      }
+    }
+    return lo;
+  }
+
+  // Map each secondary cue independently (by binary search in raw primary
+  // timestamp space) so non-monotonic secondary cue indices never leak a late
+  // segment offset back onto earlier cues, then assemble segments in cue-index
+  // order.
+  final secondarySegments = <SubtitleTimelineSegment>[];
+  for (final secCue in orderedSecondary) {
+    final targetPrimaryStart = secCue.startMs + estRaw.offsetMs;
+    final nearestIdx = findNearestPrimaryIndex(targetPrimaryStart);
     final segOffset =
-        segmentOffsetForPrimaryCueIndex(orderedPrimary[primaryCursor].index) +
+        segmentOffsetForPrimaryCueIndex(orderedPrimary[nearestIdx].index) +
             scaledShiftMs;
     if (secondarySegments.isNotEmpty &&
         secondarySegments.last.offsetMs == segOffset) {

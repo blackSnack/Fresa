@@ -172,6 +172,56 @@ void main() {
 
       expect(res.timelineMap, isNull);
     });
+
+    test('maps non-monotonic secondary cue indices (10s, 160s, 20s) to exact cut segment (#263 r5115558022)', () {
+      final rawP = buildRawPrimary();
+      final mappedP = primaryMap.apply(rawP);
+      // Same pre-scale raw timebase (+1000ms) with cue indices out of timestamp order:
+      // idx 0 @ 11s (seg0: +500), idx 1 @ 161s (seg1: +3500), idx 2 @ 21s (seg0: +500),
+      // plus the remaining cues so multi-cue support is strong.
+      final rawS = <ParsedSubtitleCue>[
+        const ParsedSubtitleCue(index: 0, startMs: 11000, endMs: 13500, text: 'S10s'),
+        const ParsedSubtitleCue(index: 1, startMs: 161000, endMs: 163500, text: 'S160s'),
+        const ParsedSubtitleCue(index: 2, startMs: 21000, endMs: 23500, text: 'S20s'),
+        const ParsedSubtitleCue(index: 3, startMs: 41000, endMs: 43500, text: 'S40s'),
+        const ParsedSubtitleCue(index: 4, startMs: 71000, endMs: 73500, text: 'S70s'),
+        const ParsedSubtitleCue(index: 5, startMs: 101000, endMs: 103500, text: 'S100s'),
+        const ParsedSubtitleCue(index: 6, startMs: 191000, endMs: 193500, text: 'S190s'),
+        const ParsedSubtitleCue(index: 7, startMs: 221000, endMs: 223500, text: 'S220s'),
+        const ParsedSubtitleCue(index: 8, startMs: 251000, endMs: 253500, text: 'S250s'),
+        const ParsedSubtitleCue(index: 9, startMs: 281000, endMs: 283500, text: 'S280s'),
+      ];
+
+      final res = resolveSecondaryTrackAlignment(
+        rawPrimaryCues: rawP,
+        mappedPrimaryCues: mappedP,
+        primaryOffsetMs: 0,
+        primaryMap: primaryMap,
+        secondaryCues: rawS,
+      );
+
+      expect(res.timelineMap, isNotNull);
+      expect(res.timelineMap!.scale, closeTo(scale, 0.0001));
+      final alignedS = res.timelineMap!.apply(rawS);
+      final expectedShift = (-1000 * scale).round();
+      // idx 0 (11s) and idx 2 (21s) MUST both get seg0 offset (+500 + expectedShift),
+      // while idx 1 (161s) MUST get seg1 offset (+3500 + expectedShift).
+      expect(
+        alignedS[0].startMs,
+        closeTo((11000 * scale).round() + 500 + expectedShift, 2),
+      );
+      expect(
+        alignedS[1].startMs,
+        closeTo((161000 * scale).round() + 3500 + expectedShift, 2),
+      );
+      expect(
+        alignedS[2].startMs,
+        closeTo((21000 * scale).round() + 500 + expectedShift, 2),
+      );
+      // Verify 3 distinct segments in index order: [0..0], [1..1], [2..4], [5..9] ->
+      // idx 0=seg0, idx 1=seg1, idx 2..5=seg0, idx 6..9=seg1 (4 segments).
+      expect(res.timelineMap!.segments.length, greaterThanOrEqualTo(3));
+    });
   });
 
   group('SqliteSubtitleRepositoryAdapter.autoAlignSecondaryTrack (#263)', () {
