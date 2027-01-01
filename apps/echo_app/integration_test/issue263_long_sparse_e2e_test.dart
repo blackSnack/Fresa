@@ -640,7 +640,11 @@ Future<void> _runTier({
   );
   await bundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.en);
   try {
+    final failures = <String>[];
+
     // 1. Cold E2E runs routed through the REAL SubtitleTrackManagerSheet UI.
+    //    Collect failures per case so one timeout/budget FAIL never skips the
+    //    remaining negative-shift, wrong-episode, or pure-noise cases.
     for (var i = 0; i < coldE2eShiftsMs.length; i++) {
       final shiftMs = coldE2eShiftsMs[i];
       final caseCache = Directory('${tmpDir.path}${Platform.pathSeparator}vad_cold_$i');
@@ -663,10 +667,13 @@ Future<void> _runTier({
       );
       final snap =
           await bundle.subtitleSnapshot.loadEffectiveSnapshot(StudyLibraryId.en, mediaId);
-      expect(snap.isOk, isTrue);
-      final appliedDeltaMs =
-          snap.valueOrNull!.cues.first.startMs - (firstGroundCueStartMs + shiftMs);
-      final errMs = (snap.valueOrNull!.cues.first.startMs - firstGroundCueStartMs).abs();
+      final snapOk = snap.isOk;
+      final appliedDeltaMs = snapOk
+          ? snap.valueOrNull!.cues.first.startMs - (firstGroundCueStartMs + shiftMs)
+          : 0;
+      final errMs = snapOk
+          ? (snap.valueOrNull!.cues.first.startMs - firstGroundCueStartMs).abs()
+          : -1;
       final winLogs = res.diag.where((e) => e.contains('align_sparse_win')).join(' | ');
       // ignore: avoid_print
       print(
@@ -679,14 +686,19 @@ Future<void> _runTier({
         'rttMs=$_rttMs updated=${res.updatedTrack != null} '
         'err="${res.extractError ?? ''}" wins="$winLogs"',
       );
-      expect(res.updatedTrack, isNotNull, reason: '$tierLabel shift=$shiftMs did not update via UI');
-      expect(errMs, lessThanOrEqualTo(250), reason: '$tierLabel shift=$shiftMs err=$errMs > 250ms');
-      expect(
-        res.elapsedMs,
-        lessThanOrEqualTo(budgetMs),
-        reason: '$tierLabel shift=$shiftMs exceeded budget: ${res.elapsedMs}ms > ${budgetMs}ms',
-      );
-      expect(res.rangeRequests, greaterThan(0));
+      if (!snapOk) failures.add('$tierLabel shift=$shiftMs snapshot read failed');
+      if (res.updatedTrack == null) {
+        failures.add('$tierLabel shift=$shiftMs did not update via UI');
+      }
+      if (errMs < 0 || errMs > 250) {
+        failures.add('$tierLabel shift=$shiftMs err=${errMs}ms > 250ms');
+      }
+      if (res.elapsedMs > budgetMs) {
+        failures.add('$tierLabel shift=$shiftMs exceeded budget: ${res.elapsedMs}ms > ${budgetMs}ms');
+      }
+      if (res.rangeRequests <= 0) {
+        failures.add('$tierLabel shift=$shiftMs rangeRequests=${res.rangeRequests} <= 0');
+      }
     }
 
     // 2. Negative control through real UI: wrong-episode MUST NOT overwrite snapshot.
@@ -726,8 +738,9 @@ Future<void> _runTier({
       'attemptedBytes=${wrongRes.attemptedBytes} flushedBytes=${wrongRes.flushedBytes} '
       'abortedWrites=${wrongRes.abortedWrites}',
     );
-    expect(wrongRes.updatedTrack, isNull, reason: '$tierLabel accepted wrong-episode cues (delta=${wrongAfter - wrongBefore}ms)');
-    expect(wrongAfter, equals(wrongBefore));
+    if (wrongRes.updatedTrack != null || wrongAfter != wrongBefore) {
+      failures.add('$tierLabel accepted wrong-episode cues (delta=${wrongAfter - wrongBefore}ms)');
+    }
 
     // 3. Negative control through real UI: wrong pure-noise track MUST NOT overwrite snapshot.
     final musicId = await _importAndBind(
@@ -758,8 +771,18 @@ Future<void> _runTier({
             .cues
             .first
             .startMs;
-    expect(musicRes.updatedTrack, isNull, reason: '$tierLabel accepted pure-noise track');
-    expect(musicAfter, equals(musicBefore));
+    // ignore: avoid_print
+    print(
+      '[E263_NEG] tier=$tierLabel case=music_track updated=${musicRes.updatedTrack != null} '
+      'before=$musicBefore after=$musicAfter delta=${musicAfter - musicBefore} '
+      'rangeReqs=${musicRes.rangeRequests} flushedBytes=${musicRes.flushedBytes}',
+    );
+    if (musicRes.updatedTrack != null || musicAfter != musicBefore) {
+      failures.add('$tierLabel accepted pure-noise track (delta=${musicAfter - musicBefore}ms)');
+    }
+
+    // Fail-closed overall gate for this tier after ALL independent cases ran.
+    expect(failures, isEmpty, reason: failures.join('; '));
   } finally {
     await endpoint.close();
     await bundle.closeAll();

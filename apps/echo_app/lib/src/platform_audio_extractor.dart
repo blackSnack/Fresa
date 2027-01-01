@@ -576,6 +576,7 @@ final class PlatformAudioEnvelopeExtractor
       required int decodedBytes,
     }) async {
       try {
+        final vadSw = Stopwatch()..start();
         final AudioSpeechEnvelope localEnv;
         if (customVad != null) {
           localEnv = await customVad(
@@ -594,6 +595,7 @@ final class PlatformAudioEnvelopeExtractor
             maxShards: 1,
           );
         }
+        vadSw.stop();
         final decodedDurMs = decodedBytes > 0
             ? ((decodedBytes / 2.0) * 1000.0 / 16000.0).round()
             : fallbackDurationMs;
@@ -617,7 +619,8 @@ final class PlatformAudioEnvelopeExtractor
           'align_sparse_win idx=$windowIndex reqStartMs=$requestedStartMs '
           'actualStartMs=$actualStartMs firstPosMs=$firstTimePosMs '
           'bytes=$decodedBytes pcmDurMs=$winDurationMs '
-          'openMs=$openMs decodeMs=$decodeMs tracks=$audioTrackCount '
+          'openMs=$openMs decodeMs=$decodeMs vadMs=${vadSw.elapsedMilliseconds} '
+          'tracks=$audioTrackCount '
           'spans=${shiftedSpans.length} '
           'cov=${window.speechCoverageRatio.toStringAsFixed(2)}',
         );
