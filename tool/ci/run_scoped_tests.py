@@ -259,11 +259,20 @@ def _run_test_registry_contract_gate(
         except py_compile.PyCompileError as exc:
             errors.append(f"{rel}: py_compile failed: {exc}")
 
-    # Live re-audit on disk: full repo audit when registry/workflows/rehearsal changed
-    # or in full mode; otherwise audit changed_files when registry exists.
+    # Live re-audit on disk: full repo audit when registry/workflows/rehearsal changed,
+    # when any governed file was deleted, or in full mode; otherwise audit changed_files.
     changed = list(plan.get("changed_files") or [])
+    has_deleted_governed = any(
+        (
+            (f.startswith("apps/echo_app/integration_test/") and f.endswith(".dart"))
+            or (f.startswith("tool/") and f.endswith(".py"))
+        )
+        and not (repo_root / f).is_file()
+        for f in changed
+    )
     full_audit = (
         plan.get("mode") == "full"
+        or has_deleted_governed
         or any(
             f in (tr.REGISTRY_RELPATH, "tool/ci/test_registry.py")
             or f.startswith(".github/workflows/")
@@ -273,10 +282,11 @@ def _run_test_registry_contract_gate(
     )
     reg_file_exists = (repo_root / tr.REGISTRY_RELPATH).is_file()
     if reg_file_exists or full_audit:
-        audit = tr.verify_repo_registry_audit(
+        audit = tr.audit_registry_json_and_python(
             repo_root,
             changed_files=None if full_audit else changed,
             python_test_roots=graph.python_test_roots,
+            dart_package_paths=sorted(graph.packages_by_path.keys()),
             run_py_compile=True,
         )
         for err in audit.get("errors") or []:

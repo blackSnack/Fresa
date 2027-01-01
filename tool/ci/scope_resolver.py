@@ -875,7 +875,7 @@ def resolve_scope(
     contract_violations: List[str] = []
     python_compile_targets: List[str] = []
     registry_data, registry_load_errors = tr.load_registry(graph.root)
-    parsed_workflows = tr.load_all_workflows(graph.root)
+    dart_pkg_paths = sorted(graph.packages_by_path.keys())
     direct_dart_pkgs: Set[str] = set()
     changed_by_pkg: Dict[str, List[str]] = {}
     domain_event_triggers: List[str] = []
@@ -977,32 +977,66 @@ def resolve_scope(
         if f.startswith("tool/"):
             run_arch_guard = True
             run_dart_analyze = True
-            if f.endswith(".py") and not any(
+            if f in {
+                "tool/check_workflows.dart",
+                "tool/check_test_registry.dart",
+                "tool/check_workflows_test.dart",
+            }:
+                run_registry_gate = True
+                reasons.append(f"workflow_guard_change:{os.path.basename(f)}")
+            elif f.endswith(".py") and not any(
                 f == py_root or f.startswith(py_root + "/")
                 for py_root in graph.python_test_roots
             ):
-                # Standalone tool/**/*.py MUST satisfy auditable registry/workflow
-                # invocation contract + py_compile. Fail-closed on violations!
+                # Standalone tool/**/*.py MUST be explicitly registered in
+                # test_registry.json (or cleanly deleted, verified via full audit).
                 run_registry_gate = True
                 exists_on_disk = (graph.root / f).is_file()
-                if exists_on_disk:
-                    python_compile_targets.append(f)
-                ok, tag, errs = tr.verify_python_script_contract(
-                    graph.root,
-                    parsed_workflows,
-                    registry_data,
-                    f,
-                    run_py_compile=exists_on_disk,
-                )
-                if ok:
-                    if f.startswith("tool/rehearsal/"):
-                        run_ci_py_tests = True
-                    reasons.append(f"tool_py_verified:{os.path.basename(f)}({tag})")
+                if not exists_on_disk:
+                    # Deleted/renamed script: skip per-file execution contract so
+                    # legitimate removal is not blocked; verify's full audit catches
+                    # any stale entry left in test_registry.json.
+                    reasons.append(f"deleted_tool_py_audit:{os.path.basename(f)}")
                 else:
-                    unmapped_paths.append(f)
-                    unregistered_tool_py_scripts.append(f)
-                    contract_violations.extend(errs)
-                    reasons.append(f"unregistered_tool_py_blocked:{os.path.basename(f)}")
+                    python_compile_targets.append(f)
+                    ok, tag, test_file_rel, errs = tr.classify_python_script(
+                        graph.root,
+                        registry_data,
+                        f,
+                        python_test_roots=graph.python_test_roots,
+                        dart_package_paths=dart_pkg_paths,
+                        run_py_compile=True,
+                    )
+                    if ok:
+                        if f.startswith("tool/rehearsal/"):
+                            run_ci_py_tests = True
+                        # Schedule the actual test suite declared by invoked_by.test_file!
+                        if test_file_rel:
+                            suite_owner = tr.resolve_test_file_owner(
+                                test_file_rel,
+                                graph.python_test_roots,
+                                dart_pkg_paths,
+                            )
+                            if suite_owner is not None:
+                                kind_s, target_s = suite_owner
+                                if kind_s == "python_root":
+                                    if target_s == "tool/ci":
+                                        run_ci_py_tests = True
+                                    elif target_s == "tool/f3_eval":
+                                        run_f3_eval_tests = True
+                                elif kind_s == "dart_pkg_path":
+                                    owner_pkg = graph.packages_by_path.get(target_s)
+                                    if owner_pkg is not None:
+                                        direct_dart_pkgs.add(owner_pkg.name)
+                                        changed_by_pkg.setdefault(owner_pkg.name, []).append(
+                                            test_file_rel
+                                        )
+                        reasons.append(f"tool_py_verified:{os.path.basename(f)}({tag})")
+                    else:
+                        unmapped_paths.append(f)
+                        unregistered_tool_py_scripts.append(f)
+                        contract_violations.extend(errs)
+                        reasons.append(f"unregistered_tool_py_blocked:{os.path.basename(f)}")
             elif f.startswith("tool/rehearsal/"):
                 run_ci_py_tests = True
                 run_registry_gate = True
@@ -1059,38 +1093,41 @@ def resolve_scope(
                     reasons.append("ios_native_change")
                 elif rel_in_app.startswith("integration_test/") and rel_in_app.endswith(".dart"):
                     bn = os.path.basename(rel_in_app)
-                    cls, detail, errs = tr.verify_integration_test_entry(
-                        graph.root,
-                        parsed_workflows,
-                        registry_data,
-                        f,
-                    )
-                    if cls == "ci_ios_unified_runner":
-                        group_a.update(ALL_GROUP_A_SUITES)
-                        group_b.update(ALL_GROUP_B_SUITES)
-                        reasons.append("ios_e2e_unified_runner")
-                    elif cls == "ci_ios_suite" and detail:
-                        if detail in ALL_GROUP_A_SUITES:
-                            group_a.add(detail)
-                        elif detail in ALL_GROUP_B_SUITES:
-                            group_b.add(detail)
-                        reasons.append(f"ios_e2e_suite:{detail}")
-                    elif cls == "dedicated_workflow":
-                        run_registry_gate = True
-                        reasons.append(f"dedicated_workflow_verified:{bn}")
-                    elif cls == "legacy_manual_qa":
-                        run_registry_gate = True
-                        reasons.append(f"legacy_manual_qa_baseline:{bn}")
+                    run_arch_guard = True
+                    run_registry_gate = True
+                    if not (graph.root / f).is_file():
+                        # Clean deletion/rename: skip per-file registration check;
+                        # verify's full audit catches any stale registry entry.
+                        reasons.append(f"deleted_integration_test_audit:{bn}")
                     else:
-                        # Hard fail-closed: NEVER pretend ordinary full_unit or
-                        # stock windows-build-test verified an unregistered or
-                        # spoofed integration_test/*.dart, and NEVER bloat
-                        # unrelated macOS iOS E2E suites.
-                        unmapped_paths.append(f)
-                        unregistered_integration_tests.append(f)
-                        contract_violations.extend(errs)
-                        run_registry_gate = True
-                        reasons.append(f"unregistered_integration_test_blocked:{bn}")
+                        cls, detail, errs = tr.classify_integration_test(
+                            graph.root,
+                            registry_data,
+                            f,
+                        )
+                        if cls == "ci_ios_unified_runner":
+                            group_a.update(ALL_GROUP_A_SUITES)
+                            group_b.update(ALL_GROUP_B_SUITES)
+                            reasons.append("ios_e2e_unified_runner")
+                        elif cls == "ci_ios_suite" and detail:
+                            if detail in ALL_GROUP_A_SUITES:
+                                group_a.add(detail)
+                            elif detail in ALL_GROUP_B_SUITES:
+                                group_b.add(detail)
+                            reasons.append(f"ios_e2e_suite:{detail}")
+                        elif cls == "dedicated_workflow":
+                            reasons.append(f"dedicated_workflow_registered:{bn}")
+                        elif cls == "legacy_manual_qa":
+                            reasons.append(f"legacy_manual_qa_baseline:{bn}")
+                        else:
+                            # Hard fail-closed: NEVER pretend ordinary full_unit or
+                            # stock windows-build-test verified an unregistered or
+                            # miswired integration_test/*.dart, and NEVER bloat
+                            # unrelated macOS iOS E2E suites.
+                            unmapped_paths.append(f)
+                            unregistered_integration_tests.append(f)
+                            contract_violations.extend(errs)
+                            reasons.append(f"unregistered_integration_test_blocked:{bn}")
                 elif rel_in_app.startswith("integration_test/"):
                     reasons.append(f"integration_test_asset:{os.path.basename(rel_in_app)}")
                 elif rel_in_app.startswith("test_driver/"):
