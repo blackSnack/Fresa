@@ -19,45 +19,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ios-long-sparse-263:
-    runs-on: macos-15-intel
-    timeout-minutes: 35
+  build-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.3'
-          channel: stable
-          cache: true
-      - name: Bootstrap workspace & preflight macOS media tools
+      - name: Install ffmpeg, ffprobe, and espeak-ng
         shell: bash
         run: |
           set -euo pipefail
-          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
-          mkdir -p "$OUT_DIR"
-          {
-            echo "=== Tool Preflight ($(date -u +%Y-%m-%dT%H:%M:%SZ)) ==="
-            echo "PATH=$PATH"
-            if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-              echo "ffmpeg/ffprobe missing on runner; installing via official Homebrew..."
-              HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
-            fi
-            echo "ffmpeg=$(command -v ffmpeg)"
-            ffmpeg -version | head -n 1
-            echo "ffprobe=$(command -v ffprobe)"
-            ffprobe -version | head -n 1
-            echo "say=$(command -v say)"
-            say -v '?' | grep 'en_' | head -n 5
-          } 2>&1 | tee "$OUT_DIR/preflight.log"
-          flutter precache --universal
-          flutter pub get
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg espeak-ng >/dev/null
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          espeak-ng --version | head -n 1
       - name: Unit test Range fixture host server & verifier
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m unittest tool/ci/tests/test_issue263_range_server.py -v
+          python3 -B -m unittest tool/ci/tests/test_issue263_range_server.py -v
       - name: Generate and verify 1h and 2h synthetic sparse MKV fixtures
-        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
@@ -70,7 +51,8 @@ jobs:
             --seed 26301 --codec-primary ac3 --codec-secondary aac
           python3 tool/ci/issue263_range_server.py verify \
             --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
-            --manifest "$FIX_DIR/synth_1h_manifest.json"
+            --manifest "$FIX_DIR/synth_1h_manifest.json" \
+            | tee "$FIX_DIR/verify_1h.json"
           python3 tool/fixtures/build_long_sparse_fixture.py \
             --duration-sec 7200 \
             --out-mkv "$FIX_DIR/synth_2h_sparse.mkv" \
@@ -78,8 +60,60 @@ jobs:
             --seed 26302 --codec-primary aac --codec-secondary ac3
           python3 tool/ci/issue263_range_server.py verify \
             --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
-            --manifest "$FIX_DIR/synth_2h_manifest.json"
+            --manifest "$FIX_DIR/synth_2h_manifest.json" \
+            | tee "$FIX_DIR/verify_2h.json"
+          ls -lh "$FIX_DIR"
+      - name: Upload verified 1h/2h fixture artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue263-fixtures-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/issue263_fixtures/synth_1h_sparse.mkv
+            ${{ runner.temp }}/issue263_fixtures/synth_1h_manifest.json
+            ${{ runner.temp }}/issue263_fixtures/synth_2h_sparse.mkv
+            ${{ runner.temp }}/issue263_fixtures/synth_2h_manifest.json
+            ${{ runner.temp }}/issue263_fixtures/verify_1h.json
+            ${{ runner.temp }}/issue263_fixtures/verify_2h.json
+          retention-days: 3
+
+  ios-long-sparse-263:
+    needs: [build-fixtures]
+    runs-on: macos-15-intel
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Download verified 1h/2h fixtures from Linux job
+        uses: actions/download-artifact@v4
+        with:
+          name: issue263-fixtures-${{ github.run_id }}
+          path: ${{ runner.temp }}/issue263_fixtures
+      - name: Re-verify fixture SHA-256, size, duration, and tracks on macOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          FIX_DIR="$RUNNER_TEMP/issue263_fixtures"
+          mkdir -p "$OUT_DIR"
+          {
+            python3 tool/ci/issue263_range_server.py verify \
+              --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
+              --manifest "$FIX_DIR/synth_1h_manifest.json"
+            python3 tool/ci/issue263_range_server.py verify \
+              --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
+              --manifest "$FIX_DIR/synth_2h_manifest.json"
+          } 2>&1 | tee "$OUT_DIR/fixture_verify_macos.log"
           echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+      - name: Bootstrap workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
       - name: Boot iOS Simulator and run standalone 1h/2h E2E via host Range server
         timeout-minutes: 20
         shell: bash

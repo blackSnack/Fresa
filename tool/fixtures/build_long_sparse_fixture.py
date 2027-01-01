@@ -124,7 +124,7 @@ def _detect_tts_backend() -> Tuple[str, List[str]]:
             return "windows_sapi", voices[:4]
     for bin_name in ("espeak-ng", "espeak"):
         if shutil.which(bin_name):
-            return bin_name, ["en-us"]
+            return bin_name, ["en-us", "en-gb"]
     raise RuntimeError(
         "No real OS TTS backend found (expected macOS `say`, Windows SAPI, or `espeak-ng`/`espeak`). "
         "Refusing to substitute repetitive sine-wave fake speech."
