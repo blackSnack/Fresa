@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -536,6 +537,198 @@ class TestSelectiveE2EAggregationAndTriage(unittest.TestCase):
         )
         self.assertFalse(unpack_tampered["verified"])
         self.assertTrue(any("driver_exe sha256 mismatch" in e for e in unpack_tampered["errors"]))
+
+    def test_sim_bundle_pack_unpack_with_prebuilt_photos_auth_uitest_and_negative_controls(
+        self,
+    ) -> None:
+        import tarfile as _tarfile
+
+        app_dir = self.root / "src_auth" / "Runner.app"
+        _write(app_dir / "Info.plist", "<plist/>")
+        drv = self.root / "src_auth" / "driver_exe"
+        _write(drv, "D" * 2048)
+        tsum = self.root / "src_auth" / "build_timeout_summary.json"
+        _write(tsum, json.dumps({"status": "ok", "exit_code": 0}))
+        auth_dir = self.root / "src_auth" / "products"
+        _write(
+            auth_dir / "PhotosAuthUITests_iphonesimulator18.5-x86_64.xctestrun",
+            "<plist/>",
+        )
+        _write(
+            auth_dir / "Debug-iphonesimulator" / "PhotosAuthUITests-Runner.app" / "Info.plist",
+            "<plist/>",
+        )
+        _write(
+            auth_dir
+            / "Debug-iphonesimulator"
+            / "PhotosAuthUITests-Runner.app"
+            / "PlugIns"
+            / "PhotosAuthUITests.xctest"
+            / "Info.plist",
+            "<plist/>",
+        )
+        _write(
+            auth_dir / "photos_auth_uitest_manifest.json",
+            json.dumps({"schema_version": 1, "bundle_id": "app.echospeak.echoApp"}),
+        )
+
+        # Positive control: pack + unpack-verify with --require-photos-auth-uitest
+        bundle_dir = self.root / "bundle_auth"
+        manifest = sim_bundle.pack_sim_bundle(
+            app_dir=app_dir,
+            driver_exe=drv,
+            build_timeout_summary=tsum,
+            out_dir=bundle_dir,
+            sha="a" * 40,
+            tree_sha="b" * 40,
+            run_id="888",
+            build_sec=195,
+            photos_auth_uitest_dir=auth_dir,
+        )
+        self.assertIn("photos_auth_uitest_tar_sha256", manifest)
+        unpack_ok = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_dir,
+            unpack_dir=self.root / "unpacked_auth",
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="888",
+            require_photos_auth_uitest=True,
+        )
+        self.assertTrue(unpack_ok["verified"], unpack_ok["errors"])
+        self.assertTrue(
+            (Path(unpack_ok["photos_auth_uitest_dir"]) / "PhotosAuthUITests_iphonesimulator18.5-x86_64.xctestrun").is_file()
+        )
+
+        # Positive control 2: legitimate Xcode relative framework symlinks stay allowed
+        good_sym_tar = self.root / "good_xcode_symlink.tar"
+        with _tarfile.open(good_sym_tar, "w") as tf:
+            for rel, payload in (
+                ("photos_auth_uitest/photos_auth_uitest_manifest.json", b"{}"),
+                ("photos_auth_uitest/PhotosAuthUITests_iphonesimulator18.5-x86_64.xctestrun", b"<plist/>"),
+                ("photos_auth_uitest/Debug-iphonesimulator/PhotosAuthUITests-Runner.app/Frameworks/Foo.framework/Versions/A/Foo", b"bin"),
+            ):
+                ti = _tarfile.TarInfo(rel)
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+            sym1 = _tarfile.TarInfo(
+                "photos_auth_uitest/Debug-iphonesimulator/PhotosAuthUITests-Runner.app/Frameworks/Foo.framework/Versions/Current"
+            )
+            sym1.type = _tarfile.SYMTYPE
+            sym1.linkname = "A"
+            tf.addfile(sym1)
+            sym2 = _tarfile.TarInfo(
+                "photos_auth_uitest/Debug-iphonesimulator/PhotosAuthUITests-Runner.app/Frameworks/Foo.framework/Foo"
+            )
+            sym2.type = _tarfile.SYMTYPE
+            sym2.linkname = "Versions/Current/Foo"
+            tf.addfile(sym2)
+        self.assertEqual(
+            sim_bundle.validate_tar_archive_members(
+                good_sym_tar,
+                expected_top_dir="photos_auth_uitest",
+                required_relpaths=("photos_auth_uitest/photos_auth_uitest_manifest.json",),
+                exact_xctestrun_count=1,
+            ),
+            [],
+        )
+
+        # Negative control 1: tampered photos_auth_uitest.tar fails closed
+        (bundle_dir / "photos_auth_uitest.tar").write_bytes(b"corrupt-tar-bytes")
+        unpack_bad_tar = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_dir,
+            unpack_dir=self.root / "unpacked_auth_bad",
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="888",
+            require_photos_auth_uitest=True,
+        )
+        self.assertFalse(unpack_bad_tar["verified"])
+        self.assertTrue(
+            any("photos_auth_uitest.tar sha256 mismatch" in e for e in unpack_bad_tar["errors"])
+        )
+
+        # Negative control 2: bundle packed without photos_auth_uitest fails closed when required
+        bundle_no_auth = self.root / "bundle_no_auth"
+        sim_bundle.pack_sim_bundle(
+            app_dir=app_dir,
+            driver_exe=drv,
+            build_timeout_summary=tsum,
+            out_dir=bundle_no_auth,
+            sha="a" * 40,
+            tree_sha="b" * 40,
+            run_id="889",
+            build_sec=190,
+        )
+        unpack_missing_auth = sim_bundle.unpack_and_verify_sim_bundle(
+            bundle_dir=bundle_no_auth,
+            unpack_dir=self.root / "unpacked_no_auth",
+            expected_sha="a" * 40,
+            expected_tree="b" * 40,
+            expected_run_id="889",
+            require_photos_auth_uitest=True,
+        )
+        self.assertFalse(unpack_missing_auth["verified"])
+        self.assertTrue(
+            any("manifest missing photos_auth_uitest_tar_sha256" in e for e in unpack_missing_auth["errors"])
+        )
+
+        # Negative control 3: tar path traversal, unexpected top-level entry, escaping symlink,
+        # and ambiguous duplicate .xctestrun MUST fail closed BEFORE extraction.
+        bad_cases = [
+            ("traversal", [("photos_auth_uitest/../evil.txt", b"x", None)]),
+            ("absolute", [("/tmp/evil.txt", b"x", None)]),
+            ("unexpected_top", [("other_dir/file.txt", b"x", None)]),
+            (
+                "escaping_symlink",
+                [
+                    ("photos_auth_uitest/photos_auth_uitest_manifest.json", b"{}", None),
+                    ("photos_auth_uitest/A.xctestrun", b"<plist/>", None),
+                    ("photos_auth_uitest/evil_link", b"", "../../../etc/passwd"),
+                ],
+            ),
+            (
+                "ambiguous_xctestrun",
+                [
+                    ("photos_auth_uitest/photos_auth_uitest_manifest.json", b"{}", None),
+                    ("photos_auth_uitest/A.xctestrun", b"<plist/>", None),
+                    ("photos_auth_uitest/B.xctestrun", b"<plist/>", None),
+                ],
+            ),
+        ]
+        for label, entries in bad_cases:
+            bad_tar = self.root / f"bad_{label}.tar"
+            with _tarfile.open(bad_tar, "w") as tf:
+                for name, payload, sym_target in entries:
+                    ti = _tarfile.TarInfo(name)
+                    if sym_target is not None:
+                        ti.type = _tarfile.SYMTYPE
+                        ti.linkname = sym_target
+                        tf.addfile(ti)
+                    else:
+                        ti.size = len(payload)
+                        tf.addfile(ti, io.BytesIO(payload))
+            errs = sim_bundle.validate_tar_archive_members(
+                bad_tar,
+                expected_top_dir="photos_auth_uitest",
+                required_relpaths=("photos_auth_uitest/photos_auth_uitest_manifest.json",),
+                exact_xctestrun_count=1,
+            )
+            self.assertTrue(errs, f"Expected fail-closed tar validation error for {label}")
+
+    def test_ci_and_release_workflows_enforce_prebuilt_photos_auth_contract_parity(
+        self,
+    ) -> None:
+        required_tokens = (
+            "build-auth-uitest",
+            "--photos-auth-uitest-dir",
+            "--require-photos-auth-uitest",
+            "--require-prebuilt-uitest",
+            '--prebuilt-uitest-dir "$GROUP_B_PHOTOS_AUTH_UITEST_DIR"',
+        )
+        for wf_rel in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
+            text = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
+            for tok in required_tokens:
+                self.assertIn(tok, text, f"{wf_rel} missing prebuilt PhotoKit contract token {tok!r}")
 
     def test_windows_gate_aggregator_selective_and_fail_closed(self) -> None:
         # Selective contract pass

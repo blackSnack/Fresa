@@ -708,11 +708,18 @@ jobs:
           ci_e2e_stage "dart_compile_exe_driver"
           dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
           chmod +x build/ios_e2e_driver
+          ci_e2e_stage "prebuild_photos_auth_uitest"
+          PHOTOS_AUTH_PREBUILD_DIR="$RUNNER_TEMP/echo_photos_auth_uitest_build"
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+            build-auth-uitest \
+            --out-dir "$PHOTOS_AUTH_PREBUILD_DIR" \
+            --bundle-id app.echospeak.echoApp
           SIM_BUILD_SEC=$(( $(date +%s) - T0 ))
           python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_bundle.py" pack \
             --app-dir build/ios/iphonesimulator/Runner.app \
             --driver-exe build/ios_e2e_driver \
             --build-timeout-summary "$OUT_DIR/build_timeout_summary.json" \
+            --photos-auth-uitest-dir "$PHOTOS_AUTH_PREBUILD_DIR/products" \
             --out-dir "$GITHUB_WORKSPACE/dist/sim_bundle" \
             --sha "$CHECKOUT_SHA" \
             --tree-sha "$TREE_SHA" \
@@ -1326,6 +1333,7 @@ jobs:
             --expected-run-id "${GITHUB_RUN_ID}" \
             --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
             --require-artifact-id \
+            --require-photos-auth-uitest \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/playback_progress" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group3_clip_save" \
             --github-env "$GITHUB_ENV" \
@@ -1432,7 +1440,9 @@ jobs:
                 --udid "$SIM_UDID" \
                 --bundle-id app.echospeak.echoApp \
                 --app-path "$GROUP_B_APP_PATH" \
-                --fixtures-dir "$GROUP_B_FIXTURE_DIR/photos334"
+                --fixtures-dir "$GROUP_B_FIXTURE_DIR/photos334" \
+                --require-prebuilt-uitest \
+                --prebuilt-uitest-dir "$GROUP_B_PHOTOS_AUTH_UITEST_DIR"
           fi
       - name: 'Run Group B.1: Playback progress persistence E2E (#297)'
         id: e2e_playback
