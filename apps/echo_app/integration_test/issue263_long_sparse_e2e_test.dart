@@ -53,6 +53,7 @@ const String _manifest2hUrl = String.fromEnvironment('ECHO_263_2H_MANIFEST_URL')
 const int _rttMs = int.fromEnvironment('ECHO_263_RTT_MS', defaultValue: 15);
 
 Future<Map<String, dynamic>> _fetchJsonManifest(String url) async {
+  const maxManifestBytes = 2 * 1024 * 1024;
   final client = HttpClient()
     ..findProxy = ((_) => 'DIRECT')
     ..connectionTimeout = const Duration(seconds: 6);
@@ -64,7 +65,14 @@ Future<Map<String, dynamic>> _fetchJsonManifest(String url) async {
       equals(HttpStatus.ok),
       reason: 'Manifest HTTP status failed: ${res.statusCode} for $url',
     );
-    final body = await utf8.decoder.bind(res).join();
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res) {
+      if (builder.length + chunk.length > maxManifestBytes) {
+        fail('Manifest exceeded ${maxManifestBytes}B limit for $url');
+      }
+      builder.add(chunk);
+    }
+    final body = utf8.decode(builder.takeBytes());
     expect(body.trim(), isNotEmpty, reason: 'Empty manifest from $url');
     return jsonDecode(body) as Map<String, dynamic>;
   } finally {
@@ -72,7 +80,30 @@ Future<Map<String, dynamic>> _fetchJsonManifest(String url) async {
   }
 }
 
-Future<Map<String, dynamic>?> _callHostStats(
+void _validateManifestFailClosed(Map<String, dynamic> manifest, String label) {
+  final sha = ((manifest['sha256'] as String?) ?? '').trim().toLowerCase();
+  expect(
+    RegExp(r'^[0-9a-f]{64}$').hasMatch(sha),
+    isTrue,
+    reason: '$label manifest invalid sha256: $sha',
+  );
+  final size = (manifest['fileSizeBytes'] as num?)?.toInt() ?? 0;
+  expect(size, greaterThan(0), reason: '$label manifest missing fileSizeBytes');
+  final durMs = (manifest['durationMs'] as num?)?.toInt() ?? 0;
+  expect(durMs, greaterThan(0), reason: '$label manifest missing durationMs');
+  final streams = manifest['audioStreams'] as List<dynamic>? ?? const <dynamic>[];
+  expect(streams, isNotEmpty, reason: '$label manifest missing audioStreams');
+  final indices = streams
+      .whereType<Map<String, dynamic>>()
+      .map((s) => s['index']?.toString())
+      .toSet();
+  final primaryId = manifest['primaryTrackId']?.toString() ?? '';
+  final musicId = manifest['musicOnlyTrackId']?.toString() ?? '';
+  expect(indices.contains(primaryId), isTrue, reason: '$label primaryTrackId $primaryId missing in $indices');
+  expect(indices.contains(musicId), isTrue, reason: '$label musicOnlyTrackId $musicId missing in $indices');
+}
+
+Future<Map<String, dynamic>> _callHostStatsRequired(
   Uri mkvUri, {
   required String action,
 }) async {
@@ -85,12 +116,26 @@ Future<Map<String, dynamic>?> _callHostStats(
         ? await client.postUrl(target)
         : await client.getUrl(target);
     final res = await req.close().timeout(const Duration(seconds: 5));
-    if (res.statusCode != HttpStatus.ok) return null;
+    expect(
+      res.statusCode,
+      equals(HttpStatus.ok),
+      reason: 'Required host endpoint /__$action failed with HTTP ${res.statusCode}',
+    );
     final body = await utf8.decoder.bind(res).join();
-    if (body.trim().isEmpty) return null;
-    return jsonDecode(body) as Map<String, dynamic>;
-  } catch (_) {
-    return null;
+    final decoded = jsonDecode(body);
+    expect(decoded, isA<Map<String, dynamic>>(), reason: 'Invalid JSON from /__$action');
+    final map = decoded as Map<String, dynamic>;
+    for (final key in const <String>[
+      'generation_id',
+      'range_requests',
+      'attempted_bytes',
+      'flushed_bytes',
+      'aborted_writes',
+      'first_range_header',
+    ]) {
+      expect(map.containsKey(key), isTrue, reason: '/__$action missing required key: $key');
+    }
+    return map;
   } finally {
     client.close(force: true);
   }
@@ -108,16 +153,44 @@ final class _FixtureEndpoint {
   final Map<String, dynamic> manifest;
   final _RangeServerHandle? localServer;
   final bool isHostServed;
+  int expectedGeneration = 0;
 
-  Future<void> resetCounters({bool armFirstRequest = false}) async {
+  Future<int> resetCounters({bool armFirstRequest = false}) async {
     if (localServer != null) {
       localServer!.resetCounters(armFirstRequest: armFirstRequest);
+      expectedGeneration++;
+      return expectedGeneration;
+    }
+    final res = await _callHostStatsRequired(uri, action: 'reset');
+    expectedGeneration = (res['generation_id'] as num).toInt();
+    return expectedGeneration;
+  }
+
+  Future<void> waitForCurrentCaseFirstRangeRequest({
+    required int expectedGen,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (localServer != null) {
+      await localServer!.firstRequestSeen!.future.timeout(timeout);
       return;
     }
-    await _callHostStats(uri, action: 'reset');
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final s = await _callHostStatsRequired(uri, action: 'stats');
+      final gen = (s['generation_id'] as num).toInt();
+      final reqs = (s['range_requests'] as num).toInt();
+      if (gen == expectedGen && reqs >= 1) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    fail(
+      'Timed out waiting for first Range request for generation_id=$expectedGen on host server',
+    );
   }
 
   Future<({
+    int generationId,
     int rangeRequests,
     int attemptedBytes,
     int flushedBytes,
@@ -126,6 +199,7 @@ final class _FixtureEndpoint {
   })> readCounters() async {
     if (localServer != null) {
       return (
+        generationId: expectedGeneration,
         rangeRequests: localServer!.rangeRequests,
         attemptedBytes: localServer!.attemptedBytes,
         flushedBytes: localServer!.flushedBytes,
@@ -133,13 +207,20 @@ final class _FixtureEndpoint {
         firstRangeHeader: localServer!.firstRangeHeader ?? '',
       );
     }
-    final s = await _callHostStats(uri, action: 'stats');
+    final s = await _callHostStatsRequired(uri, action: 'stats');
+    final gen = (s['generation_id'] as num).toInt();
+    expect(
+      gen,
+      equals(expectedGeneration),
+      reason: 'Stale/mismatched host stats generation_id: got $gen != expected $expectedGeneration',
+    );
     return (
-      rangeRequests: (s?['range_requests'] as num?)?.toInt() ?? -1,
-      attemptedBytes: (s?['attempted_bytes'] as num?)?.toInt() ?? -1,
-      flushedBytes: (s?['flushed_bytes'] as num?)?.toInt() ?? -1,
-      abortedWrites: (s?['aborted_writes'] as num?)?.toInt() ?? -1,
-      firstRangeHeader: (s?['first_range_header'] as String?) ?? '',
+      generationId: gen,
+      rangeRequests: (s['range_requests'] as num).toInt(),
+      attemptedBytes: (s['attempted_bytes'] as num).toInt(),
+      flushedBytes: (s['flushed_bytes'] as num).toInt(),
+      abortedWrites: (s['aborted_writes'] as num).toInt(),
+      firstRangeHeader: (s['first_range_header'] as String?) ?? '',
     );
   }
 
@@ -159,16 +240,15 @@ Future<_FixtureEndpoint> _openFixtureEndpoint({
 }) async {
   if (mkvUrl.isNotEmpty && manifestUrl.isNotEmpty) {
     final manifest = await _fetchJsonManifest(manifestUrl);
-    final sha = (manifest['sha256'] as String?) ?? '';
-    final size = (manifest['fileSizeBytes'] as num?)?.toInt() ?? 0;
-    final durMs = (manifest['durationMs'] as num?)?.toInt() ?? 0;
+    _validateManifestFailClosed(manifest, tierLabel);
+    final sha = manifest['sha256'] as String;
+    final size = (manifest['fileSizeBytes'] as num).toInt();
+    final durMs = (manifest['durationMs'] as num).toInt();
     // ignore: avoid_print
     print(
       '[E263_FIXTURE] tier=$tierLabel mode=host_url status=200 '
       'durMs=$durMs size=$size sha256=$sha mkvUrl=$mkvUrl manifestUrl=$manifestUrl',
     );
-    expect(sha, isNotEmpty, reason: '$tierLabel host manifest missing sha256');
-    expect(size, greaterThan(0), reason: '$tierLabel host manifest missing fileSizeBytes');
     return _FixtureEndpoint(
       uri: Uri.parse(mkvUrl),
       manifest: manifest,
@@ -181,6 +261,7 @@ Future<_FixtureEndpoint> _openFixtureEndpoint({
   expect(manifestFile.existsSync(), isTrue, reason: 'Missing manifest JSON: $manifestPath');
   final manifest =
       jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+  _validateManifestFailClosed(manifest, tierLabel);
   final srv = await _startRangeServer(file: mkvFile, rttMs: _rttMs);
   return _FixtureEndpoint(
     uri: srv.uri,
@@ -580,9 +661,7 @@ Future<void> _runTier({
         lessThanOrEqualTo(budgetMs),
         reason: '$tierLabel shift=$shiftMs exceeded budget: ${res.elapsedMs}ms > ${budgetMs}ms',
       );
-      if (!endpoint.isHostServed || res.rangeRequests >= 0) {
-        expect(res.rangeRequests, greaterThan(0));
-      }
+      expect(res.rangeRequests, greaterThan(0));
     }
 
     // 2. Negative control through real UI: wrong-episode MUST NOT overwrite snapshot.
@@ -759,7 +838,7 @@ void main() {
       final rawCues = manifest['cues'] as List<dynamic>;
       final tmpDir = await Directory.systemTemp.createTemp('echo_263_native_cancel_');
       try {
-        await endpoint.resetCounters(armFirstRequest: true);
+        final expectedGen = await endpoint.resetCounters(armFirstRequest: true);
         final cancelToken = CancelToken();
         final realExtractor = PlatformAudioEnvelopeExtractor(
           cacheDirectory: tmpDir,
@@ -785,24 +864,24 @@ void main() {
           probeWindows: plan.primary,
           cancelToken: cancelToken,
         );
-        if (endpoint.localServer != null) {
-          await endpoint.localServer!.firstRequestSeen!.future
-              .timeout(const Duration(seconds: 5));
-        } else {
-          await Future<void>.delayed(const Duration(milliseconds: 80));
-        }
+        await endpoint.waitForCurrentCaseFirstRangeRequest(
+          expectedGen: expectedGen,
+          timeout: const Duration(seconds: 5),
+        );
         cancelToken.cancel();
         final cancelRes = await future;
         swCancel.stop();
         final counters = await endpoint.readCounters();
         // ignore: avoid_print
         print(
-          '[E263_NATIVE_CANCEL] tier=1h ok=${cancelRes.isOk} '
+          '[E263_NATIVE_CANCEL] tier=1h gen=${counters.generationId} ok=${cancelRes.isOk} '
           'code=${cancelRes.errorOrNull?.code.name} elapsedMs=${swCancel.elapsedMilliseconds} '
           'rangeReqs=${counters.rangeRequests} attemptedBytes=${counters.attemptedBytes} '
           'flushedBytes=${counters.flushedBytes} abortedWrites=${counters.abortedWrites}',
         );
         expect(cancelRes.isErr, isTrue);
+        expect(cancelRes.errorOrNull?.code, equals(EchoErrorCode.cancelled));
+        expect(counters.rangeRequests, greaterThanOrEqualTo(1));
         expect(swCancel.elapsedMilliseconds, lessThan(6000));
       } finally {
         await endpoint.close();

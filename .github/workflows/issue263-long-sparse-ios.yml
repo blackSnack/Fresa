@@ -7,6 +7,8 @@ on:
     paths:
       - 'apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart'
       - 'tool/fixtures/build_long_sparse_fixture.py'
+      - 'tool/ci/issue263_range_server.py'
+      - 'tool/ci/tests/test_issue263_range_server.py'
       - '.github/workflows/issue263-long-sparse-ios.yml'
   workflow_dispatch:
 
@@ -25,13 +27,21 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Bootstrap workspace
+      - name: Bootstrap workspace & preflight media tools
         shell: bash
         run: |
           set -euo pipefail
+          command -v ffmpeg >/dev/null
+          command -v ffprobe >/dev/null
+          command -v say >/dev/null
           flutter precache --universal
           flutter pub get
-      - name: Generate 1h and 2h synthetic sparse MKV fixtures (macOS say + ffmpeg)
+      - name: Unit test Range fixture host server & verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest tool/ci/tests/test_issue263_range_server.py -v
+      - name: Generate and verify 1h and 2h synthetic sparse MKV fixtures
         timeout-minutes: 10
         shell: bash
         run: |
@@ -43,13 +53,19 @@ jobs:
             --out-mkv "$FIX_DIR/synth_1h_sparse.mkv" \
             --out-manifest "$FIX_DIR/synth_1h_manifest.json" \
             --seed 26301 --codec-primary ac3 --codec-secondary aac
+          python3 tool/ci/issue263_range_server.py verify \
+            --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
+            --manifest "$FIX_DIR/synth_1h_manifest.json"
           python3 tool/fixtures/build_long_sparse_fixture.py \
             --duration-sec 7200 \
             --out-mkv "$FIX_DIR/synth_2h_sparse.mkv" \
             --out-manifest "$FIX_DIR/synth_2h_manifest.json" \
             --seed 26302 --codec-primary aac --codec-secondary ac3
+          python3 tool/ci/issue263_range_server.py verify \
+            --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
+            --manifest "$FIX_DIR/synth_2h_manifest.json"
           echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
-      - name: Boot iOS Simulator and run standalone 1h/2h E2E via host HTTP Range server
+      - name: Boot iOS Simulator and run standalone 1h/2h E2E via host Range server
         timeout-minutes: 18
         shell: bash
         run: |
@@ -65,76 +81,37 @@ jobs:
           ci_e2e_run_bounded 360 10 "simctl_bootstatus" -- xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
 
           HOST_PORT=18963
-          python3 - "$FIX_DIR" "$HOST_PORT" "$OUT_DIR/range_server.log" <<'PY' &
-          import http.server, json, os, re, sys, threading, time
-          fix_dir, port, log_path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-          lock = threading.Lock()
-          stats = {"range_requests": 0, "attempted_bytes": 0, "flushed_bytes": 0, "aborted_writes": 0, "first_range_header": ""}
-
-          class Handler(http.server.BaseHTTPRequestHandler):
-              def log_message(self, fmt, *args):
-                  with open(log_path, "a", encoding="utf-8") as lf:
-                      lf.write((fmt % args) + "\n")
-              def do_POST(self):
-                  if self.path == "/__reset":
-                      with lock:
-                          stats.update({"range_requests": 0, "attempted_bytes": 0, "flushed_bytes": 0, "aborted_writes": 0, "first_range_header": ""})
-                      self.send_response(200); self.end_headers(); self.wfile.write(b'{"ok":true}'); return
-                  self.send_response(404); self.end_headers()
-              def do_GET(self):
-                  clean = self.path.split("?", 1)[0]
-                  if clean == "/__stats":
-                      with lock:
-                          payload = json.dumps(stats).encode("utf-8")
-                      self.send_response(200); self.send_header("Content-Type", "application/json")
-                      self.send_header("Content-Length", str(len(payload))); self.end_headers(); self.wfile.write(payload); return
-                  fp = os.path.join(fix_dir, clean.lstrip("/"))
-                  if not os.path.isfile(fp):
-                      self.send_response(404); self.end_headers(); return
-                  time.sleep(0.015)
-                  total = os.path.getsize(fp)
-                  rng = self.headers.get("Range")
-                  start, end = 0, total - 1
-                  status = 200
-                  if rng and rng.startswith("bytes="):
-                      m = re.match(r"bytes=(\d+)-(\d*)", rng)
-                      if m:
-                          start = int(m.group(1))
-                          end = int(m.group(2)) if m.group(2) else total - 1
-                          end = min(end, total - 1)
-                          status = 206
-                          with lock:
-                              stats["range_requests"] += 1
-                              if not stats["first_range_header"]:
-                                  stats["first_range_header"] = rng
-                  length = max(0, end - start + 1)
-                  self.send_response(status)
-                  self.send_header("Accept-Ranges", "bytes")
-                  self.send_header("Content-Type", "application/json" if fp.endswith(".json") else "video/x-matroska")
-                  if status == 206:
-                      self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
-                  self.send_header("Content-Length", str(length))
-                  self.end_headers()
-                  with open(fp, "rb") as fh:
-                      fh.seek(start)
-                      rem = length
-                      while rem > 0:
-                          chunk = fh.read(min(65536, rem))
-                          if not chunk: break
-                          with lock: stats["attempted_bytes"] += len(chunk)
-                          try:
-                              self.wfile.write(chunk); self.wfile.flush()
-                              with lock: stats["flushed_bytes"] += len(chunk)
-                          except (BrokenPipeError, ConnectionResetError, OSError):
-                              with lock: stats["aborted_writes"] += 1
-                              break
-                          rem -= len(chunk)
-
-          http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
-          PY
+          python3 "$GITHUB_WORKSPACE/tool/ci/issue263_range_server.py" serve \
+            --fix-dir "$FIX_DIR" \
+            --host 127.0.0.1 \
+            --port "$HOST_PORT" \
+            --rtt-ms 15 \
+            --log "$OUT_DIR/range_server.log" &
           SRV_PID=$!
           echo "$SRV_PID" > "$STATE_DIR/host_srv.pid"
-          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
+          cleanup_srv() {
+            if [ -f "$STATE_DIR/host_srv.pid" ]; then
+              kill "$(cat "$STATE_DIR/host_srv.pid")" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_srv EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$SRV_PID" 2>/dev/null; then
+              echo "::error::Range server process exited early" >&2
+              exit 1
+            fi
+            if curl -sf "http://127.0.0.1:${HOST_PORT}/__health" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "::error::Range server did not become ready on port ${HOST_PORT}" >&2
+            exit 1
+          fi
 
           cd apps/echo_app
           ci_e2e_run_bounded 600 15 "issue263_ios_long_sparse" \
