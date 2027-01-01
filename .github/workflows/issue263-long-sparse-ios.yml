@@ -22,6 +22,9 @@ jobs:
   build-fixtures:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      fixture_artifact_id: ${{ steps.upload_fixtures.outputs.artifact-id }}
+      fixture_artifact_name: ${{ steps.upload_fixtures.outputs.artifact-name }}
     steps:
       - uses: actions/checkout@v4
       - name: Install ffmpeg, ffprobe, and espeak-ng
@@ -63,10 +66,11 @@ jobs:
             --manifest "$FIX_DIR/synth_2h_manifest.json" \
             | tee "$FIX_DIR/verify_2h.json"
           ls -lh "$FIX_DIR"
-      - name: Upload verified 1h/2h fixture artifact
+      - name: Upload verified 1h/2h fixture artifact (attempt-specific)
+        id: upload_fixtures
         uses: actions/upload-artifact@v4
         with:
-          name: issue263-fixtures-${{ github.run_id }}
+          name: issue263-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/issue263_fixtures/synth_1h_sparse.mkv
             ${{ runner.temp }}/issue263_fixtures/synth_1h_manifest.json
@@ -79,7 +83,7 @@ jobs:
   ios-long-sparse-263:
     needs: [build-fixtures]
     runs-on: macos-15-intel
-    timeout-minutes: 28
+    timeout-minutes: 38
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -87,19 +91,26 @@ jobs:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
-      - name: Download verified 1h/2h fixtures from Linux job
+      - name: Download verified 1h/2h fixtures by exact numeric artifact-id
         uses: actions/download-artifact@v4
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
         with:
-          name: issue263-fixtures-${{ github.run_id }}
+          artifact-ids: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
           path: ${{ runner.temp }}/issue263_fixtures
-      - name: Re-verify fixture SHA-256, size, duration, and tracks on macOS
+      - name: Re-verify fixture SHA-256 and size on macOS (duration/tracks from Linux ffprobe provenance)
         shell: bash
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
         run: |
           set -euo pipefail
           OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
           FIX_DIR="$RUNNER_TEMP/issue263_fixtures"
           mkdir -p "$OUT_DIR"
+          test -n "$FIXTURE_ARTIFACT_ID"
           {
+            echo "fixture_artifact_id=$FIXTURE_ARTIFACT_ID"
+            echo "provenance_note=duration/audioStreams probed on ubuntu-latest via ffprobe; SHA-256 and byte size re-verified on macOS below"
             python3 tool/ci/issue263_range_server.py verify \
               --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
               --manifest "$FIX_DIR/synth_1h_manifest.json"
@@ -114,7 +125,33 @@ jobs:
           set -euo pipefail
           flutter precache --universal
           flutter pub get
-      - name: Boot iOS Simulator and run standalone 1h/2h E2E via host Range server
+      - name: Phase 1 - Build standalone iOS Simulator Runner.app & AOT driver (separate 780s budget)
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          STATE_DIR="$RUNNER_TEMP/issue263_build_state"
+          mkdir -p "$OUT_DIR"
+          HOST_PORT=18963
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "build-only"
+          ci_e2e_run_bounded 780 15 "issue263_ios_sim_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue263_long_sparse_e2e_test.dart \
+              --dart-define="ECHO_263_1H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_sparse.mkv" \
+              --dart-define="ECHO_263_1H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_manifest.json" \
+              --dart-define="ECHO_263_2H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_sparse.mkv" \
+              --dart-define="ECHO_263_2H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_manifest.json" \
+              --dart-define=ECHO_263_RTT_MS=15 \
+            2>&1 | tee "$OUT_DIR/build.log"
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
+          chmod +x build/ios_e2e_driver
+      - name: Phase 2 & 3 - Boot/Install Simulator and drive #263 E2E (600s business budget)
         timeout-minutes: 20
         shell: bash
         run: |
@@ -128,6 +165,7 @@ jobs:
           ci_e2e_run_bounded 60 10 "simctl_boot" -- xcrun simctl boot "$SIM_UDID" || true
           open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
           ci_e2e_run_bounded 360 10 "simctl_bootstatus" -- xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          ci_e2e_run_bounded 300 10 "simctl_install" -- xcrun simctl install "$SIM_UDID" "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" >"$OUT_DIR/install.log" 2>&1
 
           HOST_PORT=18963
           python3 "$GITHUB_WORKSPACE/tool/ci/issue263_range_server.py" serve \
@@ -162,20 +200,23 @@ jobs:
             exit 1
           fi
 
-          cd apps/echo_app
-          ci_e2e_run_bounded 600 15 "issue263_ios_long_sparse" \
-            -- flutter test --no-pub integration_test/issue263_long_sparse_e2e_test.dart -d "$SIM_UDID" \
-              --dart-define="ECHO_263_1H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_sparse.mkv" \
-              --dart-define="ECHO_263_1H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_manifest.json" \
-              --dart-define="ECHO_263_2H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_sparse.mkv" \
-              --dart-define="ECHO_263_2H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_manifest.json" \
-              --dart-define=ECHO_263_RTT_MS=15 \
+          cd "$GITHUB_WORKSPACE/apps/echo_app"
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+            --udid "$SIM_UDID" \
+            --app-path "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" \
+            --target "integration_test/issue263_long_sparse_e2e_test.dart" \
+            --driver-exe "$GITHUB_WORKSPACE/apps/echo_app/build/ios_e2e_driver" \
+            --skip-install \
+            --total-budget 600 \
+            --drive-timeout 540 \
+            --max-attempts 1 \
+            --summary-json "$OUT_DIR/drive_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log"
       - name: Upload issue #263 iOS Simulator logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: echo-issue263-ios-logs-${{ github.run_id }}
+          name: echo-issue263-ios-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/issue263_ios_logs/
           if-no-files-found: ignore
           retention-days: 7
