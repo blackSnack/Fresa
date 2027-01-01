@@ -49,11 +49,15 @@ import 'package:media_kit/media_kit.dart';
 ///   `--dart-define=ECHO_353_WEBDAV_URL=http://127.0.0.1:<port>/webdav/issue353_ep3.mp4`
 ///   `--dart-define=ECHO_353_DEVICE_FAMILY=iphone|ipad` (optional)
 ///   `--dart-define=ECHO_353_OS_SYNC_DIR=/tmp/echo353_os_sync_<family>` (enables real OS SpringBoard XCUITest handshake)
+///   `--dart-define=ECHO_353_OS_RUN_NONCE=<nonce>` (required when ECHO_353_OS_SYNC_DIR is set)
 const String _videoUrl = String.fromEnvironment('ECHO_353_VIDEO_URL');
 const String _webdavUrl = String.fromEnvironment('ECHO_353_WEBDAV_URL');
 const String _deviceFamilyTag =
     String.fromEnvironment('ECHO_353_DEVICE_FAMILY');
 const String _osSyncDirPath = String.fromEnvironment('ECHO_353_OS_SYNC_DIR');
+const String _osRunNonce = String.fromEnvironment('ECHO_353_OS_RUN_NONCE');
+const int _osProtocolSchemaVersion = 2;
+const int _osMaxRequestToHomeMs = 8000;
 
 final class _RealOsLifecycleObserver with WidgetsBindingObserver {
   int pausedCount = 0;
@@ -463,6 +467,50 @@ void main() {
       WidgetsBinding.instance.addObserver(osObserver);
       addTearDown(() => WidgetsBinding.instance.removeObserver(osObserver));
       var osCycleSeq = 0;
+      var osReadyEpochMs = 0;
+      final osCycleTraces = <Map<String, Object?>>[];
+
+      // Wait for XCUITest atomic readiness marker BEFORE opening/playing media
+      // so XCUITest cold-start never consumes the 25s media duration before Home.
+      Future<void> waitForOsUitestReady() async {
+        if (!useRealOsLifecycle) return;
+        expect(
+          _osRunNonce.isNotEmpty,
+          isTrue,
+          reason:
+              'ECHO_353_OS_RUN_NONCE must be set when ECHO_353_OS_SYNC_DIR is enabled',
+        );
+        final readyFile = File('$_osSyncDirPath${sep}uitest_ready.json');
+        final deadline = DateTime.now().add(const Duration(seconds: 90));
+        while (!readyFile.existsSync() && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+        expect(
+          readyFile.existsSync(),
+          isTrue,
+          reason:
+              'Timed out waiting for XCUITest atomic readiness marker ${readyFile.path}',
+        );
+        final parsed =
+            jsonDecode(readyFile.readAsStringSync()) as Map<String, Object?>;
+        expect(
+          parsed['schemaVersion'],
+          _osProtocolSchemaVersion,
+          reason: 'uitest_ready schemaVersion mismatch: $parsed',
+        );
+        expect(
+          parsed['runNonce'],
+          _osRunNonce,
+          reason: 'uitest_ready runNonce mismatch: $parsed',
+        );
+        osReadyEpochMs = (parsed['readyEpochMs'] as num?)?.toInt() ?? 0;
+        expect(osReadyEpochMs, greaterThan(0));
+        // ignore: avoid_print
+        print(
+          '[E2E_353] stage=os_uitest_ready schema=$_osProtocolSchemaVersion '
+          'nonce=$_osRunNonce readyEpochMs=$osReadyEpochMs',
+        );
+      }
 
       void sendBg() {
         binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -478,13 +526,35 @@ void main() {
 
       // Drives a background -> foreground lifecycle cycle.
       // When ECHO_353_OS_SYNC_DIR is set, requests the companion XCUITest to
-      // press REAL SpringBoard Home, hold in real background, and call
-      // app.activate() — NEVER calling synthetic handleAppLifecycleStateChanged.
+      // press REAL SpringBoard Home, verify real background state (raw 2 or 3),
+      // hold in real background, and call app.activate().
       // Never calls tester.pump() while paused (framesEnabled == false).
-      Future<void> runBgFgCycle({
+      Future<Map<String, Object?>> runBgFgCycle({
         required String label,
+        required bool expectPlayingBeforeBg,
+        required int minRemainingMsBeforeBg,
+        required MediaKitEngineAdapter activeTransport,
         Duration holdPaused = const Duration(milliseconds: 500),
       }) async {
+        final preState = activeTransport.currentState;
+        final prePosMs = preState.position.inMilliseconds;
+        final preDurMs = preState.duration.inMilliseconds;
+        final preRemainingMs = preDurMs - prePosMs;
+        expect(
+          preState.isPlaying,
+          expectPlayingBeforeBg,
+          reason:
+              'Pre-bg playing state mismatch on $label (pos=$prePosMs dur=$preDurMs)',
+        );
+        if (expectPlayingBeforeBg) {
+          expect(
+            preRemainingMs,
+            greaterThanOrEqualTo(minRemainingMsBeforeBg),
+            reason:
+                'Insufficient remaining media duration before real OS Home on $label '
+                '(pos=$prePosMs dur=$preDurMs remaining=$preRemainingMs < $minRemainingMsBeforeBg)',
+          );
+        }
         if (!useRealOsLifecycle) {
           sendBg();
           await Future<void>.delayed(holdPaused);
@@ -494,37 +564,82 @@ void main() {
             rounds: 4,
             delay: const Duration(milliseconds: 50),
           );
-          return;
+          return <String, Object?>{
+            'label': label,
+            'mode': 'synthetic',
+            'preBgPosMs': prePosMs,
+          };
         }
+        expect(
+          osReadyEpochMs,
+          greaterThan(0),
+          reason: 'waitForOsUitestReady() must complete before runBgFgCycle()',
+        );
         osCycleSeq++;
         final cycle = osCycleSeq;
         final pausedBefore = osObserver.pausedCount;
         final resumedBefore = osObserver.resumedCount;
+        final requestedEpochMs =
+            DateTime.now().toUtc().millisecondsSinceEpoch;
+        expect(
+          requestedEpochMs,
+          greaterThanOrEqualTo(osReadyEpochMs),
+          reason: 'Request timestamp predates uitest_ready',
+        );
         final syncDir = Directory(_osSyncDirPath);
-        if (!syncDir.existsSync()) {
-          syncDir.createSync(recursive: true);
-        }
         final reqFile = File('${syncDir.path}${sep}request_bg_$cycle.json');
         final doneFile = File('${syncDir.path}${sep}done_fg_$cycle.json');
         reqFile.writeAsStringSync(
           jsonEncode(<String, Object>{
+            'schemaVersion': _osProtocolSchemaVersion,
+            'runNonce': _osRunNonce,
             'cycle': cycle,
             'label': label,
+            'requestedEpochMs': requestedEpochMs,
+            'preBgPosMs': prePosMs,
+            'preBgDurMs': preDurMs,
+            'preBgPlaying': preState.isPlaying,
           }),
           flush: true,
         );
         // ignore: avoid_print
-        print('[E2E_353] stage=os_bg_requested cycle=$cycle label=$label');
-        final doneDeadline = DateTime.now().add(const Duration(seconds: 90));
+        print(
+          '[E2E_353] stage=os_bg_requested cycle=$cycle label=$label '
+          'preBgPosMs=$prePosMs remainingMs=$preRemainingMs requestedEpochMs=$requestedEpochMs',
+        );
+        final doneDeadline = DateTime.now().add(const Duration(seconds: 60));
         while (!doneFile.existsSync() &&
             DateTime.now().isBefore(doneDeadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 150));
+          await Future<void>.delayed(const Duration(milliseconds: 100));
         }
         expect(
           doneFile.existsSync(),
           isTrue,
           reason:
               'Timed out waiting for real SpringBoard XCUITest done_fg_$cycle.json ($label)',
+        );
+        final doneObj =
+            jsonDecode(doneFile.readAsStringSync()) as Map<String, Object?>;
+        expect(doneObj['schemaVersion'], _osProtocolSchemaVersion);
+        expect(doneObj['runNonce'], _osRunNonce);
+        expect(doneObj['springboardForeground'], isTrue);
+        expect(doneObj['appForeground'], isTrue);
+        final appStateInBgRaw = (doneObj['appStateInBgRaw'] as num?)?.toInt();
+        expect(
+          appStateInBgRaw == 2 || appStateInBgRaw == 3,
+          isTrue,
+          reason:
+              'Real background constraint failed on cycle $cycle ($label): '
+              'expected appStateInBgRaw in {2,3}, got $appStateInBgRaw',
+        );
+        final requestToHomeMs =
+            (doneObj['requestToHomeMs'] as num?)?.toInt() ?? -1;
+        expect(
+          requestToHomeMs >= 0 && requestToHomeMs <= _osMaxRequestToHomeMs,
+          isTrue,
+          reason:
+              'request->Home lag out of budget on cycle $cycle ($label): '
+              '${requestToHomeMs}ms > ${_osMaxRequestToHomeMs}ms',
         );
         final resumeDeadline = DateTime.now().add(const Duration(seconds: 15));
         while ((osObserver.pausedCount <= pausedBefore ||
@@ -549,11 +664,30 @@ void main() {
           rounds: 6,
           delay: const Duration(milliseconds: 60),
         );
+        final trace = <String, Object?>{
+          'cycle': cycle,
+          'label': label,
+          'preBgPosMs': prePosMs,
+          'preBgDurMs': preDurMs,
+          'requestedEpochMs': requestedEpochMs,
+          'homePressedEpochMs': doneObj['homePressedEpochMs'],
+          'requestToHomeMs': requestToHomeMs,
+          'appStateInBgRaw': appStateInBgRaw,
+          'osPausedCount': osObserver.pausedCount,
+          'osResumedCount': osObserver.resumedCount,
+          'postFgUri': activeTransport.currentState.source?.uri,
+          'postFgPosMs': activeTransport.currentState.position.inMilliseconds,
+          'postFgPlaying': activeTransport.currentState.isPlaying,
+        };
+        osCycleTraces.add(trace);
         // ignore: avoid_print
         print(
           '[E2E_353] stage=os_fg_confirmed cycle=$cycle label=$label '
-          'osPaused=${osObserver.pausedCount} osResumed=${osObserver.resumedCount}',
+          'requestToHomeMs=$requestToHomeMs appStateInBgRaw=$appStateInBgRaw '
+          'osPaused=${osObserver.pausedCount} osResumed=${osObserver.resumedCount} '
+          'postFgPosMs=${trace['postFgPosMs']} postFgPlaying=${trace['postFgPlaying']}',
         );
+        return trace;
       }
 
       Future<void> ensureFsControlsVisible() async {
@@ -814,6 +948,10 @@ void main() {
         debugDetails: () => 'vcId=${transport?.videoController.id.value}',
       );
 
+      // Wait for companion XCUITest atomic readiness BEFORE starting playback
+      // so the 25s video cannot reach EOF while XCUITest boots.
+      await waitForOsUitestReady();
+
       // =====================================================================
       // SCENARIO A: SMB loopback fullscreen active playback -> bg -> fg sync
       // =====================================================================
@@ -868,7 +1006,12 @@ void main() {
         'playing=${transport.currentState.isPlaying} icon=${readFsPlayIcon()}',
       );
 
-      await runBgFgCycle(label: 'A_smb_playing');
+      await runBgFgCycle(
+        label: 'A_smb_playing',
+        expectPlayingBeforeBg: true,
+        minRemainingMsBeforeBg: 14000,
+        activeTransport: transport,
+      );
       await _waitForCondition(
         tester,
         () {
@@ -932,7 +1075,12 @@ void main() {
       final pausedPosBeforeBg = transport.currentState.position.inMilliseconds;
       final pausedUriBeforeBg = transport.currentState.source!.uri;
 
-      await runBgFgCycle(label: 'B_smb_user_paused');
+      await runBgFgCycle(
+        label: 'B_smb_user_paused',
+        expectPlayingBeforeBg: false,
+        minRemainingMsBeforeBg: 0,
+        activeTransport: transport,
+      );
       await _waitForCondition(
         tester,
         () {
@@ -991,6 +1139,9 @@ void main() {
         final prevUri = transport.currentState.source!.uri;
         await runBgFgCycle(
           label: 'C_smb_repeat_$cycle',
+          expectPlayingBeforeBg: true,
+          minRemainingMsBeforeBg: 14000,
+          activeTransport: transport,
           holdPaused: const Duration(milliseconds: 450),
         );
         await _waitForCondition(
@@ -1117,7 +1268,12 @@ void main() {
 
       // Verify Local with backgroundPlayback=true stays playing across bg -> fg.
       final localPosBeforeBg = transport.currentState.position.inMilliseconds;
-      await runBgFgCycle(label: 'D1_local_switch');
+      await runBgFgCycle(
+        label: 'D1_local_switch',
+        expectPlayingBeforeBg: true,
+        minRemainingMsBeforeBg: 14000,
+        activeTransport: transport,
+      );
       await _waitForCondition(
         tester,
         () =>
@@ -1185,7 +1341,12 @@ void main() {
       expect(find.textContaining('WebDavGolf'), findsOneWidget);
 
       final webdavPosBeforeBg = transport.currentState.position.inMilliseconds;
-      await runBgFgCycle(label: 'D2_http_range_switch');
+      await runBgFgCycle(
+        label: 'D2_http_range_switch',
+        expectPlayingBeforeBg: true,
+        minRemainingMsBeforeBg: 14000,
+        activeTransport: transport,
+      );
       await _waitForCondition(
         tester,
         () =>
@@ -1280,8 +1441,11 @@ void main() {
             osObserver.pausedCount >= osCycleSeq &&
             osObserver.resumedCount >= osCycleSeq,
         'osCyclesCompleted': osCycleSeq,
+        'osReadyEpochMs': osReadyEpochMs,
+        'osRunNonce': _osRunNonce,
         'osPausedCount': osObserver.pausedCount,
         'osResumedCount': osObserver.resumedCount,
+        'osCycleTraces': osCycleTraces,
         'watchdogNegativeControl': 'PASS',
         'watchdogError': watchdogError,
         'coverageLayers': <String, Object>{

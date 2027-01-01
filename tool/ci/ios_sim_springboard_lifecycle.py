@@ -2,21 +2,22 @@
 """Minimal standalone real-OS SpringBoard Home -> activate XCUITest harness
 for Issue #353 (stdlib-only, pure LF, zero shared-CI edits).
 
-Design:
-- Reuses the proven ephemeral `xcodebuild` XCUITest project pattern from
-  `tool/ci/ios_sim_photos_fixture_and_auth.py` without modifying `Runner.xcodeproj`,
-  `ci.yml`, `release.yml`, or PhotoKit mandatory gates.
-- `build-uitest`: builds `Issue353LifecycleUITests.xctest` once via
-  `xcodebuild build-for-testing` (bakes exact sync_dir, bundle_id, and
-  expected_cycles directly into Swift to avoid env-var forwarding ambiguity).
-- `run-uitest`: runs `xcodebuild test-without-building -xctestrun ...` alongside
-  the Flutter `integration_test`, executing REAL:
-    1. `XCUIDevice.shared.press(.home)` -> verifies `com.apple.springboard`
-       enters `.runningForeground`
-    2. Holds 2.5s in real background while host captures `simctl io screenshot`
-    3. `XCUIApplication(bundleIdentifier: bundle_id).activate()` -> verifies
-       app returns `.runningForeground`
-    4. Writes `done_fg_<cycle>.json` + final `os_lifecycle_uitest_summary.json`.
+Handshake protocol (schemaVersion=2, fail-closed):
+1. XCUITest starts first and atomically writes `uitest_ready.json` containing
+   `schemaVersion=2`, `runNonce`, `bundleId`, `expectedCycles`, and `readyEpochMs`.
+2. Flutter integration test waits for `uitest_ready.json` (validating schemaVersion
+   and runNonce) BEFORE starting playback & issuing `request_bg_<cycle>.json`,
+   eliminating the 23-29s XCUITest cold-start skew that let the 25s video hit EOF
+   before Home was pressed (`d59f459` attempt 2 jobs 164598974252/164598974408).
+3. On each `request_bg_<cycle>.json`, XCUITest validates schemaVersion, runNonce,
+   freshness (`requestedEpochMs >= readyEpochMs` and age <= `max_request_age_ms`),
+   presses real `XCUIDevice.shared.press(.home)`, asserts SpringBoard enters
+   `.runningForeground`, AND asserts the target app actually transitions to
+   background (`XCUIApplication.State.runningBackground == 3` or
+   `.runningBackgroundSuspended == 2`, NEVER `.runningForeground == 4`).
+4. Host thread captures real `xcrun simctl io <udid> screenshot` during background.
+5. After `hold_bg_sec`, XCUITest calls `app.activate()`, asserts `.runningForeground`,
+   and atomically writes `done_fg_<cycle>.json` with exact timestamps.
 """
 
 from __future__ import annotations
@@ -26,26 +27,36 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
+
+PROTOCOL_SCHEMA_VERSION = 2
+VALID_BACKGROUND_APP_STATES = (2, 3)  # runningBackgroundSuspended=2, runningBackground=3
+DEFAULT_MAX_REQUEST_TO_HOME_MS = 8000
 
 
 def render_lifecycle_uitest_swift(
     *,
     bundle_id: str,
     sync_dir: str,
+    run_nonce: str,
     expected_cycles: int,
     hold_bg_sec: float = 2.5,
+    max_request_age_ms: int = DEFAULT_MAX_REQUEST_TO_HOME_MS,
 ) -> str:
     if expected_cycles < 1 or expected_cycles > 10:
         raise ValueError(f"expected_cycles must be in [1, 10], got {expected_cycles}")
     if not sync_dir.strip():
         raise ValueError("sync_dir must be non-empty")
+    if not run_nonce.strip():
+        raise ValueError("run_nonce must be non-empty")
+    if max_request_age_ms < 500:
+        raise ValueError(f"max_request_age_ms too small: {max_request_age_ms}")
     escaped_bundle = bundle_id.replace("\\", "\\\\").replace('"', '\\"')
     escaped_dir = sync_dir.replace("\\", "\\\\").replace('"', '\\"')
+    escaped_nonce = run_nonce.replace("\\", "\\\\").replace('"', '\\"')
     return f"""import Foundation
 import XCTest
 
@@ -54,17 +65,45 @@ final class Issue353LifecycleUITests: XCTestCase {{
     continueAfterFailure = false
   }}
 
+  private func nowEpochMs() -> Int64 {{
+    return Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+  }}
+
+  private func writeJsonAtomically(_ obj: [String: Any], to path: String) throws {{
+    let data = try JSONSerialization.data(
+      withJSONObject: obj,
+      options: [.prettyPrinted, .sortedKeys]
+    )
+    try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+  }}
+
   func testDriveRealSpringBoardBackgroundResumeCycles() throws {{
+    let schemaVersion = {PROTOCOL_SCHEMA_VERSION}
     let bundleId = "{escaped_bundle}"
     let syncDir = "{escaped_dir}"
+    let expectedNonce = "{escaped_nonce}"
     let expectedCycles = {expected_cycles}
     let holdBgSec: TimeInterval = {hold_bg_sec:.2f}
+    let maxRequestAgeMs: Int64 = {max_request_age_ms}
     let fm = FileManager.default
     try fm.createDirectory(atPath: syncDir, withIntermediateDirectories: true)
 
     let app = XCUIApplication(bundleIdentifier: bundleId)
     let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     var records: [[String: Any]] = []
+
+    // Atomic readiness handshake so Flutter never starts playback or writes
+    // request_bg_1 before XCUITest is actively polling.
+    let readyEpochMs = nowEpochMs()
+    let readyPath = "\\(syncDir)/uitest_ready.json"
+    try writeJsonAtomically([
+      "schemaVersion": schemaVersion,
+      "runNonce": expectedNonce,
+      "bundleId": bundleId,
+      "expectedCycles": expectedCycles,
+      "readyEpochMs": readyEpochMs,
+    ], to: readyPath)
+    print("[OS_353_UITEST] READY schema=\\(schemaVersion) nonce=\\(expectedNonce) readyEpochMs=\\(readyEpochMs)")
 
     for cycle in 1...expectedCycles {{
       let reqPath = "\\(syncDir)/request_bg_\\(cycle).json"
@@ -73,13 +112,45 @@ final class Issue353LifecycleUITests: XCTestCase {{
 
       let deadline = Date().addingTimeInterval(120)
       while !fm.fileExists(atPath: reqPath) && Date() < deadline {{
-        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
       }}
       XCTAssertTrue(
         fm.fileExists(atPath: reqPath),
         "[OS_353_UITEST] Timed out waiting for \\(reqPath)"
       )
-      print("[OS_353_UITEST] cycle=\\(cycle) received request_bg -> pressing real Home")
+
+      let reqData = try Data(contentsOf: URL(fileURLWithPath: reqPath))
+      guard let reqObj = try JSONSerialization.jsonObject(with: reqData) as? [String: Any] else {{
+        XCTFail("[OS_353_UITEST] cycle=\\(cycle) malformed JSON in \\(reqPath)")
+        return
+      }}
+      let reqSchema = (reqObj["schemaVersion"] as? NSNumber)?.intValue ?? -1
+      let reqNonce = (reqObj["runNonce"] as? String) ?? ""
+      let requestedEpochMs = (reqObj["requestedEpochMs"] as? NSNumber)?.int64Value ?? 0
+      XCTAssertEqual(
+        reqSchema,
+        schemaVersion,
+        "[OS_353_UITEST] cycle=\\(cycle) schemaVersion mismatch: \\(reqSchema) != \\(schemaVersion)"
+      )
+      XCTAssertEqual(
+        reqNonce,
+        expectedNonce,
+        "[OS_353_UITEST] cycle=\\(cycle) runNonce mismatch: \\(reqNonce) != \\(expectedNonce)"
+      )
+      XCTAssertGreaterThanOrEqual(
+        requestedEpochMs,
+        readyEpochMs,
+        "[OS_353_UITEST] cycle=\\(cycle) stale request predating uitest_ready (\\(requestedEpochMs) < \\(readyEpochMs))"
+      )
+
+      let homePressedEpochMs = nowEpochMs()
+      let requestToHomeMs = homePressedEpochMs - requestedEpochMs
+      XCTAssertLessThanOrEqual(
+        requestToHomeMs,
+        maxRequestAgeMs,
+        "[OS_353_UITEST] cycle=\\(cycle) request->Home lag \\(requestToHomeMs)ms exceeded \\(maxRequestAgeMs)ms"
+      )
+      print("[OS_353_UITEST] cycle=\\(cycle) requestToHomeMs=\\(requestToHomeMs) -> pressing real Home")
 
       // Real iOS Simulator SpringBoard Home transition.
       XCUIDevice.shared.press(.home)
@@ -88,42 +159,72 @@ final class Issue353LifecycleUITests: XCTestCase {{
         sbForeground,
         "[OS_353_UITEST] cycle=\\(cycle) SpringBoard did not enter runningForeground"
       )
-      let appStateInBg = app.state.rawValue
-      let bgPayload = "{{\\"cycle\\":\\(cycle),\\"springboardForeground\\":true,\\"appStateRaw\\":\\(appStateInBg)}}\\n"
-      try bgPayload.write(toFile: inBgPath, atomically: true, encoding: .utf8)
-      print("[OS_353_UITEST] cycle=\\(cycle) in_background sbForeground=\\(sbForeground) appStateRaw=\\(appStateInBg)")
+
+      // Strictly require the target app to leave runningForeground (4) and enter
+      // real background state: runningBackground (3) or runningBackgroundSuspended (2).
+      let bgDeadline = Date().addingTimeInterval(8.0)
+      var appStateInBg = app.state.rawValue
+      while appStateInBg != 2 && appStateInBg != 3 && Date() < bgDeadline {{
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        appStateInBg = app.state.rawValue
+      }}
+      let bgEnteredEpochMs = nowEpochMs()
+      XCTAssertTrue(
+        appStateInBg == 2 || appStateInBg == 3,
+        "[OS_353_UITEST] cycle=\\(cycle) app did not enter background state (expected raw 2 or 3, got \\(appStateInBg))"
+      )
+
+      try writeJsonAtomically([
+        "schemaVersion": schemaVersion,
+        "runNonce": expectedNonce,
+        "cycle": cycle,
+        "springboardForeground": true,
+        "appStateInBgRaw": appStateInBg,
+        "homePressedEpochMs": homePressedEpochMs,
+        "bgEnteredEpochMs": bgEnteredEpochMs,
+      ], to: inBgPath)
+      print("[OS_353_UITEST] cycle=\\(cycle) in_background sbForeground=true appStateInBgRaw=\\(appStateInBg)")
 
       Thread.sleep(forTimeInterval: holdBgSec)
 
       // Real iOS Simulator foreground activation.
       app.activate()
       let appForeground = app.wait(for: .runningForeground, timeout: 15)
+      let fgReturnedEpochMs = nowEpochMs()
       XCTAssertTrue(
         appForeground,
         "[OS_353_UITEST] cycle=\\(cycle) App did not return to runningForeground"
       )
-      let fgPayload = "{{\\"cycle\\":\\(cycle),\\"springboardForeground\\":true,\\"appForeground\\":true,\\"appStateInBgRaw\\":\\(appStateInBg)}}\\n"
-      try fgPayload.write(toFile: donePath, atomically: true, encoding: .utf8)
-      print("[OS_353_UITEST] cycle=\\(cycle) returned_foreground appForeground=\\(appForeground)")
-      records.append([
+
+      let cycleRec: [String: Any] = [
+        "schemaVersion": schemaVersion,
+        "runNonce": expectedNonce,
         "cycle": cycle,
+        "requestedEpochMs": requestedEpochMs,
+        "homePressedEpochMs": homePressedEpochMs,
+        "bgEnteredEpochMs": bgEnteredEpochMs,
+        "fgReturnedEpochMs": fgReturnedEpochMs,
+        "requestToHomeMs": requestToHomeMs,
         "springboardForeground": sbForeground,
         "appStateInBgRaw": appStateInBg,
         "appForeground": appForeground,
-      ])
+      ]
+      try writeJsonAtomically(cycleRec, to: donePath)
+      print("[OS_353_UITEST] cycle=\\(cycle) returned_foreground appForeground=true requestToHomeMs=\\(requestToHomeMs)")
+      records.append(cycleRec)
     }}
 
-    let summary: [String: Any] = [
+    try writeJsonAtomically([
+      "schemaVersion": schemaVersion,
+      "runNonce": expectedNonce,
       "status": "PASS",
       "bundleId": bundleId,
+      "readyEpochMs": readyEpochMs,
       "expectedCycles": expectedCycles,
       "completedCycles": records.count,
       "realSpringBoardHomePressed": true,
       "cycles": records,
-    ]
-    let data = try JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys])
-    let summaryPath = "\\(syncDir)/os_lifecycle_uitest_summary.json"
-    try data.write(to: URL(fileURLWithPath: summaryPath), options: .atomic)
+    ], to: "\\(syncDir)/os_lifecycle_uitest_summary.json")
     print("[OS_353_UITEST] SUMMARY status=PASS cycles=\\(records.count)")
   }}
 }}
@@ -377,8 +478,10 @@ def write_lifecycle_uitest_project(
     *,
     bundle_id: str,
     sync_dir: str,
+    run_nonce: str,
     expected_cycles: int,
     hold_bg_sec: float = 2.5,
+    max_request_age_ms: int = DEFAULT_MAX_REQUEST_TO_HOME_MS,
 ) -> Path:
     proj_dir = root_dir / "Issue353LifecycleHelper.xcodeproj"
     schemes_dir = proj_dir / "xcshareddata" / "xcschemes"
@@ -395,8 +498,10 @@ def write_lifecycle_uitest_project(
         render_lifecycle_uitest_swift(
             bundle_id=bundle_id,
             sync_dir=sync_dir,
+            run_nonce=run_nonce,
             expected_cycles=expected_cycles,
             hold_bg_sec=hold_bg_sec,
+            max_request_age_ms=max_request_age_ms,
         ),
         encoding="utf-8",
         newline="\n",
@@ -416,20 +521,57 @@ def verify_os_lifecycle_evidence(
     *,
     sync_dir: Path,
     expected_cycles: int,
+    expected_nonce: str,
+    expected_schema_version: int = PROTOCOL_SCHEMA_VERSION,
+    max_request_to_home_ms: int = DEFAULT_MAX_REQUEST_TO_HOME_MS,
     require_host_bg_shots: bool = True,
-) -> Dict[str, object]:
+) -> Dict[str, Any]:
     errors: List[str] = []
+    if not expected_nonce.strip():
+        errors.append("expected_nonce must be non-empty")
+
+    ready_path = sync_dir / "uitest_ready.json"
+    ready: Optional[Dict[str, Any]] = None
+    ready_epoch_ms = 0
+    if not ready_path.is_file():
+        errors.append(f"missing atomic readiness marker {ready_path.name}")
+    else:
+        try:
+            ready = json.loads(ready_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"unreadable {ready_path.name}: {exc}")
+    if isinstance(ready, dict):
+        if ready.get("schemaVersion") != expected_schema_version:
+            errors.append(
+                f"uitest_ready schemaVersion={ready.get('schemaVersion')!r} != {expected_schema_version}"
+            )
+        if ready.get("runNonce") != expected_nonce:
+            errors.append(
+                f"uitest_ready runNonce={ready.get('runNonce')!r} != {expected_nonce!r}"
+            )
+        ready_epoch_ms = int(ready.get("readyEpochMs") or 0)
+        if ready_epoch_ms <= 0:
+            errors.append(f"uitest_ready invalid readyEpochMs={ready_epoch_ms}")
+
     summary_path = sync_dir / "os_lifecycle_uitest_summary.json"
-    summary: Optional[Dict[str, object]] = None
+    summary: Optional[Dict[str, Any]] = None
     if not summary_path.is_file():
-        errors.append(f"missing {summary_path}")
+        errors.append(f"missing {summary_path.name}")
     else:
         try:
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
         except Exception as exc:
-            errors.append(f"unreadable {summary_path}: {exc}")
+            errors.append(f"unreadable {summary_path.name}: {exc}")
 
     if isinstance(summary, dict):
+        if summary.get("schemaVersion") != expected_schema_version:
+            errors.append(
+                f"summary schemaVersion={summary.get('schemaVersion')!r} != {expected_schema_version}"
+            )
+        if summary.get("runNonce") != expected_nonce:
+            errors.append(
+                f"summary runNonce={summary.get('runNonce')!r} != {expected_nonce!r}"
+            )
         if summary.get("status") != "PASS":
             errors.append(f"uitest status={summary.get('status')!r} != 'PASS'")
         if summary.get("realSpringBoardHomePressed") is not True:
@@ -447,10 +589,30 @@ def verify_os_lifecycle_evidence(
                 if not isinstance(rec, dict):
                     errors.append(f"cycle {idx} malformed")
                     continue
+                if rec.get("schemaVersion") != expected_schema_version:
+                    errors.append(f"cycle {idx} wrong schemaVersion={rec.get('schemaVersion')!r}")
+                if rec.get("runNonce") != expected_nonce:
+                    errors.append(f"cycle {idx} wrong runNonce={rec.get('runNonce')!r}")
                 if rec.get("springboardForeground") is not True:
                     errors.append(f"cycle {idx} springboardForeground != true")
                 if rec.get("appForeground") is not True:
                     errors.append(f"cycle {idx} appForeground != true")
+                raw_bg = rec.get("appStateInBgRaw")
+                if raw_bg not in VALID_BACKGROUND_APP_STATES:
+                    errors.append(
+                        f"cycle {idx} appStateInBgRaw={raw_bg!r} not in real background states {VALID_BACKGROUND_APP_STATES}"
+                    )
+                req_ms = int(rec.get("requestedEpochMs") or 0)
+                home_ms = int(rec.get("homePressedEpochMs") or 0)
+                lag_ms = int(rec.get("requestToHomeMs") if rec.get("requestToHomeMs") is not None else -1)
+                if ready_epoch_ms > 0 and req_ms < ready_epoch_ms:
+                    errors.append(
+                        f"cycle {idx} stale request predates ready ({req_ms} < {ready_epoch_ms})"
+                    )
+                if home_ms < req_ms or lag_ms < 0 or lag_ms > max_request_to_home_ms:
+                    errors.append(
+                        f"cycle {idx} invalid requestToHomeMs={lag_ms} (budget={max_request_to_home_ms}ms)"
+                    )
 
     host_shots: Dict[str, int] = {}
     if require_host_bg_shots:
@@ -468,6 +630,7 @@ def verify_os_lifecycle_evidence(
     return {
         "verified": len(errors) == 0,
         "errors": errors,
+        "ready": ready,
         "summary": summary,
         "host_bg_screenshots": host_shots,
     }
@@ -482,8 +645,10 @@ def _build_uitest(args: argparse.Namespace) -> int:
         out_dir,
         bundle_id=args.bundle_id,
         sync_dir=args.sync_dir,
+        run_nonce=args.run_nonce,
         expected_cycles=args.expected_cycles,
         hold_bg_sec=args.hold_bg_sec,
+        max_request_age_ms=args.max_request_to_home_ms,
     )
     dd_path = out_dir / "DerivedData"
     cmd = [
@@ -606,6 +771,8 @@ def _run_uitest(args: argparse.Namespace) -> int:
     ver = verify_os_lifecycle_evidence(
         sync_dir=sync_dir,
         expected_cycles=args.expected_cycles,
+        expected_nonce=args.run_nonce,
+        max_request_to_home_ms=args.max_request_to_home_ms,
         require_host_bg_shots=True,
     )
     print(f"[OS_353_VERIFY] {json.dumps(ver, sort_keys=True)}", flush=True)
@@ -620,14 +787,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_build.add_argument("--out-dir", required=True)
     p_build.add_argument("--bundle-id", default="app.echospeak.echoApp")
     p_build.add_argument("--sync-dir", required=True)
-    p_build.add_argument("--expected-cycles", type=int, default=4)
+    p_build.add_argument("--run-nonce", required=True)
+    p_build.add_argument("--expected-cycles", type=int, default=5)
     p_build.add_argument("--hold-bg-sec", type=float, default=2.5)
+    p_build.add_argument(
+        "--max-request-to-home-ms",
+        type=int,
+        default=DEFAULT_MAX_REQUEST_TO_HOME_MS,
+    )
 
     p_run = sub.add_parser("run-uitest")
     p_run.add_argument("--built-dir", required=True)
     p_run.add_argument("--udid", required=True)
     p_run.add_argument("--sync-dir", required=True)
-    p_run.add_argument("--expected-cycles", type=int, default=4)
+    p_run.add_argument("--run-nonce", required=True)
+    p_run.add_argument("--expected-cycles", type=int, default=5)
+    p_run.add_argument(
+        "--max-request-to-home-ms",
+        type=int,
+        default=DEFAULT_MAX_REQUEST_TO_HOME_MS,
+    )
     p_run.add_argument("--log-path", default="")
 
     args = parser.parse_args(argv)
