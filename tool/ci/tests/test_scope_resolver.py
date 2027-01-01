@@ -337,8 +337,10 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         self,
     ) -> None:
         # Reproduce PR #362 (Run 53200821774) exact file set on the real repo:
-        # unregistered integration_test/*_test.dart + unmapped tool/fixtures/*.py
+        # unregistered integration_test/*_test.dart + unregistered tool/fixtures/*.py
         # alongside feature_player & feature_dictation application changes.
+        # Must HARD-BLOCK via contract_violations instead of pretending full_unit
+        # or stock windows-build-test verified the new native integration test.
         plan = sr.resolve_scope(
             REPO_ROOT,
             event="pull_request",
@@ -362,16 +364,24 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
             plan["unregistered_integration_tests"],
             ["apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart"],
         )
-        self.assertTrue(plan["full_unit"])
-        self.assertTrue(plan["run_windows"])
-        # Must NOT bloat unrelated macOS iOS E2E suites that don't execute this test.
+        self.assertEqual(
+            plan["unregistered_tool_py_scripts"],
+            ["tool/fixtures/generate_issue356_marker_mkv.py"],
+        )
+        self.assertTrue(plan["run_registry_gate"])
+        self.assertTrue(plan["run_unit_tests"])
+        self.assertEqual(len(plan["contract_violations"]), 2)
+        # Do NOT masquerade ordinary unit tests or stock windows-build-test as
+        # native verification, and do NOT bloat unrelated macOS iOS E2E suites.
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
         self.assertEqual(plan["group_a_suites"], [])
         self.assertEqual(plan["group_b_suites"], [])
         self.assertFalse(plan["run_ios_sim_build"])
-        self.assertIn("unregistered_integration_test_fail_closed:", plan["reason"])
+        self.assertIn("unregistered_integration_test_blocked:", plan["reason"])
         self.assertIn("affected_pkgs:", plan["reason"])
 
-    def test_solo_unregistered_integration_test_never_silently_skips_all_tests(
+    def test_solo_unregistered_integration_test_hard_blocks_without_fake_unit_escalation(
         self,
     ) -> None:
         plan = sr.resolve_scope(
@@ -390,14 +400,17 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
             ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
         )
         self.assertTrue(plan["run_unit_tests"])
-        self.assertTrue(plan["full_unit"])
-        self.assertTrue(plan["run_windows"])
+        self.assertTrue(plan["run_registry_gate"])
+        self.assertTrue(plan["contract_violations"])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
         self.assertFalse(plan["run_ios_sim_build"])
 
     def test_dedicated_workflow_integration_test_does_not_falsely_escalate(
         self,
     ) -> None:
-        # Synthetic repo with an app root + dedicated workflow referencing a custom integration test.
+        # Synthetic repo with an app root + PR-triggered enabled dedicated workflow
+        # genuinely executing the exact integration_test path under working-directory.
         _write(
             self.root / "pubspec.yaml",
             "name: ws\nworkspace:\n  - packages/core_x\n  - packages/pkg_a\n  - packages/pkg_b\n  - apps/demo_app\n",
@@ -420,7 +433,19 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         )
         _write(
             self.root / ".github/workflows/dedicated-native-e2e.yml",
-            "name: Dedicated\njobs:\n  run:\n    steps:\n      - run: flutter test integration_test/dedicated_native_e2e_test.dart\n",
+            (
+                "name: Dedicated\n"
+                "on:\n"
+                "  pull_request:\n"
+                "    paths:\n"
+                "      - 'apps/demo_app/integration_test/dedicated_native_e2e_test.dart'\n"
+                "jobs:\n"
+                "  run:\n"
+                "    runs-on: windows-latest\n"
+                "    steps:\n"
+                "      - working-directory: apps/demo_app\n"
+                "        run: flutter test -d windows integration_test/dedicated_native_e2e_test.dart\n"
+            ),
         )
         plan = sr.resolve_scope(
             self.root,
@@ -431,10 +456,11 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         )
         self.assertEqual(plan["unmapped_paths"], [])
         self.assertEqual(plan["unregistered_integration_tests"], [])
+        self.assertEqual(plan["contract_violations"], [])
         self.assertFalse(plan["full_unit"])
         self.assertFalse(plan["run_windows"])
         self.assertIn(
-            "dedicated_workflow_integration_test:dedicated_native_e2e_test.dart",
+            "dedicated_workflow_verified:dedicated_native_e2e_test.dart",
             plan["reason"],
         )
 

@@ -20,15 +20,18 @@ import concurrent.futures
 import datetime
 import json
 import os
+import py_compile
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scope_resolver as sr  # noqa: E402
+import test_registry as tr  # noqa: E402
 
 
 def _utc_now() -> str:
@@ -229,6 +232,83 @@ def _run_smb_strict_signature_tests(repo_root: Path, out_dir: Path, dart_bin: st
     }
 
 
+def _run_test_registry_contract_gate(
+    repo_root: Path,
+    plan: Dict[str, Any],
+    graph: sr.RepoGraph,
+) -> Dict[str, Any]:
+    """Fail-closed enforcement of test_registry.json contracts & standalone tool py_compile."""
+    t0 = time.monotonic()
+    errors: List[str] = list(plan.get("contract_violations") or [])
+    checked_py: List[str] = []
+
+    for rel in plan.get("python_compile_targets") or []:
+        checked_py.append(rel)
+        full_p = repo_root / rel
+        if not full_p.is_file():
+            errors.append(f"{rel}: python_compile_target missing on disk")
+            continue
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".pyc", delete=True) as tmp_c:
+                cfile = tmp_c.name
+            try:
+                py_compile.compile(str(full_p), cfile=cfile, doraise=True)
+            finally:
+                if os.path.exists(cfile):
+                    os.unlink(cfile)
+        except py_compile.PyCompileError as exc:
+            errors.append(f"{rel}: py_compile failed: {exc}")
+
+    # Live re-audit on disk: full repo audit when registry/workflows/rehearsal changed
+    # or in full mode; otherwise audit changed_files when registry exists.
+    changed = list(plan.get("changed_files") or [])
+    full_audit = (
+        plan.get("mode") == "full"
+        or any(
+            f in (tr.REGISTRY_RELPATH, "tool/ci/test_registry.py")
+            or f.startswith(".github/workflows/")
+            or f.startswith("tool/rehearsal/")
+            for f in changed
+        )
+    )
+    reg_file_exists = (repo_root / tr.REGISTRY_RELPATH).is_file()
+    if reg_file_exists or full_audit:
+        audit = tr.verify_repo_registry_audit(
+            repo_root,
+            changed_files=None if full_audit else changed,
+            python_test_roots=graph.python_test_roots,
+            run_py_compile=True,
+        )
+        for err in audit.get("errors") or []:
+            if err not in errors:
+                errors.append(err)
+        checked_count = len(audit.get("checked_integration_tests") or []) + len(
+            audit.get("checked_python_scripts") or []
+        )
+    else:
+        checked_count = len(checked_py) + len(plan.get("unregistered_integration_tests") or [])
+
+    passed = len(errors) == 0
+    out_lines = [
+        f"test_registry_contract: status={'PASS' if passed else 'FAIL'} checked={checked_count} violations={len(errors)}"
+    ]
+    for err in errors:
+        out_lines.append(f"  CONTRACT_VIOLATION: {err}")
+    return {
+        "package": "test_registry_contract",
+        "path": tr.REGISTRY_RELPATH,
+        "kind": "registry_contract",
+        "target_mode": "full_audit" if full_audit else "changed_files",
+        "test_file_count": checked_count,
+        "command": "python3 tool/ci/test_registry.py --repo-root .",
+        "exit_code": 0 if passed else 1,
+        "status": "PASS" if passed else "FAIL",
+        "duration_sec": round(time.monotonic() - t0, 2),
+        "violations": errors,
+        "output": "\n".join(out_lines) + "\n",
+    }
+
+
 def _run_python_unittest_suite(repo_root: Path, suite_dir: str, label: str) -> Dict[str, Any]:
     t0 = time.monotonic()
     cmd = [sys.executable, "-m", "unittest", "discover", "-s", suite_dir, "-v"]
@@ -325,6 +405,13 @@ def execute_plan(
             "dry_run": True,
             "mode": plan.get("mode"),
             "planned_packages": planned,
+            "run_registry_gate": bool(
+                plan.get("run_registry_gate")
+                or plan.get("contract_violations")
+                or plan.get("python_compile_targets")
+            ),
+            "contract_violations": list(plan.get("contract_violations") or []),
+            "python_compile_targets": list(plan.get("python_compile_targets") or []),
             "run_smb_strict": bool(plan.get("run_smb_strict")),
             "run_ci_py_tests": bool(plan.get("run_ci_py_tests")),
             "run_f3_eval_tests": bool(plan.get("run_f3_eval_tests")),
@@ -348,6 +435,14 @@ def execute_plan(
             for ln in tail:
                 print(f"  {ln}", flush=True)
         results.append(res)
+
+    # 0. Auditable test_registry contract & standalone tool py_compile gate (fail-closed)
+    if (
+        plan.get("run_registry_gate")
+        or plan.get("contract_violations")
+        or plan.get("python_compile_targets")
+    ):
+        _emit_result(_run_test_registry_contract_gate(repo_root, plan, graph))
 
     # 1. Pure-Dart non-sqlite3 packages (up to 4 concurrent)
     if dart_plain:

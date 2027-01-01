@@ -31,6 +31,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_registry as tr  # noqa: E402
+
 SCHEMA_VERSION = 1
 
 SKIP_WALK_DIRS = frozenset(
@@ -125,26 +128,6 @@ INTEGRATION_TEST_TO_SUITE: Dict[str, str] = {
     "playback_progress_e2e_test.dart": "playback_progress",
     "issue131_clip_save_e2e_test.dart": "clip_save",
 }
-
-_WORKFLOW_INTEGRATION_TEST_RE = re.compile(
-    r"integration_test/([A-Za-z0-9_.-]+\.dart)"
-)
-
-
-def _discover_workflow_referenced_integration_tests(repo_root: Path) -> Set[str]:
-    """Dynamically discover integration_test/*.dart basenames wired into any
-    `.github/workflows/*.yml` or `*.yaml` workflow (e.g., dedicated workflows)."""
-    wf_dir = repo_root / ".github" / "workflows"
-    found: Set[str] = set()
-    if not wf_dir.is_dir():
-        return found
-    for entry in sorted(wf_dir.iterdir()):
-        if not entry.is_file() or entry.suffix not in (".yml", ".yaml"):
-            continue
-        txt = entry.read_text(encoding="utf-8", errors="replace")
-        for m in _WORKFLOW_INTEGRATION_TEST_RE.finditer(txt):
-            found.add(m.group(1))
-    return found
 
 ZERO_SHA = "0" * 40
 
@@ -678,6 +661,8 @@ def _select_app_root_tests(
             if cand in app_pkg.test_files:
                 selected.add(cand)
 
+    if not selected:
+        return []
     if len(selected) >= int(len(app_pkg.test_files) * 0.85):
         return None
     return sorted(selected)
@@ -773,6 +758,10 @@ def _make_full_plan(
         "labels": labels or [],
         "unmapped_paths": [],
         "unregistered_integration_tests": [],
+        "unregistered_tool_py_scripts": [],
+        "contract_violations": [],
+        "python_compile_targets": [],
+        "run_registry_gate": True,
         "discovered_package_count": len(graph.packages),
         "run_arch_guard": True,
         "run_dart_analyze": True,
@@ -854,6 +843,10 @@ def resolve_scope(
             "labels": norm_labels,
             "unmapped_paths": [],
             "unregistered_integration_tests": [],
+            "unregistered_tool_py_scripts": [],
+            "contract_violations": [],
+            "python_compile_targets": [],
+            "run_registry_gate": False,
             "discovered_package_count": len(graph.packages),
             "run_arch_guard": False,
             "run_dart_analyze": False,
@@ -878,7 +871,11 @@ def resolve_scope(
     reasons: List[str] = []
     unmapped_paths: List[str] = []
     unregistered_integration_tests: List[str] = []
-    workflow_referenced_int_tests = _discover_workflow_referenced_integration_tests(graph.root)
+    unregistered_tool_py_scripts: List[str] = []
+    contract_violations: List[str] = []
+    python_compile_targets: List[str] = []
+    registry_data, registry_load_errors = tr.load_registry(graph.root)
+    parsed_workflows = tr.load_all_workflows(graph.root)
     direct_dart_pkgs: Set[str] = set()
     changed_by_pkg: Dict[str, List[str]] = {}
     domain_event_triggers: List[str] = []
@@ -889,6 +886,7 @@ def resolve_scope(
     run_smb_strict = False
     run_ci_py_tests = False
     run_f3_eval_tests = False
+    run_registry_gate = False
     run_backend = False
     run_windows = False
     run_ios_release = False
@@ -924,6 +922,7 @@ def resolve_scope(
             run_dart_analyze = True
             run_smb_strict = True
             run_ci_py_tests = True
+            run_registry_gate = True
             run_backend = True
             run_windows = True
             run_ios_release = True
@@ -935,6 +934,7 @@ def resolve_scope(
         if f.startswith(".github/workflows/") or f == ".github/release.yml":
             run_arch_guard = True
             run_ci_py_tests = True
+            run_registry_gate = True
             reasons.append(f"workflow_change:{os.path.basename(f)}")
             continue
 
@@ -960,7 +960,11 @@ def resolve_scope(
             elif base in {"scope_resolver.py", "run_scoped_tests.py"}:
                 full_unit = True
                 run_dart_analyze = True
+                run_registry_gate = True
                 reasons.append(f"scope_tooling_change:{base}")
+            elif base in {"test_registry.py", "test_registry.json"}:
+                run_registry_gate = True
+                reasons.append(f"ci_registry_change:{base}")
             else:
                 reasons.append(f"ci_tool_change:{base}")
             continue
@@ -973,18 +977,36 @@ def resolve_scope(
         if f.startswith("tool/"):
             run_arch_guard = True
             run_dart_analyze = True
-            if f.startswith("tool/rehearsal/"):
-                run_ci_py_tests = True
-                reasons.append(f"tool_change:{f}")
-            elif f.endswith(".py") and not any(
+            if f.endswith(".py") and not any(
                 f == py_root or f.startswith(py_root + "/")
                 for py_root in graph.python_test_roots
             ):
-                # Standalone Python script under tool/ with no owning tests/ suite:
-                # fail-closed per AGENTS.md §5 instead of silently running Dart-only checks.
-                unmapped_paths.append(f)
-                full_unit = True
-                reasons.append(f"unmapped_tool_py_fail_closed:{f}")
+                # Standalone tool/**/*.py MUST satisfy auditable registry/workflow
+                # invocation contract + py_compile. Fail-closed on violations!
+                run_registry_gate = True
+                exists_on_disk = (graph.root / f).is_file()
+                if exists_on_disk:
+                    python_compile_targets.append(f)
+                ok, tag, errs = tr.verify_python_script_contract(
+                    graph.root,
+                    parsed_workflows,
+                    registry_data,
+                    f,
+                    run_py_compile=exists_on_disk,
+                )
+                if ok:
+                    if f.startswith("tool/rehearsal/"):
+                        run_ci_py_tests = True
+                    reasons.append(f"tool_py_verified:{os.path.basename(f)}({tag})")
+                else:
+                    unmapped_paths.append(f)
+                    unregistered_tool_py_scripts.append(f)
+                    contract_violations.extend(errs)
+                    reasons.append(f"unregistered_tool_py_blocked:{os.path.basename(f)}")
+            elif f.startswith("tool/rehearsal/"):
+                run_ci_py_tests = True
+                run_registry_gate = True
+                reasons.append(f"tool_change:{f}")
             else:
                 reasons.append(f"tool_change:{f}")
             continue
@@ -1035,31 +1057,42 @@ def resolve_scope(
                     group_a.update(ALL_GROUP_A_SUITES)
                     group_b.update(ALL_GROUP_B_SUITES)
                     reasons.append("ios_native_change")
-                elif rel_in_app.startswith("integration_test/"):
+                elif rel_in_app.startswith("integration_test/") and rel_in_app.endswith(".dart"):
                     bn = os.path.basename(rel_in_app)
-                    if bn == "ci_suite_runner_test.dart":
+                    cls, detail, errs = tr.verify_integration_test_entry(
+                        graph.root,
+                        parsed_workflows,
+                        registry_data,
+                        f,
+                    )
+                    if cls == "ci_ios_unified_runner":
                         group_a.update(ALL_GROUP_A_SUITES)
                         group_b.update(ALL_GROUP_B_SUITES)
                         reasons.append("ios_e2e_unified_runner")
-                    elif bn in INTEGRATION_TEST_TO_SUITE:
-                        suite = INTEGRATION_TEST_TO_SUITE[bn]
-                        if suite in ALL_GROUP_A_SUITES:
-                            group_a.add(suite)
-                        else:
-                            group_b.add(suite)
-                        reasons.append(f"ios_e2e_suite:{suite}")
-                    elif bn in workflow_referenced_int_tests:
-                        reasons.append(f"dedicated_workflow_integration_test:{bn}")
+                    elif cls == "ci_ios_suite" and detail:
+                        if detail in ALL_GROUP_A_SUITES:
+                            group_a.add(detail)
+                        elif detail in ALL_GROUP_B_SUITES:
+                            group_b.add(detail)
+                        reasons.append(f"ios_e2e_suite:{detail}")
+                    elif cls == "dedicated_workflow":
+                        run_registry_gate = True
+                        reasons.append(f"dedicated_workflow_verified:{bn}")
+                    elif cls == "legacy_manual_qa":
+                        run_registry_gate = True
+                        reasons.append(f"legacy_manual_qa_baseline:{bn}")
                     else:
-                        # Unregistered integration_test/*.dart is not wired into ci.yml
-                        # nor any dedicated workflow: fail-closed (record unmapped_paths,
-                        # escalate full_unit + Windows native build) without bloating
+                        # Hard fail-closed: NEVER pretend ordinary full_unit or
+                        # stock windows-build-test verified an unregistered or
+                        # spoofed integration_test/*.dart, and NEVER bloat
                         # unrelated macOS iOS E2E suites.
                         unmapped_paths.append(f)
                         unregistered_integration_tests.append(f)
-                        full_unit = True
-                        run_windows = True
-                        reasons.append(f"unregistered_integration_test_fail_closed:{bn}")
+                        contract_violations.extend(errs)
+                        run_registry_gate = True
+                        reasons.append(f"unregistered_integration_test_blocked:{bn}")
+                elif rel_in_app.startswith("integration_test/"):
+                    reasons.append(f"integration_test_asset:{os.path.basename(rel_in_app)}")
                 elif rel_in_app.startswith("test_driver/"):
                     group_a.update(ALL_GROUP_A_SUITES)
                     group_b.update(ALL_GROUP_B_SUITES)
@@ -1145,6 +1178,10 @@ def resolve_scope(
             "labels": norm_labels,
             "unmapped_paths": [],
             "unregistered_integration_tests": [],
+            "unregistered_tool_py_scripts": [],
+            "contract_violations": [],
+            "python_compile_targets": [],
+            "run_registry_gate": False,
             "discovered_package_count": len(graph.packages),
             "run_arch_guard": False,
             "run_dart_analyze": False,
@@ -1247,12 +1284,35 @@ def resolve_scope(
 
         affected_list = sorted(package_test_targets.keys())
 
+    # If the real repo's registry itself failed to load while the registry gate is active,
+    # surface that as a hard contract violation.
+    if (
+        run_registry_gate
+        and registry_load_errors
+        and (
+            (graph.root / ".github" / "workflows" / "ci.yml").is_file()
+            or tr.REGISTRY_RELPATH in set(files)
+        )
+    ):
+        for err in registry_load_errors:
+            if err not in contract_violations:
+                contract_violations.insert(0, err)
+
     # Preserve canonical suite ordering
     ordered_a = [s for s in ALL_GROUP_A_SUITES if s in group_a]
     ordered_b = [s for s in ALL_GROUP_B_SUITES if s in group_b]
     run_ios_sim_build = bool(ordered_a or ordered_b)
     full_ios = bool(run_ios_release or run_ios_sim_build)
-    run_unit_tests = bool(package_test_targets or run_smb_strict or run_ci_py_tests or run_f3_eval_tests)
+    unique_py_compile = sorted(set(python_compile_targets))
+    run_unit_tests = bool(
+        package_test_targets
+        or run_smb_strict
+        or run_ci_py_tests
+        or run_f3_eval_tests
+        or run_registry_gate
+        or contract_violations
+        or unique_py_compile
+    )
 
     mode = "full" if (full_unit and run_windows and run_ios_release and len(ordered_a) == len(ALL_GROUP_A_SUITES) and len(ordered_b) == len(ALL_GROUP_B_SUITES)) else "selective"
     if affected_list and not any(r.startswith("affected_pkgs:") for r in reasons):
@@ -1269,6 +1329,10 @@ def resolve_scope(
         "labels": norm_labels,
         "unmapped_paths": unmapped_paths,
         "unregistered_integration_tests": unregistered_integration_tests,
+        "unregistered_tool_py_scripts": unregistered_tool_py_scripts,
+        "contract_violations": contract_violations,
+        "python_compile_targets": unique_py_compile,
+        "run_registry_gate": run_registry_gate,
         "discovered_package_count": len(graph.packages),
         "run_arch_guard": run_arch_guard,
         "run_dart_analyze": run_dart_analyze,
@@ -1338,6 +1402,11 @@ def format_local_commands(plan: Dict[str, Any], repo_root: Path) -> List[str]:
             cmds.append(f"(cd {pkg.path} && {runner} {' '.join(rel_files)})")
     if plan["run_smb_strict"]:
         cmds.append("(cd third_party/smb_connect && dart test)")
+    if plan.get("run_registry_gate") or plan.get("contract_violations"):
+        cmds.append("python3 tool/ci/test_registry.py --repo-root .")
+    if plan.get("python_compile_targets"):
+        py_args = " ".join(plan["python_compile_targets"])
+        cmds.append(f"python3 -m py_compile {py_args}")
     if plan["run_ci_py_tests"]:
         cmds.append("python3 -m unittest discover -s tool/ci/tests -v")
     if plan["run_f3_eval_tests"]:
@@ -1402,6 +1471,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.emit_local_commands:
         print(f"# Scope: mode={plan['mode']} reason={plan['reason']}")
         print(f"# Affected packages ({len(plan['affected_packages'])}): {', '.join(plan['affected_packages']) or '(none)'}")
+        for viol in plan.get("contract_violations") or []:
+            print(f"# CONTRACT_VIOLATION (CI WILL FAIL CLOSED): {viol}")
         cmds = format_local_commands(plan, repo_root)
         if not cmds:
             print("# No local code test commands required (docs-only or clean tree).")
