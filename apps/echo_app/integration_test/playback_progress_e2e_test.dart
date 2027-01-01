@@ -1826,6 +1826,24 @@ CueTwo Resumed Foreground Subtitle
       await _waitForFinder(tester, find.byType(FullscreenPlayerOverlay));
       await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 50));
 
+      Future<void> ensureFsControlsVisible() async {
+        final bottomBar =
+            find.byKey(const ValueKey<String>('fullscreen_bottom_controls'));
+        if (bottomBar.evaluate().isEmpty) return;
+        final gate = find
+            .ancestor(of: bottomBar, matching: find.byType(IgnorePointer))
+            .first;
+        if (tester.widget<IgnorePointer>(gate).ignoring) {
+          final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+          await tester.tapAt(Offset(size.width * 0.5, size.height * 0.25));
+          await _pumpReal(
+            tester,
+            rounds: 6,
+            delay: const Duration(milliseconds: 60),
+          );
+        }
+      }
+
       EchoV6IconKind readFsPlayIcon() {
         final btn = find.descendant(
           of: find.byType(FullscreenPlayerOverlay),
@@ -1839,6 +1857,7 @@ CueTwo Resumed Foreground Subtitle
             .kind;
       }
 
+      await ensureFsControlsVisible();
       expect(readFsPlayIcon(), EchoV6IconKind.pause);
       final beforeBgPosMs = transport.currentState.position.inMilliseconds;
       await _maybeCaptureScreenshot(
@@ -1883,6 +1902,7 @@ CueTwo Resumed Foreground Subtitle
         },
       );
       await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 60));
+      await ensureFsControlsVisible();
 
       final afterResumeUri = transport.currentState.source!.uri;
       final afterResumePosMs = transport.currentState.position.inMilliseconds;
@@ -1907,6 +1927,7 @@ CueTwo Resumed Foreground Subtitle
       );
 
       // Pause from fullscreen bottom bar -> verify real libmpv pauses -> bg/fg MUST stay paused!
+      await ensureFsControlsVisible();
       await _tapFinder(
         tester,
         find.descendant(
@@ -1943,6 +1964,7 @@ CueTwo Resumed Foreground Subtitle
         reason: 'Paused SMB foreground resume must rebind port without error',
       );
       await _pumpReal(tester, rounds: 8, delay: const Duration(milliseconds: 80));
+      await ensureFsControlsVisible();
       expect(
         transport.currentState.isPlaying,
         isFalse,
