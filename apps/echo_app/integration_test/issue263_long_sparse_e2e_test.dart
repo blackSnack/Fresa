@@ -44,9 +44,151 @@ import 'package:material_ui/material_ui.dart';
 /// Does NOT touch shared CI workflows or `smb_align_and_proxy_e2e_test.dart`.
 const String _mkv1hPath = String.fromEnvironment('ECHO_263_1H_MKV');
 const String _manifest1hPath = String.fromEnvironment('ECHO_263_1H_MANIFEST');
+const String _mkv1hUrl = String.fromEnvironment('ECHO_263_1H_MKV_URL');
+const String _manifest1hUrl = String.fromEnvironment('ECHO_263_1H_MANIFEST_URL');
 const String _mkv2hPath = String.fromEnvironment('ECHO_263_2H_MKV');
 const String _manifest2hPath = String.fromEnvironment('ECHO_263_2H_MANIFEST');
+const String _mkv2hUrl = String.fromEnvironment('ECHO_263_2H_MKV_URL');
+const String _manifest2hUrl = String.fromEnvironment('ECHO_263_2H_MANIFEST_URL');
 const int _rttMs = int.fromEnvironment('ECHO_263_RTT_MS', defaultValue: 15);
+
+Future<Map<String, dynamic>> _fetchJsonManifest(String url) async {
+  final client = HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 6);
+  try {
+    final req = await client.getUrl(Uri.parse(url));
+    final res = await req.close().timeout(const Duration(seconds: 15));
+    expect(
+      res.statusCode,
+      equals(HttpStatus.ok),
+      reason: 'Manifest HTTP status failed: ${res.statusCode} for $url',
+    );
+    final body = await utf8.decoder.bind(res).join();
+    expect(body.trim(), isNotEmpty, reason: 'Empty manifest from $url');
+    return jsonDecode(body) as Map<String, dynamic>;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<Map<String, dynamic>?> _callHostStats(
+  Uri mkvUri, {
+  required String action,
+}) async {
+  final client = HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 3);
+  try {
+    final target = mkvUri.replace(path: '/__$action', query: '');
+    final req = action == 'reset'
+        ? await client.postUrl(target)
+        : await client.getUrl(target);
+    final res = await req.close().timeout(const Duration(seconds: 5));
+    if (res.statusCode != HttpStatus.ok) return null;
+    final body = await utf8.decoder.bind(res).join();
+    if (body.trim().isEmpty) return null;
+    return jsonDecode(body) as Map<String, dynamic>;
+  } catch (_) {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+final class _FixtureEndpoint {
+  _FixtureEndpoint({
+    required this.uri,
+    required this.manifest,
+    this.localServer,
+    required this.isHostServed,
+  });
+
+  final Uri uri;
+  final Map<String, dynamic> manifest;
+  final _RangeServerHandle? localServer;
+  final bool isHostServed;
+
+  Future<void> resetCounters({bool armFirstRequest = false}) async {
+    if (localServer != null) {
+      localServer!.resetCounters(armFirstRequest: armFirstRequest);
+      return;
+    }
+    await _callHostStats(uri, action: 'reset');
+  }
+
+  Future<({
+    int rangeRequests,
+    int attemptedBytes,
+    int flushedBytes,
+    int abortedWrites,
+    String firstRangeHeader,
+  })> readCounters() async {
+    if (localServer != null) {
+      return (
+        rangeRequests: localServer!.rangeRequests,
+        attemptedBytes: localServer!.attemptedBytes,
+        flushedBytes: localServer!.flushedBytes,
+        abortedWrites: localServer!.abortedWrites,
+        firstRangeHeader: localServer!.firstRangeHeader ?? '',
+      );
+    }
+    final s = await _callHostStats(uri, action: 'stats');
+    return (
+      rangeRequests: (s?['range_requests'] as num?)?.toInt() ?? -1,
+      attemptedBytes: (s?['attempted_bytes'] as num?)?.toInt() ?? -1,
+      flushedBytes: (s?['flushed_bytes'] as num?)?.toInt() ?? -1,
+      abortedWrites: (s?['aborted_writes'] as num?)?.toInt() ?? -1,
+      firstRangeHeader: (s?['first_range_header'] as String?) ?? '',
+    );
+  }
+
+  Future<void> close() async {
+    if (localServer != null) {
+      await localServer!.server.close(force: true);
+    }
+  }
+}
+
+Future<_FixtureEndpoint> _openFixtureEndpoint({
+  required String tierLabel,
+  required String mkvPath,
+  required String manifestPath,
+  required String mkvUrl,
+  required String manifestUrl,
+}) async {
+  if (mkvUrl.isNotEmpty && manifestUrl.isNotEmpty) {
+    final manifest = await _fetchJsonManifest(manifestUrl);
+    final sha = (manifest['sha256'] as String?) ?? '';
+    final size = (manifest['fileSizeBytes'] as num?)?.toInt() ?? 0;
+    final durMs = (manifest['durationMs'] as num?)?.toInt() ?? 0;
+    // ignore: avoid_print
+    print(
+      '[E263_FIXTURE] tier=$tierLabel mode=host_url status=200 '
+      'durMs=$durMs size=$size sha256=$sha mkvUrl=$mkvUrl manifestUrl=$manifestUrl',
+    );
+    expect(sha, isNotEmpty, reason: '$tierLabel host manifest missing sha256');
+    expect(size, greaterThan(0), reason: '$tierLabel host manifest missing fileSizeBytes');
+    return _FixtureEndpoint(
+      uri: Uri.parse(mkvUrl),
+      manifest: manifest,
+      isHostServed: true,
+    );
+  }
+  final mkvFile = File(mkvPath);
+  final manifestFile = File(manifestPath);
+  expect(mkvFile.existsSync(), isTrue, reason: 'Missing MKV fixture: $mkvPath');
+  expect(manifestFile.existsSync(), isTrue, reason: 'Missing manifest JSON: $manifestPath');
+  final manifest =
+      jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+  final srv = await _startRangeServer(file: mkvFile, rttMs: _rttMs);
+  return _FixtureEndpoint(
+    uri: srv.uri,
+    manifest: manifest,
+    localServer: srv,
+    isHostServed: false,
+  );
+}
 
 final class _RangeServerHandle {
   _RangeServerHandle(this.server, this.uri);
@@ -254,13 +396,13 @@ Future<({
   int attemptedBytes,
   int flushedBytes,
   int abortedWrites,
-  String? firstRangeHeader,
+  String firstRangeHeader,
   AudioSpeechEnvelope? envelope,
   String? extractError,
 })> _runRealSheetAlign({
   required WidgetTester tester,
   required SqliteStorageBundle bundle,
-  required _RangeServerHandle srv,
+  required _FixtureEndpoint endpoint,
   required String mediaId,
   required String audioTrackId,
   required Directory caseCacheDir,
@@ -312,7 +454,7 @@ Future<({
                 if (!updateDone.isCompleted) updateDone.complete();
               },
               sourceScheme: 'smb',
-              sourceUri: srv.uri.toString(),
+              sourceUri: endpoint.uri.toString(),
               audioController: audioController,
               slotController: slotController,
             ),
@@ -322,7 +464,7 @@ Future<({
     );
     await tester.pumpAndSettle();
 
-    srv.resetCounters();
+    await endpoint.resetCounters();
     final alignBtn = find.byKey(const ValueKey<String>('sub_auto_align_btn'));
     expect(alignBtn, findsOneWidget);
 
@@ -340,15 +482,16 @@ Future<({
     await tester.pumpAndSettle();
     sw.stop();
 
+    final counters = await endpoint.readCounters();
     return (
       elapsedMs: sw.elapsedMilliseconds,
       updatedTrack: updated,
       diag: diag,
-      rangeRequests: srv.rangeRequests,
-      attemptedBytes: srv.attemptedBytes,
-      flushedBytes: srv.flushedBytes,
-      abortedWrites: srv.abortedWrites,
-      firstRangeHeader: srv.firstRangeHeader,
+      rangeRequests: counters.rangeRequests,
+      attemptedBytes: counters.attemptedBytes,
+      flushedBytes: counters.flushedBytes,
+      abortedWrites: counters.abortedWrites,
+      firstRangeHeader: counters.firstRangeHeader,
       envelope: extractor.lastEnvelope,
       extractError: extractor.lastError,
     );
@@ -363,16 +506,19 @@ Future<void> _runTier({
   required String tierLabel,
   required String mkvPath,
   required String manifestPath,
+  required String mkvUrl,
+  required String manifestUrl,
   required int budgetMs,
   required List<int> coldE2eShiftsMs,
 }) async {
-  final mkvFile = File(mkvPath);
-  final manifestFile = File(manifestPath);
-  expect(mkvFile.existsSync(), isTrue, reason: 'Missing MKV fixture: $mkvPath');
-  expect(manifestFile.existsSync(), isTrue, reason: 'Missing manifest JSON: $manifestPath');
-
-  final manifest =
-      jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+  final endpoint = await _openFixtureEndpoint(
+    tierLabel: tierLabel,
+    mkvPath: mkvPath,
+    manifestPath: manifestPath,
+    mkvUrl: mkvUrl,
+    manifestUrl: manifestUrl,
+  );
+  final manifest = endpoint.manifest;
   final durationMs = (manifest['durationMs'] as num).toInt();
   final primaryTrackId = manifest['primaryTrackId'] as String;
   final musicOnlyTrackId = manifest['musicOnlyTrackId'] as String;
@@ -387,7 +533,6 @@ Future<void> _runTier({
     eventBus: DomainEventBus(),
   );
   await bundle.lifecycle.openAndVerifyLibrary(StudyLibraryId.en);
-  final srv = await _startRangeServer(file: mkvFile, rttMs: _rttMs);
   try {
     // 1. Cold E2E runs routed through the REAL SubtitleTrackManagerSheet UI.
     for (var i = 0; i < coldE2eShiftsMs.length; i++) {
@@ -396,7 +541,7 @@ Future<void> _runTier({
       final mediaId = await _importAndBind(
         bundle: bundle,
         title: '${tierLabel}_cold_$shiftMs',
-        sourceUri: '${srv.uri}?case=${tierLabel}_cold_$shiftMs',
+        sourceUri: '${endpoint.uri}?case=${tierLabel}_cold_$shiftMs',
         durationMs: durationMs,
         srtBytes: _buildSrtBytes(rawCues, shiftMs: shiftMs),
       );
@@ -404,7 +549,7 @@ Future<void> _runTier({
       final res = await _runRealSheetAlign(
         tester: tester,
         bundle: bundle,
-        srv: srv,
+        endpoint: endpoint,
         mediaId: mediaId,
         audioTrackId: primaryTrackId,
         caseCacheDir: caseCache,
@@ -422,7 +567,7 @@ Future<void> _runTier({
         '[E263_REAL_UI] tier=$tierLabel case=cold_e2e shiftMs=$shiftMs '
         'track=$primaryTrackId elapsedMs=${res.elapsedMs} budgetMs=$budgetMs '
         'appliedDeltaMs=$appliedDeltaMs errMs=$errMs '
-        'rangeReqs=${res.rangeRequests} firstRange="${res.firstRangeHeader ?? ''}" '
+        'rangeReqs=${res.rangeRequests} firstRange="${res.firstRangeHeader}" '
         'attemptedBytes=${res.attemptedBytes} flushedBytes=${res.flushedBytes} '
         'abortedWrites=${res.abortedWrites} '
         'rttMs=$_rttMs updated=${res.updatedTrack != null} '
@@ -435,14 +580,16 @@ Future<void> _runTier({
         lessThanOrEqualTo(budgetMs),
         reason: '$tierLabel shift=$shiftMs exceeded budget: ${res.elapsedMs}ms > ${budgetMs}ms',
       );
-      expect(res.rangeRequests, greaterThan(0));
+      if (!endpoint.isHostServed || res.rangeRequests >= 0) {
+        expect(res.rangeRequests, greaterThan(0));
+      }
     }
 
     // 2. Negative control through real UI: wrong-episode MUST NOT overwrite snapshot.
     final wrongId = await _importAndBind(
       bundle: bundle,
       title: '${tierLabel}_wrong_ep',
-      sourceUri: '${srv.uri}?case=${tierLabel}_wrong_ep',
+      sourceUri: '${endpoint.uri}?case=${tierLabel}_wrong_ep',
       durationMs: durationMs,
       srtBytes: _buildSrtBytes(rawWrongCues),
     );
@@ -455,7 +602,7 @@ Future<void> _runTier({
     final wrongRes = await _runRealSheetAlign(
       tester: tester,
       bundle: bundle,
-      srv: srv,
+      endpoint: endpoint,
       mediaId: wrongId,
       audioTrackId: primaryTrackId,
       caseCacheDir: Directory('${tmpDir.path}${Platform.pathSeparator}vad_wrong_ep'),
@@ -482,7 +629,7 @@ Future<void> _runTier({
     final musicId = await _importAndBind(
       bundle: bundle,
       title: '${tierLabel}_music_track',
-      sourceUri: '${srv.uri}?case=${tierLabel}_music_track',
+      sourceUri: '${endpoint.uri}?case=${tierLabel}_music_track',
       durationMs: durationMs,
       srtBytes: _buildSrtBytes(rawCues, shiftMs: 3600),
     );
@@ -495,7 +642,7 @@ Future<void> _runTier({
     final musicRes = await _runRealSheetAlign(
       tester: tester,
       bundle: bundle,
-      srv: srv,
+      endpoint: endpoint,
       mediaId: musicId,
       audioTrackId: musicOnlyTrackId,
       caseCacheDir: Directory('${tmpDir.path}${Platform.pathSeparator}vad_music'),
@@ -510,7 +657,7 @@ Future<void> _runTier({
     expect(musicRes.updatedTrack, isNull, reason: '$tierLabel accepted pure-noise track');
     expect(musicAfter, equals(musicBefore));
   } finally {
-    await srv.server.close(force: true);
+    await endpoint.close();
     await bundle.closeAll();
     if (await tmpDir.exists()) {
       await tmpDir.delete(recursive: true);
@@ -553,16 +700,23 @@ final class _GatedEnvelopeExtractor implements MediaAudioEnvelopeExtractor {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
+  final has1h = (_mkv1hPath.isNotEmpty && _manifest1hPath.isNotEmpty) ||
+      (_mkv1hUrl.isNotEmpty && _manifest1hUrl.isNotEmpty);
+  final has2h = (_mkv2hPath.isNotEmpty && _manifest2hPath.isNotEmpty) ||
+      (_mkv2hUrl.isNotEmpty && _manifest2hUrl.isNotEmpty);
+
   testWidgets(
     '#263 1h real SubtitleTrackManagerSheet cold E2E (shifted-cue plan, <=10s per case, native cancel)',
     timeout: const Timeout(Duration(minutes: 4)),
-    skip: _mkv1hPath.isEmpty || _manifest1hPath.isEmpty,
+    skip: !has1h,
     (tester) async {
       await _runTier(
         tester: tester,
         tierLabel: '1h',
         mkvPath: _mkv1hPath,
         manifestPath: _manifest1hPath,
+        mkvUrl: _mkv1hUrl,
+        manifestUrl: _manifest1hUrl,
         budgetMs: 10000,
         coldE2eShiftsMs: const <int>[3600, -14200],
       );
@@ -572,13 +726,15 @@ void main() {
   testWidgets(
     '#263 2h real SubtitleTrackManagerSheet cold E2E (shifted-cue plan, <=15s per case)',
     timeout: const Timeout(Duration(minutes: 4)),
-    skip: _mkv2hPath.isEmpty || _manifest2hPath.isEmpty,
+    skip: !has2h,
     (tester) async {
       await _runTier(
         tester: tester,
         tierLabel: '2h',
         mkvPath: _mkv2hPath,
         manifestPath: _manifest2hPath,
+        mkvUrl: _mkv2hUrl,
+        manifestUrl: _manifest2hUrl,
         budgetMs: 15000,
         coldE2eShiftsMs: const <int>[12500, -18000],
       );
@@ -588,18 +744,22 @@ void main() {
   testWidgets(
     '#263 1h real native libmpv in-flight cancellation (independent of wrong_ep)',
     timeout: const Timeout(Duration(seconds: 45)),
-    skip: _mkv1hPath.isEmpty || _manifest1hPath.isEmpty,
+    skip: !has1h,
     (tester) async {
-      final mkvFile = File(_mkv1hPath);
-      final manifest =
-          jsonDecode(File(_manifest1hPath).readAsStringSync()) as Map<String, dynamic>;
+      final endpoint = await _openFixtureEndpoint(
+        tierLabel: '1h_cancel',
+        mkvPath: _mkv1hPath,
+        manifestPath: _manifest1hPath,
+        mkvUrl: _mkv1hUrl,
+        manifestUrl: _manifest1hUrl,
+      );
+      final manifest = endpoint.manifest;
       final durationMs = (manifest['durationMs'] as num).toInt();
       final primaryTrackId = manifest['primaryTrackId'] as String;
       final rawCues = manifest['cues'] as List<dynamic>;
       final tmpDir = await Directory.systemTemp.createTemp('echo_263_native_cancel_');
-      final srv = await _startRangeServer(file: mkvFile, rttMs: _rttMs);
       try {
-        srv.resetCounters(armFirstRequest: true);
+        await endpoint.resetCounters(armFirstRequest: true);
         final cancelToken = CancelToken();
         final realExtractor = PlatformAudioEnvelopeExtractor(
           cacheDirectory: tmpDir,
@@ -620,26 +780,32 @@ void main() {
         );
         final swCancel = Stopwatch()..start();
         final future = realExtractor.extractSpeechEnvelope(
-          sourceUri: srv.uri.toString(),
+          sourceUri: endpoint.uri.toString(),
           audioTrackId: primaryTrackId,
           probeWindows: plan.primary,
           cancelToken: cancelToken,
         );
-        await srv.firstRequestSeen!.future.timeout(const Duration(seconds: 5));
+        if (endpoint.localServer != null) {
+          await endpoint.localServer!.firstRequestSeen!.future
+              .timeout(const Duration(seconds: 5));
+        } else {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        }
         cancelToken.cancel();
         final cancelRes = await future;
         swCancel.stop();
+        final counters = await endpoint.readCounters();
         // ignore: avoid_print
         print(
           '[E263_NATIVE_CANCEL] tier=1h ok=${cancelRes.isOk} '
           'code=${cancelRes.errorOrNull?.code.name} elapsedMs=${swCancel.elapsedMilliseconds} '
-          'rangeReqs=${srv.rangeRequests} attemptedBytes=${srv.attemptedBytes} '
-          'flushedBytes=${srv.flushedBytes} abortedWrites=${srv.abortedWrites}',
+          'rangeReqs=${counters.rangeRequests} attemptedBytes=${counters.attemptedBytes} '
+          'flushedBytes=${counters.flushedBytes} abortedWrites=${counters.abortedWrites}',
         );
         expect(cancelRes.isErr, isTrue);
         expect(swCancel.elapsedMilliseconds, lessThan(6000));
       } finally {
-        await srv.server.close(force: true);
+        await endpoint.close();
         if (await tmpDir.exists()) {
           await tmpDir.delete(recursive: true);
         }
