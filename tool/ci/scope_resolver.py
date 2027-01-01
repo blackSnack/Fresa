@@ -126,6 +126,26 @@ INTEGRATION_TEST_TO_SUITE: Dict[str, str] = {
     "issue131_clip_save_e2e_test.dart": "clip_save",
 }
 
+_WORKFLOW_INTEGRATION_TEST_RE = re.compile(
+    r"integration_test/([A-Za-z0-9_.-]+\.dart)"
+)
+
+
+def _discover_workflow_referenced_integration_tests(repo_root: Path) -> Set[str]:
+    """Dynamically discover integration_test/*.dart basenames wired into any
+    `.github/workflows/*.yml` or `*.yaml` workflow (e.g., dedicated workflows)."""
+    wf_dir = repo_root / ".github" / "workflows"
+    found: Set[str] = set()
+    if not wf_dir.is_dir():
+        return found
+    for entry in sorted(wf_dir.iterdir()):
+        if not entry.is_file() or entry.suffix not in (".yml", ".yaml"):
+            continue
+        txt = entry.read_text(encoding="utf-8", errors="replace")
+        for m in _WORKFLOW_INTEGRATION_TEST_RE.finditer(txt):
+            found.add(m.group(1))
+    return found
+
 ZERO_SHA = "0" * 40
 
 
@@ -752,6 +772,7 @@ def _make_full_plan(
         "changed_files": changed_files or [],
         "labels": labels or [],
         "unmapped_paths": [],
+        "unregistered_integration_tests": [],
         "discovered_package_count": len(graph.packages),
         "run_arch_guard": True,
         "run_dart_analyze": True,
@@ -832,6 +853,7 @@ def resolve_scope(
             "changed_files": [],
             "labels": norm_labels,
             "unmapped_paths": [],
+            "unregistered_integration_tests": [],
             "discovered_package_count": len(graph.packages),
             "run_arch_guard": False,
             "run_dart_analyze": False,
@@ -855,6 +877,8 @@ def resolve_scope(
     # Classify every changed file independently and union scopes.
     reasons: List[str] = []
     unmapped_paths: List[str] = []
+    unregistered_integration_tests: List[str] = []
+    workflow_referenced_int_tests = _discover_workflow_referenced_integration_tests(graph.root)
     direct_dart_pkgs: Set[str] = set()
     changed_by_pkg: Dict[str, List[str]] = {}
     domain_event_triggers: List[str] = []
@@ -951,7 +975,18 @@ def resolve_scope(
             run_dart_analyze = True
             if f.startswith("tool/rehearsal/"):
                 run_ci_py_tests = True
-            reasons.append(f"tool_change:{f}")
+                reasons.append(f"tool_change:{f}")
+            elif f.endswith(".py") and not any(
+                f == py_root or f.startswith(py_root + "/")
+                for py_root in graph.python_test_roots
+            ):
+                # Standalone Python script under tool/ with no owning tests/ suite:
+                # fail-closed per AGENTS.md §5 instead of silently running Dart-only checks.
+                unmapped_paths.append(f)
+                full_unit = True
+                reasons.append(f"unmapped_tool_py_fail_closed:{f}")
+            else:
+                reasons.append(f"tool_change:{f}")
             continue
 
         # 3. Node / TS standalone modules (e.g. apps/echo_backend)
@@ -1013,8 +1048,18 @@ def resolve_scope(
                         else:
                             group_b.add(suite)
                         reasons.append(f"ios_e2e_suite:{suite}")
+                    elif bn in workflow_referenced_int_tests:
+                        reasons.append(f"dedicated_workflow_integration_test:{bn}")
                     else:
-                        reasons.append(f"integration_test_other:{bn}")
+                        # Unregistered integration_test/*.dart is not wired into ci.yml
+                        # nor any dedicated workflow: fail-closed (record unmapped_paths,
+                        # escalate full_unit + Windows native build) without bloating
+                        # unrelated macOS iOS E2E suites.
+                        unmapped_paths.append(f)
+                        unregistered_integration_tests.append(f)
+                        full_unit = True
+                        run_windows = True
+                        reasons.append(f"unregistered_integration_test_fail_closed:{bn}")
                 elif rel_in_app.startswith("test_driver/"):
                     group_a.update(ALL_GROUP_A_SUITES)
                     group_b.update(ALL_GROUP_B_SUITES)
@@ -1099,6 +1144,7 @@ def resolve_scope(
             "changed_files": files,
             "labels": norm_labels,
             "unmapped_paths": [],
+            "unregistered_integration_tests": [],
             "discovered_package_count": len(graph.packages),
             "run_arch_guard": False,
             "run_dart_analyze": False,
@@ -1209,11 +1255,10 @@ def resolve_scope(
     run_unit_tests = bool(package_test_targets or run_smb_strict or run_ci_py_tests or run_f3_eval_tests)
 
     mode = "full" if (full_unit and run_windows and run_ios_release and len(ordered_a) == len(ALL_GROUP_A_SUITES) and len(ordered_b) == len(ALL_GROUP_B_SUITES)) else "selective"
+    if affected_list and not any(r.startswith("affected_pkgs:") for r in reasons):
+        reasons.append("affected_pkgs:" + ",".join(affected_list[:4]) + ("..." if len(affected_list) > 4 else ""))
     if not reasons:
-        if affected_list:
-            reasons.append("affected_pkgs:" + ",".join(affected_list[:4]) + ("..." if len(affected_list) > 4 else ""))
-        else:
-            reasons.append(diff_source)
+        reasons.append(diff_source)
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1223,6 +1268,7 @@ def resolve_scope(
         "changed_files": files,
         "labels": norm_labels,
         "unmapped_paths": unmapped_paths,
+        "unregistered_integration_tests": unregistered_integration_tests,
         "discovered_package_count": len(graph.packages),
         "run_arch_guard": run_arch_guard,
         "run_dart_analyze": run_dart_analyze,

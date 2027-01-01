@@ -333,6 +333,133 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         self.assertEqual(plan["mode"], "full")
         self.assertIn("fallback_push_git_diff_failed", plan["reason"])
 
+    def test_unregistered_integration_test_and_unmapped_tool_py_fail_closed_like_pr362(
+        self,
+    ) -> None:
+        # Reproduce PR #362 (Run 53200821774) exact file set on the real repo:
+        # unregistered integration_test/*_test.dart + unmapped tool/fixtures/*.py
+        # alongside feature_player & feature_dictation application changes.
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[
+                "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart",
+                "apps/echo_app/test/issue356_clip_dictation_repro_test.dart",
+                "packages/feature_dictation/lib/src/application/dictation_scheduler.dart",
+                "packages/feature_player/lib/src/application/clip_use_case.dart",
+                "tool/fixtures/generate_issue356_marker_mkv.py",
+            ],
+        )
+        self.assertIn(
+            "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart",
+            plan["unmapped_paths"],
+        )
+        self.assertIn(
+            "tool/fixtures/generate_issue356_marker_mkv.py",
+            plan["unmapped_paths"],
+        )
+        self.assertEqual(
+            plan["unregistered_integration_tests"],
+            ["apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart"],
+        )
+        self.assertTrue(plan["full_unit"])
+        self.assertTrue(plan["run_windows"])
+        # Must NOT bloat unrelated macOS iOS E2E suites that don't execute this test.
+        self.assertEqual(plan["group_a_suites"], [])
+        self.assertEqual(plan["group_b_suites"], [])
+        self.assertFalse(plan["run_ios_sim_build"])
+        self.assertIn("unregistered_integration_test_fail_closed:", plan["reason"])
+        self.assertIn("affected_pkgs:", plan["reason"])
+
+    def test_solo_unregistered_integration_test_never_silently_skips_all_tests(
+        self,
+    ) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[
+                "apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart",
+            ],
+        )
+        self.assertEqual(
+            plan["unmapped_paths"],
+            ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
+        )
+        self.assertEqual(
+            plan["unregistered_integration_tests"],
+            ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
+        )
+        self.assertTrue(plan["run_unit_tests"])
+        self.assertTrue(plan["full_unit"])
+        self.assertTrue(plan["run_windows"])
+        self.assertFalse(plan["run_ios_sim_build"])
+
+    def test_dedicated_workflow_integration_test_does_not_falsely_escalate(
+        self,
+    ) -> None:
+        # Synthetic repo with an app root + dedicated workflow referencing a custom integration test.
+        _write(
+            self.root / "pubspec.yaml",
+            "name: ws\nworkspace:\n  - packages/core_x\n  - packages/pkg_a\n  - packages/pkg_b\n  - apps/demo_app\n",
+        )
+        for p in ("pkg_a", "pkg_b"):
+            _write(self.root / f"packages/{p}/pubspec.yaml", f"name: {p}\ndependencies:\n")
+            _write(self.root / f"packages/{p}/lib/{p}.dart", f"class {p} {{}}\n")
+            _write(self.root / f"packages/{p}/test/{p}_test.dart", "void main() {}\n")
+        _write(
+            self.root / "apps/demo_app/pubspec.yaml",
+            "name: demo_app\ndependencies:\n  flutter:\n    sdk: flutter\n  core_x:\n  pkg_a:\n  pkg_b:\n",
+        )
+        _write(
+            self.root / "apps/demo_app/test/composition_root_cold_start_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "apps/demo_app/integration_test/dedicated_native_e2e_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / ".github/workflows/dedicated-native-e2e.yml",
+            "name: Dedicated\njobs:\n  run:\n    steps:\n      - run: flutter test integration_test/dedicated_native_e2e_test.dart\n",
+        )
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=[
+                "apps/demo_app/integration_test/dedicated_native_e2e_test.dart",
+            ],
+        )
+        self.assertEqual(plan["unmapped_paths"], [])
+        self.assertEqual(plan["unregistered_integration_tests"], [])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertIn(
+            "dedicated_workflow_integration_test:dedicated_native_e2e_test.dart",
+            plan["reason"],
+        )
+
+    def test_pure_feature_player_and_dictation_stay_fast_selective_without_unregistered_e2e(
+        self,
+    ) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[
+                "packages/feature_dictation/lib/src/application/dictation_scheduler.dart",
+                "packages/feature_player/lib/src/application/clip_use_case.dart",
+            ],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertEqual(plan["unmapped_paths"], [])
+        self.assertEqual(plan["unregistered_integration_tests"], [])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+        self.assertEqual(
+            plan["affected_packages"],
+            ["echo_app", "feature_dictation", "feature_player"],
+        )
+
 
 class TestSelectiveE2EAggregationAndTriage(unittest.TestCase):
     def setUp(self) -> None:
