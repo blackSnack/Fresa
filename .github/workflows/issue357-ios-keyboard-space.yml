@@ -96,8 +96,6 @@ jobs:
             2>&1 | tee "$OUT_DIR/build.log"
           APP_DIR="build/ios/iphonesimulator/Runner.app"
           test -f "$APP_DIR/Info.plist"
-          dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
-          chmod +x build/ios_e2e_driver
 
           python3 "$GITHUB_WORKSPACE/tool/rehearsal/ios_uitest_issue357/build_issue357_uitest_proj.py" "$UITEST_DIR"
           cp "$GITHUB_WORKSPACE/tool/rehearsal/ios_uitest_issue357/Issue357KeyboardUITests.swift" \
@@ -183,9 +181,12 @@ jobs:
             xcrun simctl install "$SIM_UDID" "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" \
             >"$OUT_DIR/install.log" 2>&1
 
-          # Start companion real-key-tap XCUITest sidecar in background (waits on
-          # atomic READY handshake, then calls app.activate() — never app.launch()).
+          # Launch real Flutter runApp() host directly (no IntegrationTestWidgetsFlutterBinding)
+          # so iOS AccessibilityBridge, real OS touches, and UIKit software keyboard work natively.
+          xcrun simctl launch "$SIM_UDID" app.echospeak.echoApp >"$OUT_DIR/host_launch.log" 2>&1
+
           READY_FILE="$SYNC_DIR/issue357_ready.json"
+          UITEST_RC=0
           TEST_RUNNER_E357_NONCE="$E357_NONCE" \
           TEST_RUNNER_E357_OUT_DIR="$SYNC_DIR" \
           TEST_RUNNER_E357_READY_FILE="$READY_FILE" \
@@ -193,36 +194,20 @@ jobs:
             -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -only-testing:Issue357KeyboardUITests/Issue357KeyboardUITests/testRealSoftwareKeyboardSpaceContinuity \
-            >"$OUT_DIR/uitest_run.log" 2>&1 &
-          UITEST_PID=$!
-          cleanup_uitest() {
-            kill "$UITEST_PID" 2>/dev/null || true
-          }
-          trap cleanup_uitest EXIT
+            >"$OUT_DIR/uitest_run.log" 2>&1 || UITEST_RC=$?
 
-          cd "$GITHUB_WORKSPACE/apps/echo_app"
-          export ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device_stdout.log"
-          export ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/device_log_stats.json"
-
-          DRIVE_RC=0
-          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
-            --udid "$SIM_UDID" \
-            --app-path "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" \
-            --target "integration_test/issue357_ios_keyboard_space_e2e_test.dart" \
-            --driver-exe "$GITHUB_WORKSPACE/apps/echo_app/build/ios_e2e_driver" \
-            --skip-install \
-            --total-budget 300 \
-            --drive-timeout 240 \
-            --max-attempts 1 \
-            --summary-json "$OUT_DIR/drive_summary.json" \
-            2>&1 | tee "$OUT_DIR/test.log" || DRIVE_RC=$?
-
-          UITEST_RC=0
-          wait "$UITEST_PID" || UITEST_RC=$?
+          # Wait briefly (bounded 15s) for Dart coordinator to flush final atomic summary JSON.
+          DART_RESULT="$SYNC_DIR/issue357_dart_result.json"
+          for _ in $(seq 1 30); do
+            if [ -f "$DART_RESULT" ]; then
+              break
+            fi
+            sleep 0.5
+          done
           cp -R "$SYNC_DIR/." "$OUT_DIR/" || true
 
-          if [ "$DRIVE_RC" -ne 0 ] || [ "$UITEST_RC" -ne 0 ]; then
-            echo "::error::Issue #357 paired iOS E2E failed (drive_rc=$DRIVE_RC uitest_rc=$UITEST_RC)" >&2
+          if [ "$UITEST_RC" -ne 0 ]; then
+            echo "::error::Issue #357 real XCUITest failed (uitest_rc=$UITEST_RC)" >&2
             exit 1
           fi
 
