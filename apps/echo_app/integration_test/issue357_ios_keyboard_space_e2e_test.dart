@@ -228,7 +228,11 @@ final class _TelemetryCoordinator {
 
   void _tick() {
     if (_finished) return;
-    if (_sw.elapsed.inSeconds > 180) {
+    final elapsedMs = _sw.elapsedMilliseconds;
+    // Allow up to 180s for XCUITest runner startup before first keyboard open,
+    // and 240s after keyboard open to complete all 11 real key-tap words.
+    if ((!_kbOpened && elapsedMs > 180000) ||
+        (_kbOpened && (elapsedMs - _firstKbOpenMs) > 240000)) {
       _finish(false, 'timeout_waiting_for_11_confirmations');
       return;
     }
