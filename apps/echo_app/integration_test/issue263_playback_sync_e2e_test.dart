@@ -452,6 +452,10 @@ void main() {
       final storageBundle = SqliteStorageBundle.open(rootDir: tempRoot);
       final eventBus = DomainEventBus();
       final rawPlayer = Player();
+      // Prefer WASAPI when an audio endpoint exists; fall back to libmpv's
+      // built-in real-time `null` audio clock on headless Windows CI VMs so
+      // live `audio-pts` and `audio-delay` remain actively clocked.
+      await (rawPlayer.platform as dynamic).setProperty('ao', 'wasapi,null');
       final transport = MediaKitEngineAdapter(player: rawPlayer);
       final cacheRoot =
           Directory('${tempRoot.path}${Platform.pathSeparator}vad');
@@ -660,6 +664,12 @@ void main() {
         timeout: const Duration(seconds: 25),
       );
       expect(opened1, isTrue, reason: 'libmpv failed to probe 2 native tracks');
+      final currentAo =
+          (await (rawPlayer.platform as dynamic).getProperty('current-ao'))
+              ?.toString() ??
+          'unknown';
+      // ignore: avoid_print
+      print('[SYNC263_AO] currentAo=$currentAo');
       final st1 = container1.read(intensivePlayerControllerProvider(req1));
       final ctrl1 =
           container1.read(intensivePlayerControllerProvider(req1).notifier);
@@ -1397,6 +1407,7 @@ void main() {
         'fixture': <String, Object?>{
           'ttsBackend': manifest['ttsBackend'],
           'voices': manifest['voices'],
+          'currentAo': currentAo,
           'f1NativeTracksProbed': probedTrackCount1,
           'f1AudioStreams': countAudioStreams(f1),
           'f4aAudioStreams': countAudioStreams(f4a),

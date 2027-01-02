@@ -322,6 +322,7 @@ jobs:
             --target "integration_test/issue263_long_sparse_e2e_test.dart" \
             --driver-exe "$GITHUB_WORKSPACE/apps/echo_app/build/ios_e2e_driver" \
             --skip-install \
+            --launch-timeout 150 \
             --total-budget 600 \
             --drive-timeout 540 \
             --max-attempts 1 \
