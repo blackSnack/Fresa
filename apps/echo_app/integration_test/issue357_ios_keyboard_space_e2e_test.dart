@@ -22,9 +22,18 @@ import '../test/support/test_dictionary_port.dart';
 ///       'phone' across the 720ms `_scheduleAdvance` hold into Sentence 2.
 ///   - Sentence 2 (`ios-kb-s2`, 4 words, `updatedAt: 1000`):
 ///       continues with real visible Space confirmations across words 0..3.
-///   - Final Summary:
-///       after the final word of Sentence 2, verifies the TextField unmounts
-///       and the keyboard dismisses normally (never forced open).
+///   - Strict product-state checks (zero fake confirmations):
+///       * Final word of a sentence is counted ONLY when the product actually
+///         renders the active TextField in `tokens.accentAcoustic` (correct state
+///         after real Space grading), never merely because text matches.
+///       * Raw `didChangeMetrics()` drop tracking stays active continuously
+///         through the final word's Space + 720ms hold until the real
+///         `ValueKey('dictation_summary_view')` widget is mounted.
+///       * Active word index skips fail immediately.
+///       * Summary is accepted ONLY when `dictation_summary_view` actually
+///         mounts (exiting Zen mode cannot masquerade as Summary).
+///       * Real persisted `DictationItemRecord` IDs from SQLite are read back
+///         at completion for auditability.
 const String _handshakeNonce =
     String.fromEnvironment('E357_NONCE', defaultValue: 'local');
 const String _handshakeOutDir = String.fromEnvironment('E357_OUT_DIR');
@@ -123,7 +132,7 @@ double? _readPillY() {
 }
 
 /// Returns the unique missing slot index inside [wordCount], or `-1` when all
-/// slots are rendered as confirmed/idle (e.g. during hold if unmounted).
+/// slots are rendered as confirmed/idle.
 int? _findUniqueActiveWordIndex(int wordCount) {
   int? active;
   for (var i = 0; i < wordCount; i++) {
@@ -165,12 +174,19 @@ final class _RawMetricsTelemetryObserver with WidgetsBindingObserver {
 }
 
 final class _TelemetryCoordinator {
-  _TelemetryCoordinator({required this.observer});
+  _TelemetryCoordinator({
+    required this.observer,
+    required this.root,
+    required this.correctColor,
+  });
 
   final _RawMetricsTelemetryObserver observer;
+  final EchoCompositionRoot root;
+  final Color correctColor;
   final Stopwatch _sw = Stopwatch()..start();
   Timer? _timer;
   bool _finished = false;
+  bool _finishing = false;
   bool _kbOpened = false;
   int _firstKbOpenMs = -1;
   double _baseInset = 0;
@@ -182,9 +198,8 @@ final class _TelemetryCoordinator {
   int _wordConfirmedInSentence = 0;
   bool _holdingForNextSentence = false;
   bool _holdTransitionObserved = false;
-  bool _awaitingSummaryDismiss = false;
-  int _summaryWaitStartMs = -1;
   bool _summaryReached = false;
+  int _summaryReachedMs = -1;
   bool _finalSummaryDismissedKeyboard = false;
 
   int _totalConfirmed = 0;
@@ -198,8 +213,14 @@ final class _TelemetryCoordinator {
   final List<Map<String, Object?>> _wordEvents = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _textEvents = <Map<String, Object?>>[];
 
+  bool _isSummaryViewMounted() =>
+      _findElementByKey(const ValueKey<String>('dictation_summary_view')) !=
+      null;
+
+  /// Raw inset drop tracking stays active continuously from first keyboard open
+  /// until the REAL `dictation_summary_view` widget is mounted.
   void _recordInset(double rawInset, int tMs, {required String source}) {
-    if (_finished || _awaitingSummaryDismiss) return;
+    if (_finished || _summaryReached) return;
     if (!_kbOpened) {
       if (rawInset > 100) {
         _kbOpened = true;
@@ -218,7 +239,7 @@ final class _TelemetryCoordinator {
         'source': source,
         'rawInsetBottom': rawInset,
         'sentenceIndex': _sentenceIndex,
-        'itemId': _sentences[_sentenceIndex].id,
+        'expectedItemId': _sentences[_sentenceIndex].id,
         'wordConfirmedInSentence': _wordConfirmedInSentence,
         'holdingForNextSentence': _holdingForNextSentence,
       });
@@ -251,26 +272,49 @@ final class _TelemetryCoordinator {
   }
 
   void _tick() {
-    if (_finished) return;
+    if (_finished || _finishing) return;
     final elapsedMs = _sw.elapsedMilliseconds;
     if ((!_kbOpened && elapsedMs > 180000) ||
         (_kbOpened && (elapsedMs - _firstKbOpenMs) > 360000)) {
-      _finish(false, 'timeout_dual_sentence_continuity');
+      unawaited(_finish(false, 'timeout_dual_sentence_continuity'));
       return;
     }
 
-    final fieldEl =
-        _findElementByKey(const ValueKey<String>('dictation_word_input_field'));
+    final rawInset = _readRawViewInsetBottom();
+    final summaryMounted = _isSummaryViewMounted();
 
-    // Phase C: After Sentence 2 final word, confirm normal unmount & keyboard hide.
-    if (_awaitingSummaryDismiss) {
-      final rawInset = _readRawViewInsetBottom();
-      if (fieldEl == null) {
-        _summaryReached = true;
+    // Only transition into Summary phase when the REAL `dictation_summary_view`
+    // widget is actually mounted (exiting Zen mode can NEVER trigger this).
+    if (!_summaryReached && summaryMounted) {
+      _summaryReached = true;
+      _summaryReachedMs = elapsedMs;
+      // Record final sentence's last word as confirmed by product completion
+      // when Summary appears directly after Space on the final word.
+      final curSentence = _sentences[_sentenceIndex];
+      final words = curSentence.words;
+      if (_sentenceIndex == _sentences.length - 1 &&
+          _wordConfirmedInSentence == words.length - 1) {
+        _wordEvents.add(<String, Object?>{
+          'tMs': elapsedMs,
+          'sentenceIndex': _sentenceIndex,
+          'itemId': curSentence.id,
+          'confirmedIndex': words.length - 1,
+          'expectedWord': words.last,
+          'confirmedVia': 'summary_view_after_final_space',
+          'rawInsetBottom': rawInset,
+          'maxPillDrift': _maxPillDrift,
+        });
+        _wordConfirmedInSentence = words.length;
+        _totalConfirmed++;
       }
-      if (_summaryReached && rawInset < 50) {
+      return;
+    }
+
+    if (_summaryReached) {
+      if (rawInset < 50) {
         _finalSummaryDismissedKeyboard = true;
-        final ok = _sawWrongInput &&
+        final ok = _totalConfirmed == 16 &&
+            _sawWrongInput &&
             _sawBackspaceRevert &&
             _holdTransitionObserved &&
             _minInsetAfterOpen > 100 &&
@@ -280,31 +324,36 @@ final class _TelemetryCoordinator {
             _finalSummaryDismissedKeyboard;
         final reason = ok
             ? null
-            : 'assertions_failed:wrong=$_sawWrongInput,bs=$_sawBackspaceRevert,'
-                'hold=$_holdTransitionObserved,minInset=$_minInsetAfterOpen,'
-                'drops=${_transientDrops.length},drift=$_maxPillDrift,'
-                'summary=$_summaryReached,dismiss=$_finalSummaryDismissedKeyboard';
-        _finish(ok, reason);
+            : 'assertions_failed:total=$_totalConfirmed,wrong=$_sawWrongInput,'
+                'bs=$_sawBackspaceRevert,hold=$_holdTransitionObserved,'
+                'minInset=$_minInsetAfterOpen,drops=${_transientDrops.length},'
+                'drift=$_maxPillDrift,summary=$_summaryReached,'
+                'dismiss=$_finalSummaryDismissedKeyboard';
+        unawaited(_finish(ok, reason));
         return;
       }
-      if ((elapsedMs - _summaryWaitStartMs) > 10000) {
-        _finish(
-          false,
-          'summary_dismiss_timeout:summary=$_summaryReached,inset=$rawInset',
+      if ((elapsedMs - _summaryReachedMs) > 10000) {
+        unawaited(
+          _finish(false, 'summary_keyboard_did_not_dismiss:inset=$rawInset'),
         );
       }
       return;
     }
 
+    // Track raw inset continuously on every tick while NOT yet in Summary.
+    _recordInset(rawInset, elapsedMs, source: 'poll30ms');
+
+    final fieldEl =
+        _findElementByKey(const ValueKey<String>('dictation_word_input_field'));
     if (fieldEl == null) {
       if (_kbOpened && _holdingForNextSentence) {
-        _finish(false, 'text_field_unmounted_during_720ms_hold');
+        unawaited(_finish(false, 'text_field_unmounted_during_720ms_hold'));
+      } else if (_kbOpened && _totalConfirmed > 0 && !summaryMounted) {
+        // Exited Zen mode early without reaching real Summary.
+        unawaited(_finish(false, 'zen_exited_without_summary_view'));
       }
       return;
     }
-
-    final rawInset = _readRawViewInsetBottom();
-    _recordInset(rawInset, elapsedMs, source: 'poll30ms');
     if (!_kbOpened) return;
 
     final pillY = _readPillY();
@@ -323,6 +372,7 @@ final class _TelemetryCoordinator {
     final tf = fieldEl.widget is TextField ? fieldEl.widget as TextField : null;
     final curText = tf?.controller?.text ?? '';
     final curComposing = tf?.controller?.value.composing.isValid ?? false;
+    final isMarkedCorrectByProduct = tf?.style?.color == correctColor;
     if (curComposing) _sawComposing = true;
 
     if (curText != _lastSeenText ||
@@ -348,6 +398,7 @@ final class _TelemetryCoordinator {
         'itemId': curSentence.id,
         'activeIndex': activeIdx,
         'text': curText,
+        'markedCorrect': isMarkedCorrectByProduct,
         'composingValid': curComposing,
         'rawInset': rawInset,
       });
@@ -362,8 +413,10 @@ final class _TelemetryCoordinator {
       final s2Slot0Exists =
           _findElementByKey(const ValueKey<String>('dictation_word_slot_0')) !=
               null;
-      // In Sentence 2 word 0, slot 0 is replaced by TextField AND text is cleared.
-      if (!s2Slot0Exists && s2Active == 0 && curText.isEmpty) {
+      if (!s2Slot0Exists &&
+          s2Active == 0 &&
+          curText.isEmpty &&
+          !isMarkedCorrectByProduct) {
         _holdingForNextSentence = false;
         _holdTransitionObserved = true;
         _sentenceIndex++;
@@ -373,7 +426,8 @@ final class _TelemetryCoordinator {
         // ignore: avoid_print
         print(
           '[E357_SENTENCE] transitioned=true sentenceIndex=$_sentenceIndex '
-          'itemId=${_sentences[_sentenceIndex].id} rawInset=${rawInset.toStringAsFixed(2)}',
+          'itemId=${_sentences[_sentenceIndex].id} '
+          'rawInset=${rawInset.toStringAsFixed(2)}',
         );
       }
       return;
@@ -388,9 +442,11 @@ final class _TelemetryCoordinator {
           slotEl == null ? '' : _readTextInsideElement(slotEl);
       if (confirmedText.trim().toLowerCase() !=
           words[_wordConfirmedInSentence].toLowerCase()) {
-        _finish(
-          false,
-          'slot_text_mismatch_s${_sentenceIndex}_w${_wordConfirmedInSentence}_got_$confirmedText',
+        unawaited(
+          _finish(
+            false,
+            'slot_text_mismatch_s${_sentenceIndex}_w${_wordConfirmedInSentence}_got_$confirmedText',
+          ),
         );
         return;
       }
@@ -401,6 +457,7 @@ final class _TelemetryCoordinator {
         'confirmedIndex': _wordConfirmedInSentence,
         'expectedWord': words[_wordConfirmedInSentence],
         'confirmedSlotText': confirmedText,
+        'confirmedVia': 'slot_advanced',
         'newActiveIndex': activeIdx,
         'rawInsetBottom': rawInset,
         'maxPillDrift': _maxPillDrift,
@@ -417,9 +474,22 @@ final class _TelemetryCoordinator {
       return;
     }
 
-    // Detect final word of current sentence confirmed (text still matches last word
-    // and _wordConfirmedInSentence == words.length - 1, OR last slot transitioned).
+    // Restore active index skip guard.
+    if (activeIdx != null && activeIdx > _wordConfirmedInSentence + 1) {
+      unawaited(
+        _finish(
+          false,
+          'active_index_skipped_s${_sentenceIndex}_${_wordConfirmedInSentence}_to_$activeIdx',
+        ),
+      );
+      return;
+    }
+
+    // Final word of current sentence: ONLY count when the PRODUCT actually
+    // renders the active TextField in `tokens.accentAcoustic` (correct state
+    // after real Space grading) — NEVER merely when typed text matches!
     if (_wordConfirmedInSentence == words.length - 1 &&
+        isMarkedCorrectByProduct &&
         curText.trim().toLowerCase() == words.last.toLowerCase()) {
       final isLastSentence = _sentenceIndex + 1 >= _sentences.length;
       _wordEvents.add(<String, Object?>{
@@ -429,32 +499,42 @@ final class _TelemetryCoordinator {
         'confirmedIndex': words.length - 1,
         'expectedWord': words.last,
         'confirmedSlotText': curText.trim(),
+        'confirmedVia': 'product_accentAcoustic_state',
         'finalWordOfSentence': true,
         'rawInsetBottom': rawInset,
         'maxPillDrift': _maxPillDrift,
       });
       _wordConfirmedInSentence = words.length;
       _totalConfirmed++;
-      if (isLastSentence) {
-        _awaitingSummaryDismiss = true;
-        _summaryWaitStartMs = elapsedMs;
-      } else {
+      if (!isLastSentence) {
         _holdingForNextSentence = true;
       }
     }
   }
 
-  void _finish(bool passed, String? failReason) {
-    if (_finished) return;
-    _finished = true;
+  Future<void> _finish(bool passed, String? failReason) async {
+    if (_finished || _finishing) return;
+    _finishing = true;
     _timer?.cancel();
     observer.onMetricsChanged = null;
     WidgetsBinding.instance.removeObserver(observer);
+
+    // Read-only audit of actual persisted SQLite items.
+    final persistedItemIds = <String>[];
+    final listRes = await root.bundle.learningRecords
+        .listDictationItems(StudyLibraryId.en);
+    if (listRes.isOk && listRes.valueOrNull != null) {
+      for (final r in listRes.valueOrNull!) {
+        persistedItemIds.add(r.id);
+      }
+    }
+
     final summary = <String, Object?>{
       'nonce': _handshakeNonce,
       'mode': 'real_runApp_dual_sentence',
       'status': passed ? 'PASS' : 'FAIL',
       'failReason': failReason,
+      'persistedItemIds': persistedItemIds,
       'firstKbOpenMs': _firstKbOpenMs,
       'baseInset': _baseInset,
       'minInsetAfterOpen': _minInsetAfterOpen,
@@ -474,6 +554,7 @@ final class _TelemetryCoordinator {
       'textEvents': _textEvents,
       'wordEvents': _wordEvents,
     };
+    _finished = true;
     if (_handshakeOutDir.isNotEmpty) {
       _writeJsonAtomically(
         '$_handshakeOutDir/issue357_dart_result.json',
@@ -533,6 +614,10 @@ Future<void> main() async {
   );
 
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    _TelemetryCoordinator(observer: observer).start();
+    _TelemetryCoordinator(
+      observer: observer,
+      root: root,
+      correctColor: tokens.accentAcoustic,
+    ).start();
   });
 }
