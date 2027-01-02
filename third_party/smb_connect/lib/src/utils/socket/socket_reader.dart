@@ -127,9 +127,17 @@ class SocketReader1 extends SocketReader {
 
 class SocketReader2 extends SocketReader {
   final bool debugPrint;
+  final void Function()? onClosed;
+  bool _closed = false;
+  Completer<void>? _waiter;
   late StreamSubscription _subscription;
 
-  SocketReader2(super._socket, Function update, {this.debugPrint = false}) {
+  SocketReader2(
+    super._socket,
+    Function update, {
+    this.debugPrint = false,
+    this.onClosed,
+  }) {
     _subscription = _socket.listen(
       (event) {
         if (debugPrint) {
@@ -138,33 +146,66 @@ class SocketReader2 extends SocketReader {
         }
         _chunks.add(event);
         _chunkBytes += event.length;
+        _notifyWaiter();
         update();
+      },
+      onError: (_) {
+        _markClosed();
       },
       onDone: () {
         if (debugPrint) {
           print("Smb Reader closed");
         }
-        _socket.close();
+        _markClosed();
       },
+      cancelOnError: true,
     );
+  }
+
+  void _notifyWaiter() {
+    final waiter = _waiter;
+    _waiter = null;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
+    }
+  }
+
+  void _markClosed() {
+    if (_closed) return;
+    _closed = true;
+    _notifyWaiter();
+    try {
+      _socket.destroy();
+    } catch (_) {}
+    onClosed?.call();
   }
 
   @override
   Future<int> _readChunkFor(int bytes) async {
-    var readed = _readedBytes();
-    int n = 0;
-    while (bytes > readed) {
-      await Future.delayed(Duration(milliseconds: 1));
-      readed = _readedBytes();
-      n++;
-      if (n >= 3000) {
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (_readedBytes() < bytes) {
+      if (_closed) {
+        return _readedBytes();
+      }
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
         throw "Can't read $bytes from Socket!";
       }
+      final waiter = _waiter ??= Completer<void>();
+      try {
+        await waiter.future.timeout(remaining);
+      } on TimeoutException {
+        if (_readedBytes() < bytes) {
+          throw "Can't read $bytes from Socket!";
+        }
+      }
     }
-    return readed;
+    return _readedBytes();
   }
 
   Future close() async {
+    _closed = true;
+    _notifyWaiter();
     await _subscription.cancel();
   }
 }
