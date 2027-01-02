@@ -1012,8 +1012,53 @@ void main() {
       await _waitForFinder(tester, find.byType(FullscreenPlayerOverlay));
       await _pumpReal(tester, rounds: 6, delay: const Duration(milliseconds: 50));
       await ensureFsControlsVisible();
+      // iPhone fullscreen entry rotates Portrait -> Landscape Right at the OS
+      // level, which can take 3-5s on CI simulators while libmpv keeps playing
+      // past SmbBravo's 7000ms boundary into SmbCharlie. Re-anchor inside
+      // fullscreen (already rotated, without calling play so an accidental
+      // pause still fails) so Scenario A always enters background while
+      // genuinely displaying SmbBravo (3.5..6.2s) and must advance past 7.4s
+      // to SmbCharlie after real foreground resume.
+      final postFsPosMs = transport.currentState.position.inMilliseconds;
+      if (postFsPosMs > 5000 || postFsPosMs < 3300) {
+        // ignore: avoid_print
+        print(
+          '[E2E_353] stage=A_reanchor_after_fs_rotation prevPosMs=$postFsPosMs '
+          'targetMs=3300',
+        );
+        await transport.seek(const Duration(milliseconds: 3300));
+        await _waitForCondition(
+          tester,
+          () {
+            final s = transport!.currentState;
+            final p = s.position.inMilliseconds;
+            return s.isPlaying && p >= 3500 && p <= 6200;
+          },
+          timeout: const Duration(seconds: 15),
+          reason:
+              'Scenario A: real libmpv must settle inside SmbBravo (3500..6200ms) after fullscreen rotation re-anchor',
+          debugDetails: () {
+            final s = transport!.currentState;
+            return 'posMs=${s.position.inMilliseconds} playing=${s.isPlaying} err=${s.errorMessage}';
+          },
+        );
+        await _pumpReal(
+          tester,
+          rounds: 4,
+          delay: const Duration(milliseconds: 40),
+        );
+        await ensureFsControlsVisible();
+      }
       expect(readFsPlayIcon(), EchoV6IconKind.pause);
-      expect(find.textContaining('SmbBravo'), findsOneWidget);
+      expect(
+        find.textContaining('SmbBravo'),
+        findsOneWidget,
+        reason:
+            'Scenario A before bg must display SmbBravo '
+            '(posMs=${transport.currentState.position.inMilliseconds} '
+            'playing=${transport.currentState.isPlaying} '
+            'icon=${readFsPlayIcon()})',
+      );
       final smbPosBeforeBg = transport.currentState.position.inMilliseconds;
       await captureShot(boundaryKey, '01_smb_fs_before_bg.png');
       // ignore: avoid_print
