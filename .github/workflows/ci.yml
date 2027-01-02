@@ -1102,7 +1102,9 @@ jobs:
           ci_e2e_stage "simctl_boot_${SUITE_NAME}" "udid=$SIM_UDID"
           T0=$(date +%s)
           ci_e2e_run_bounded 60 10 "simctl_boot_${SUITE_NAME}" -- xcrun simctl boot "$SIM_UDID" || true
-          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          if [ "$SUITE_NAME" = "issue296" ] || [ "$SUITE_NAME" = "subtitle_layout" ]; then
+            open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          fi
           ci_e2e_run_bounded 420 10 "simctl_bootstatus_${SUITE_NAME}" -- \
             xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
           echo "MOD_BOOT_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
@@ -1413,6 +1415,14 @@ jobs:
             exit 0
           fi
           exit "$VERIFY_RC"
+      - name: Shutdown iOS Simulator (avoid orphan cleanup lag)
+        if: always() && env.SIM_UDID != ''
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
+          osascript -e 'quit app "Simulator"' >/dev/null 2>&1 || true
       - name: Upload iOS Simulator visual evidence (#296/#263)
         if: always() && matrix.module == 'issue296'
         uses: actions/upload-artifact@v4

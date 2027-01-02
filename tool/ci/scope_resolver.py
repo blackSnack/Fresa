@@ -83,6 +83,20 @@ WINDOWS_NATIVE_MODULES: Tuple[Dict[str, str], ...] = (
 ALL_GROUP_A_SUITES: Tuple[str, ...] = ("smb_align", "issue296", "subtitle_layout")
 ALL_GROUP_B_SUITES: Tuple[str, ...] = ("playback_progress", "clip_save")
 ALL_IOS_SUITES: Tuple[str, ...] = ALL_GROUP_A_SUITES + ALL_GROUP_B_SUITES
+# Longest-processing-time-first (LPT) dispatch order measured on macos-15-intel
+# (Ref #313) so heavy suites start in wave 1 instead of inflating tail wall-clock.
+IOS_LPT_ORDER: Tuple[str, ...] = (
+    "issue296",
+    "clip_save",
+    "smb_align",
+    "playback_progress",
+    "subtitle_layout",
+)
+
+
+def _sort_ios_suites_lpt(suites: Iterable[str]) -> List[str]:
+    rank = {name: idx for idx, name in enumerate(IOS_LPT_ORDER)}
+    return sorted(suites, key=lambda s: (rank.get(s, len(IOS_LPT_ORDER)), s))
 
 # Files that are guaranteed non-executable documentation / repo metadata.
 DOC_ONLY_EXACT = frozenset(
@@ -809,7 +823,7 @@ def _make_full_plan(
                 "is_flutter": False,
             }
         )
-    ios_module_matrix = [{"platform": "ios", "module": s} for s in ALL_IOS_SUITES]
+    ios_module_matrix = [{"platform": "ios", "module": s} for s in _sort_ios_suites_lpt(ALL_IOS_SUITES)]
     windows_module_matrix = [dict(m) for m in WINDOWS_NATIVE_MODULES]
     return {
         "schema_version": SCHEMA_VERSION,
@@ -1487,7 +1501,7 @@ def resolve_scope(
                     "is_flutter": False,
                 }
             )
-        for s in ordered_a + ordered_b:
+        for s in _sort_ios_suites_lpt(ordered_a + ordered_b):
             ios_module_matrix.append({"platform": "ios", "module": s})
         if run_windows:
             if mode == "full" or full_unit:
