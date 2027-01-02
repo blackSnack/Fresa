@@ -279,6 +279,15 @@ final class Issue353LifecycleUITests: XCTestCase {{
         return
       }}
 
+      // Capture the real SpringBoard Home Screen screenshot synchronously and
+      // atomically while the app is verified in background state (raw 2/3)
+      // before waking the app, eliminating host `simctl io screenshot` hangs.
+      let bgShotPath = "\\(syncDir)/os_bg_cycle_\\(cycle).png"
+      let bgShotData = XCUIScreen.main.screenshot().pngRepresentation
+      if bgShotData.count > 4096 {{
+        try? bgShotData.write(to: URL(fileURLWithPath: bgShotPath), options: .atomic)
+      }}
+
       try writeJsonAtomically([
         "schemaVersion": schemaVersion,
         "runNonce": expectedNonce,
@@ -903,12 +912,23 @@ def _build_uitest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_valid_png_file(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        raw = path.read_bytes()
+        return raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) > 4096
+    except OSError:
+        return False
+
+
 def _capture_host_bg_shots_loop(
     *,
     udid: str,
     sync_dir: Path,
     expected_cycles: int,
     stop_event: threading.Event,
+    screenshot_timeout_sec: float = 6.0,
 ) -> None:
     captured = set()
     while not stop_event.is_set() and len(captured) < expected_cycles:
@@ -918,12 +938,28 @@ def _capture_host_bg_shots_loop(
             marker = sync_dir / f"in_bg_{cycle}.json"
             if marker.is_file():
                 out_png = sync_dir / f"os_bg_cycle_{cycle}.png"
-                subprocess.run(
-                    ["xcrun", "simctl", "io", udid, "screenshot", str(out_png)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+                if _is_valid_png_file(out_png):
+                    captured.add(cycle)
+                    continue
+                tmp_png = sync_dir / f".os_bg_cycle_{cycle}.tmp.png"
+                try:
+                    subprocess.run(
+                        ["xcrun", "simctl", "io", udid, "screenshot", str(tmp_png)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=screenshot_timeout_sec,
+                        check=False,
+                    )
+                    if _is_valid_png_file(tmp_png):
+                        os.replace(tmp_png, out_png)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+                finally:
+                    try:
+                        if tmp_png.exists():
+                            tmp_png.unlink()
+                    except OSError:
+                        pass
                 captured.add(cycle)
         stop_event.wait(0.15)
 
