@@ -59,6 +59,9 @@ jobs:
       group_b_suites: ${{ steps.detect.outputs.group_b_suites }}
       scope_plan_artifact_id: ${{ steps.upload_scope_plan.outputs.artifact-id }}
       full_ios: ${{ steps.detect.outputs.full_ios }}
+      unmapped_error: ${{ steps.detect.outputs.unmapped_error }}
+      module_matrix_json: ${{ steps.detect.outputs.module_matrix_json }}
+      ios_module_matrix_json: ${{ steps.detect.outputs.ios_module_matrix_json }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,7 +110,7 @@ jobs:
                   if plan.get("domain_event_triggers"):
                       sf.write(f"- **Dynamic DomainEventBus triggers**: `{', '.join(plan['domain_event_triggers'])}`\n")
                   if plan.get("unmapped_paths"):
-                      sf.write(f"- **Unmapped paths (fail-closed escalated)**: `{', '.join(plan['unmapped_paths'])}`\n")
+                      sf.write(f"- **Unmapped paths (ERROR — no fallback to full run)**: `{', '.join(plan['unmapped_paths'])}`\n")
                   sf.write("\n")
           PY
       - name: Upload scope plan artifact
@@ -118,8 +121,14 @@ jobs:
           path: dist/scope/scope_plan.json
           retention-days: 3
 
-  verify:
+  module-test:
+    name: ${{ matrix.platform }}-${{ matrix.module }}-test
     needs: [scope]
+    if: ${{ needs.scope.outputs.unmapped_error != 'true' && needs.scope.outputs.module_matrix_json != '' && needs.scope.outputs.module_matrix_json != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.scope.outputs.module_matrix_json) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -132,25 +141,81 @@ jobs:
           path: dist/scope
           merge-multiple: true
       - uses: subosito/flutter-action@v2
-        if: ${{ needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' || needs.scope.outputs.run_smb_strict == 'true' }}
+        if: ${{ matrix.platform == 'dart' }}
         with:
           flutter-version: '3.50.3'
           channel: stable
           cache: true
       - name: Bootstrap workspace
-        if: ${{ needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' || needs.scope.outputs.run_smb_strict == 'true' }}
+        if: ${{ matrix.platform == 'dart' && matrix.kind == 'package' }}
         shell: bash
         run: |
           set -euo pipefail
           flutter precache --universal
           flutter pub get
       - name: Generate l10n
-        if: ${{ needs.scope.outputs.run_dart_analyze == 'true' || needs.scope.outputs.affected_packages != '' }}
+        if: ${{ matrix.module == 'echo_app' }}
+        working-directory: apps/echo_app
+        run: flutter gen-l10n
+      - name: Run isolated module tests
+        shell: bash
+        env:
+          MOD_NAME: ${{ matrix.module }}
+          MOD_KIND: ${{ matrix.kind }}
+          MOD_PATH: ${{ matrix.path }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/module-test-evidence
+          python3 tool/ci/run_scoped_tests.py run-module \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --plan-json dist/scope/scope_plan.json \
+            --module "$MOD_NAME" \
+            --kind "$MOD_KIND" \
+            --path "$MOD_PATH" \
+            --out-dir dist/module-test-evidence
+      - name: Upload per-module test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-module-${{ matrix.platform }}-${{ matrix.module }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: dist/module-test-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  verify:
+    needs: [scope, module-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download scope plan
+        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.scope_plan_artifact_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.scope.outputs.scope_plan_artifact_id }}
+          path: dist/scope
+          merge-multiple: true
+      - uses: subosito/flutter-action@v2
+        if: ${{ needs.scope.result == 'success' && (needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true') }}
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Bootstrap workspace
+        if: ${{ needs.scope.result == 'success' && (needs.scope.outputs.run_arch_guard == 'true' || needs.scope.outputs.run_dart_analyze == 'true') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
+      - name: Generate l10n
+        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.run_dart_analyze == 'true' }}
         working-directory: apps/echo_app
         run: flutter gen-l10n
       - name: Architecture dependency guard
         id: arch_guard
-        if: ${{ needs.scope.outputs.run_arch_guard == 'true' }}
+        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.run_arch_guard == 'true' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -164,21 +229,40 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Static analysis
         id: static_analysis
-        if: ${{ needs.scope.outputs.run_dart_analyze == 'true' }}
+        if: ${{ needs.scope.result == 'success' && needs.scope.outputs.run_dart_analyze == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           dart analyze --fatal-infos apps packages tool
-      - name: Scoped unit, widget, smb_connect, and CI Python tests
+      - name: Aggregate per-module test matrix (fail-closed)
         id: unit_tests
-        if: ${{ needs.scope.outputs.run_unit_tests == 'true' }}
+        if: always()
         shell: bash
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          MODULE_MATRIX_RESULT: ${{ needs.module-test.result }}
+          MODULE_MATRIX_JSON: ${{ needs.scope.outputs.module_matrix_json }}
+          UNMAPPED_ERROR: ${{ needs.scope.outputs.unmapped_error }}
         run: |
           set -euo pipefail
-          python3 tool/ci/run_scoped_tests.py run \
-            --repo-root "$GITHUB_WORKSPACE" \
-            --plan-json dist/scope/scope_plan.json \
-            --out-dir dist/windows-verify-evidence
+          python3 - <<'PY'
+          import os, sys
+          scope_res = os.environ.get("SCOPE_RESULT", "")
+          mod_res = os.environ.get("MODULE_MATRIX_RESULT", "")
+          mod_json = (os.environ.get("MODULE_MATRIX_JSON") or "").strip()
+          unmapped = os.environ.get("UNMAPPED_ERROR", "") == "true"
+          if scope_res != "success" or unmapped:
+              print(f"FAIL-CLOSED: scope result={scope_res} unmapped_error={unmapped}", file=sys.stderr)
+              sys.exit(1)
+          has_modules = bool(mod_json and mod_json != "[]")
+          if has_modules and mod_res != "success":
+              print(f"FAIL-CLOSED: module-test matrix did not succeed (result={mod_res})", file=sys.stderr)
+              sys.exit(1)
+          if not has_modules and mod_res not in ("skipped", "success"):
+              print(f"FAIL-CLOSED: unexpected module-test result={mod_res} for empty matrix", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: scope={scope_res} module-test={mod_res} has_modules={has_modules}")
+          PY
       - name: Write verify evidence
         if: always()
         shell: bash

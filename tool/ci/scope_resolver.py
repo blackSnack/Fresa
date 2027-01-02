@@ -1036,12 +1036,9 @@ def resolve_scope(
                     reasons.append("app_pubspec_change")
             continue
 
-        # 5. Unmapped non-doc path -> NEVER crash CI; fail-closed conservatively!
+        # 5. Unmapped non-doc code path -> FAIL DIRECTLY (never silently fall back to full run!).
         unmapped_paths.append(f)
-        full_unit = True
-        run_arch_guard = True
-        run_dart_analyze = True
-        reasons.append(f"unmapped_path_fail_closed:{f}")
+        reasons.append(f"unmapped_path_error:{f}")
 
     # Apply opt-in PR label expansions (additive only, never reduces).
     if "ci:full-unit" in norm_labels:
@@ -1215,6 +1212,67 @@ def resolve_scope(
         else:
             reasons.append(diff_source)
 
+    # Build explicit per-platform, per-module CI matrix (never silently runs full on unmapped paths).
+    unmapped_error = bool(unmapped_paths)
+    module_matrix: List[Dict[str, Any]] = []
+    ios_module_matrix: List[Dict[str, Any]] = []
+    if unmapped_error:
+        full_unit = False
+        run_unit_tests = False
+        package_test_targets = {}
+        affected_list = []
+        ordered_a = []
+        ordered_b = []
+        run_ios_sim_build = False
+        full_ios = False
+        mode = "unmapped_error"
+    else:
+        for p_name in affected_list:
+            pkg_obj = graph.packages.get(p_name)
+            if pkg_obj is None:
+                continue
+            module_matrix.append(
+                {
+                    "platform": "dart",
+                    "module": p_name,
+                    "path": pkg_obj.path,
+                    "kind": "package",
+                    "is_flutter": pkg_obj.is_flutter,
+                }
+            )
+        if run_smb_strict:
+            module_matrix.append(
+                {
+                    "platform": "dart",
+                    "module": "smb_connect_strict",
+                    "path": "third_party/smb_connect",
+                    "kind": "smb_strict",
+                    "is_flutter": False,
+                }
+            )
+        if run_ci_py_tests and (graph.root / "tool" / "ci" / "tests").is_dir():
+            module_matrix.append(
+                {
+                    "platform": "python",
+                    "module": "tool_ci_tests",
+                    "path": "tool/ci/tests",
+                    "kind": "python",
+                    "is_flutter": False,
+                }
+            )
+        if run_f3_eval_tests and (graph.root / "tool" / "f3_eval" / "tests").is_dir():
+            module_matrix.append(
+                {
+                    "platform": "python",
+                    "module": "tool_f3_eval_tests",
+                    "path": "tool/f3_eval/tests",
+                    "kind": "python",
+                    "is_flutter": False,
+                }
+            )
+        for s in ordered_a + ordered_b:
+            ios_module_matrix.append({"platform": "ios", "module": s})
+
     return {
         "schema_version": SCHEMA_VERSION,
         "event": event,
@@ -1223,6 +1281,7 @@ def resolve_scope(
         "changed_files": files,
         "labels": norm_labels,
         "unmapped_paths": unmapped_paths,
+        "unmapped_error": unmapped_error,
         "discovered_package_count": len(graph.packages),
         "run_arch_guard": run_arch_guard,
         "run_dart_analyze": run_dart_analyze,
@@ -1230,6 +1289,8 @@ def resolve_scope(
         "full_unit": full_unit,
         "affected_packages": affected_list,
         "package_test_targets": package_test_targets,
+        "module_matrix": module_matrix,
+        "ios_module_matrix": ios_module_matrix,
         "run_smb_strict": run_smb_strict,
         "run_ci_py_tests": run_ci_py_tests,
         "run_f3_eval_tests": run_f3_eval_tests,
@@ -1267,6 +1328,9 @@ def write_github_outputs(plan: Dict[str, Any], gh_output_path: str) -> None:
         f"group_a_suites={','.join(plan['group_a_suites'])}",
         f"group_b_suites={','.join(plan['group_b_suites'])}",
         f"full_ios={_bool_str(plan['full_ios'])}",
+        f"unmapped_error={_bool_str(bool(plan.get('unmapped_error')))}",
+        f"module_matrix_json={json.dumps(plan.get('module_matrix', []), separators=(',', ':'))}",
+        f"ios_module_matrix_json={json.dumps(plan.get('ios_module_matrix', []), separators=(',', ':'))}",
     ]
     with open(gh_output_path, "a", encoding="utf-8", newline="\n") as fh:
         for ln in lines:
@@ -1363,6 +1427,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(c)
     else:
         print(json.dumps(plan, indent=2))
+
+    if plan.get("unmapped_paths"):
+        sys.stderr.write(
+            "ERROR: Unmapped code path(s) detected with no explicit module attribution.\n"
+            "CI will NOT silently fall back to a full-platform test run.\n"
+            "Add explicit module mapping (pubspec.yaml / package.json / tool/ suite / DOC_ONLY_* / GLOBAL_ROOT_FILES) for:\n"
+        )
+        for up in plan["unmapped_paths"]:
+            sys.stderr.write(f"  - {up}\n")
+        return 1
 
     return 0
 
