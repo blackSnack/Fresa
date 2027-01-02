@@ -771,6 +771,17 @@ List<String> _unwrapPrefix(List<String> tokens) {
   while (toks.isNotEmpty && (toks.first == '(' || toks.first == '{')) {
     toks = toks.sublist(1);
   }
+  // Strictly unwrap PowerShell call-operator prefixes (`& cmd` and `$var = & cmd`).
+  // Quoted `'&'`, plain `$var = "..."`, `echo`, and `if ($false)` are NOT unwrapped.
+  final pwshVarRe = RegExp(r'^\$[A-Za-z_][A-Za-z0-9_]*$');
+  if (toks.length >= 4 &&
+      pwshVarRe.hasMatch(toks[0]) &&
+      toks[1] == '=' &&
+      toks[2] == '&') {
+    toks = toks.sublist(3);
+  } else if (toks.length >= 2 && toks.first == '&') {
+    toks = toks.sublist(1);
+  }
   final envRe = RegExp(r'^[A-Za-z_][A-Za-z0-9_]*=');
   while (toks.isNotEmpty && envRe.hasMatch(toks.first)) {
     toks = toks.sublist(1);
@@ -847,12 +858,23 @@ List<_ShellCmd> _collapseShellCommands(String script) {
   var cwd = '';
   final stack = <String>[];
   for (final line in logicalLines) {
-    for (final seg in _splitShellChain(line)) {
-      final s = seg.trim();
+    var skipAfterFalseAnd = false;
+    for (final item in _splitShellChain(line)) {
+      if (skipAfterFalseAnd) {
+        skipAfterFalseAnd = item.nextOp == '&&';
+        continue;
+      }
+      final s = item.seg.trim();
       if (s.isEmpty || s.startsWith('#')) continue;
       final toks = _tokenizeShell(s);
       if (toks.isEmpty) continue;
       final verb = toks.first.toLowerCase();
+      if (toks.length == 1 &&
+          (verb == 'false' || verb == r'$false') &&
+          item.nextOp == '&&') {
+        skipAfterFalseAnd = true;
+        continue;
+      }
       if ((verb == 'cd' || verb == 'set-location' || verb == 'sl') &&
           toks.length >= 2) {
         cwd = _applyCd(cwd, toks[1]);
@@ -873,8 +895,8 @@ List<_ShellCmd> _collapseShellCommands(String script) {
   return out;
 }
 
-List<String> _splitShellChain(String line) {
-  final out = <String>[];
+List<({String seg, String? nextOp})> _splitShellChain(String line) {
+  final out = <({String seg, String? nextOp})>[];
   final buf = StringBuffer();
   var inSingle = false;
   var inDouble = false;
@@ -892,11 +914,11 @@ List<String> _splitShellChain(String line) {
     } else if (!inSingle && !inDouble) {
       final pair = i + 1 < line.length ? line.substring(i, i + 2) : '';
       if (pair == '&&' || pair == '||') {
-        out.add(buf.toString());
+        out.add((seg: buf.toString(), nextOp: pair));
         buf.clear();
         i += 2;
       } else if (ch == ';' || ch == '|') {
-        out.add(buf.toString());
+        out.add((seg: buf.toString(), nextOp: ch));
         buf.clear();
         i++;
       } else {
@@ -908,7 +930,7 @@ List<String> _splitShellChain(String line) {
       i++;
     }
   }
-  if (buf.isNotEmpty) out.add(buf.toString());
+  if (buf.isNotEmpty) out.add((seg: buf.toString(), nextOp: null));
   return out;
 }
 
@@ -917,22 +939,32 @@ List<String> _tokenizeShell(String seg) {
   final buf = StringBuffer();
   var inSingle = false;
   var inDouble = false;
+  var hadQuotes = false;
+  void flush() {
+    if (buf.isNotEmpty) {
+      final val = buf.toString();
+      // Keep quoted '&' distinct from unquoted PowerShell call operator `&`.
+      out.add(hadQuotes && val == '&' ? "'&'" : val);
+      buf.clear();
+      hadQuotes = false;
+    }
+  }
+
   for (var i = 0; i < seg.length; i++) {
     final ch = seg[i];
     if (ch == "'" && !inDouble) {
       inSingle = !inSingle;
+      hadQuotes = true;
     } else if (ch == '"' && !inSingle) {
       inDouble = !inDouble;
+      hadQuotes = true;
     } else if (!inSingle && !inDouble && (ch == ' ' || ch == '\t')) {
-      if (buf.isNotEmpty) {
-        out.add(buf.toString());
-        buf.clear();
-      }
+      flush();
     } else {
       buf.write(ch);
     }
   }
-  if (buf.isNotEmpty) out.add(buf.toString());
+  flush();
   return out;
 }
 
