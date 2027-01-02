@@ -288,8 +288,12 @@ class _FullscreenPlayerOverlayState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.request != widget.request) {
       _dismissedErrorMessage = null;
+      // Invalidate any in-flight subtitle snapshot reload started against the
+      // previous request/controller (including same-media SMB proxy rebinds
+      // where the old autoDispose controller is disposed while fullscreen
+      // stays mounted).
+      _snapshotLoadGeneration++;
       if (oldWidget.request.mediaId != widget.request.mediaId) {
-        _snapshotLoadGeneration++;
         _activePanel = FullscreenOverlayPanel.none;
         _showRecordingExitConfirm = false;
         _activeTokenIndex = null;
@@ -298,6 +302,14 @@ class _FullscreenPlayerOverlayState
         _isTempSlowActive = false;
       }
     }
+  }
+
+  IntensivePlayerController? _liveControllerForMedia(String mediaId) {
+    if (!mounted || widget.request.mediaId != mediaId) return null;
+    final liveController = ref.read(
+      intensivePlayerControllerProvider(widget.request).notifier,
+    );
+    return liveController.mounted ? liveController : null;
   }
 
   @override
@@ -579,8 +591,7 @@ class _FullscreenPlayerOverlayState
     final cue = uiState.activeCue;
     if (cue == null) return;
     _closeAllPanels();
-    final controller =
-        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    final originMediaId = uiState.launchRequest.mediaId;
     final activeRevision = ref.read(
       playerSubtitleRevisionProvider(uiState.launchRequest),
     );
@@ -591,7 +602,7 @@ class _FullscreenPlayerOverlayState
       maxHeightFactor: 0.88,
       builder: (_) => SentenceStudySheet(
         cue: cue,
-        mediaId: uiState.launchRequest.mediaId,
+        mediaId: originMediaId,
         languageCode: originLibraryId.value,
         libraryId: originLibraryId,
         sourceScheme: uiState.launchRequest.sourceScheme,
@@ -601,9 +612,21 @@ class _FullscreenPlayerOverlayState
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
-        onToggleShadowRecording: controller.toggleShadowRecording,
-        onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
-        onResumeEcho: controller.resumeAfterEchoPause,
+        onToggleShadowRecording: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.toggleShadowRecording();
+        },
+        onPlaySelfRecording: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.playSelfRecordingForShadowComparison();
+        },
+        onResumeEcho: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.resumeAfterEchoPause();
+        },
       ),
     );
   }
@@ -661,20 +684,16 @@ class _FullscreenPlayerOverlayState
   }
 
   Future<void> _applyAlignedTrack(AlignedSubtitleTrack aligned) async {
-    if (!mounted) return;
+    if (!mounted || widget.request.mediaId != aligned.mediaId) return;
     final gen = ++_snapshotLoadGeneration;
     final snapshotPort = ref.read(playerSubtitleSnapshotPortProvider);
     final libraryId = ref.read(playerActiveLibraryIdProvider);
     final cefrLevel = ref.read(activeCefrLevelProvider).label;
-    final controller =
-        ref.read(intensivePlayerControllerProvider(widget.request).notifier);
-    final latestRequest =
-        ref.read(intensivePlayerControllerProvider(widget.request)).launchRequest;
 
     if (snapshotPort != null) {
       final snapRes = await snapshotPort.loadEffectiveSnapshot(
         libraryId,
-        latestRequest.mediaId,
+        aligned.mediaId,
         cefrLevel: cefrLevel,
       );
       if (!mounted || gen != _snapshotLoadGeneration) return;
@@ -682,8 +701,13 @@ class _FullscreenPlayerOverlayState
         _showSnack(snapRes.errorOrNull!.message, tone: EchoToastTone.error);
         return;
       }
+      final liveController = _liveControllerForMedia(aligned.mediaId);
+      if (liveController == null) return;
+      final latestRequest = ref
+          .read(intensivePlayerControllerProvider(widget.request))
+          .launchRequest;
       final snap = snapRes.valueOrNull!;
-      controller.updateCues(
+      liveController.updateCues(
         PlayerLaunchRequest(
           mediaId: latestRequest.mediaId,
           title: latestRequest.title,
@@ -721,12 +745,17 @@ class _FullscreenPlayerOverlayState
       return;
     }
 
+    final liveController = _liveControllerForMedia(aligned.mediaId);
+    if (liveController == null) return;
+    final latestRequest = ref
+        .read(intensivePlayerControllerProvider(widget.request))
+        .launchRequest;
     final res = segmentAndMatchAlignedTrack(
       aligned: aligned,
       libraryId: libraryId,
       cefrLevel: cefrLevel,
     );
-    controller.updateCues(
+    liveController.updateCues(
       PlayerLaunchRequest(
         mediaId: latestRequest.mediaId,
         title: latestRequest.title,
@@ -1346,9 +1375,7 @@ class _FullscreenPlayerOverlayState
                 backgroundColor: tokens.overlayScrim.withValues(alpha: 0.35),
                 showBorder: false,
                 onOpenSkipIntroOutro: () {
-                  final controller = ref.read(
-                    intensivePlayerControllerProvider(widget.request).notifier,
-                  );
+                  final originMediaId = uiState.launchRequest.mediaId;
                   unawaited(
                     showSkipIntroOutroDialog(
                       context: context,
@@ -1373,8 +1400,10 @@ class _FullscreenPlayerOverlayState
                           .inMilliseconds,
                       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
                       onSaveCurrentEpisode: (cfg) {
+                        final live = _liveControllerForMedia(originMediaId);
+                        if (live == null) return;
                         unawaited(
-                          controller.updateSkipConfig(cfg).then((res) {
+                          live.updateSkipConfig(cfg).then((res) {
                             final err = res.errorOrNull;
                             if (err != null && mounted) {
                               showEchoToast(context, err.message, isError: true);
@@ -1383,7 +1412,21 @@ class _FullscreenPlayerOverlayState
                         );
                       },
                       onApplyToSeries: uiState.launchRequest.isSeriesEpisode
-                          ? controller.applySkipConfigToSeries
+                          ? (cfg) {
+                              final live =
+                                  _liveControllerForMedia(originMediaId);
+                              if (live == null) {
+                                return Future<Result<int, EchoError>>.value(
+                                  const Err<int, EchoError>(
+                                    EchoError(
+                                      code: EchoErrorCode.staleTarget,
+                                      message: '播放会话已切换，请重新打开设置',
+                                    ),
+                                  ),
+                                );
+                              }
+                              return live.applySkipConfigToSeries(cfg);
+                            }
                           : null,
                     ),
                   );

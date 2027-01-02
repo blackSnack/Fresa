@@ -1368,6 +1368,164 @@ Hello world!
         expect(liveB.cues.single.text, 'Bravo line.');
       },
     );
+
+    testWidgets(
+      'fullscreen track drawer invalidates pending snapshot load on same-media proxy rebind and applies subsequent update to live controller (#353 P2 fullscreen)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await seedMedia('m-fs-rebind', title: 'Fullscreen SMB Rebind');
+        const enSrt =
+            '1\n00:00:01,000 --> 00:00:04,000\nHello fullscreen rebind.\n';
+        const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n你好全屏重连。\n';
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-fs-rebind',
+          slot: SubtitleSlot.primaryTarget,
+          languageCode: 'en',
+          bytes: Uint8List.fromList(utf8.encode(enSrt)),
+          fileName: 'fs_rebind.en.srt',
+        );
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-fs-rebind',
+          slot: SubtitleSlot.secondaryNative,
+          languageCode: 'zh',
+          bytes: Uint8List.fromList(utf8.encode(zhSrt)),
+          fileName: 'fs_rebind.zh.srt',
+        );
+        final snap = (await repo.loadEffectiveSnapshot(
+          StudyLibraryId.en,
+          'm-fs-rebind',
+        ))
+            .valueOrNull!;
+        final initialCues = snap.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false);
+
+        final reqPort1 = PlayerLaunchRequest(
+          mediaId: 'm-fs-rebind',
+          title: 'Fullscreen SMB Rebind',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49910/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: 0,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+        final reqPort2 = PlayerLaunchRequest(
+          mediaId: 'm-fs-rebind',
+          title: 'Fullscreen SMB Rebind',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49920/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: 0,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+
+        final gate = Completer<void>();
+        final gatedPort = _GatedSnapshotPort(repo, gate);
+        final requestNotifier = ValueNotifier<PlayerLaunchRequest>(reqPort1);
+        addTearDown(requestNotifier.dispose);
+        var updatedCallbacks = 0;
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          buildHarness(
+            subtitleRepo: repo,
+            snapshotPort: gatedPort,
+            renderSurface: FakeVideoRenderSurface(),
+            surfaceBuilder: (context, surface, overlayBuilder) =>
+                overlayBuilder(context, () {}),
+            child: ValueListenableBuilder<PlayerLaunchRequest>(
+              valueListenable: requestNotifier,
+              builder: (context, req, _) => Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return IntensivePlayerView(
+                    key: const ValueKey<String>('active_intensive_player_view'),
+                    request: req,
+                    onBack: () {},
+                    onTrackUpdated: (_) => updatedCallbacks++,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final oldController = capturedRef.read(
+          intensivePlayerControllerProvider(reqPort1).notifier,
+        );
+        expect(oldController.mounted, isTrue);
+
+        // Open fullscreen subtitle settings drawer -> 轨道与同步 -> 副字幕.
+        await tester.tap(find.text('CC'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('轨道与同步'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger +100ms while loadEffectiveSnapshot is gated mid-flight.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(gatedPort.startedCount, 1);
+
+        // SMB proxy rebind swaps request while fullscreen snapshot load is pending.
+        requestNotifier.value = reqPort2;
+        await tester.pumpAndSettle();
+        expect(oldController.mounted, isFalse);
+
+        // Release the stale in-flight snapshot load: must be invalidated with no
+        // disposed-StateNotifier StateError.
+        gate.complete();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(updatedCallbacks, 0);
+        expect(
+          capturedRef
+              .read(intensivePlayerControllerProvider(reqPort2))
+              .launchRequest
+              .secondaryOffsetMs,
+          0,
+        );
+
+        // Subsequent +100ms update in the still-open fullscreen drawer must
+        // apply cleanly to the replacement live controller (100 + 100 = 200ms).
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(updatedCallbacks, 1);
+        final liveReq = capturedRef
+            .read(intensivePlayerControllerProvider(reqPort2))
+            .launchRequest;
+        expect(liveReq.sourceUri, 'http://127.0.0.1:49920/media.mp4');
+        expect(liveReq.secondaryOffsetMs, 200);
+      },
+    );
   });
 }
 
