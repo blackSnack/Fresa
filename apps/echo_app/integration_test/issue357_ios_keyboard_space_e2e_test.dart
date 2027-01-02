@@ -378,16 +378,6 @@ final class _TelemetryCoordinator {
     }
     if (!_kbOpened) return;
 
-    final pillY = _readPillY();
-    if (pillY != null && (elapsedMs - _firstKbOpenMs) >= 500) {
-      if (_basePillY == null) {
-        _basePillY = pillY;
-      } else {
-        final drift = (pillY - _basePillY!).abs();
-        if (drift > _maxPillDrift) _maxPillDrift = drift;
-      }
-    }
-
     final curSentence = _sentences[_sentenceIndex];
     final words = curSentence.words;
     final activeIdx = _findUniqueActiveWordIndex(words.length);
@@ -429,6 +419,8 @@ final class _TelemetryCoordinator {
     }
 
     // Detect transition from Sentence 1 720ms hold into Sentence 2 slot 0.
+    // Must run BEFORE sampling pill Y so the 4-line -> 2-line recentering on
+    // the exact transition tick is never charged as keyboard-bounce drift.
     if (_holdingForNextSentence) {
       final s2Count = _sentences[_sentenceIndex + 1].words.length;
       final s2Active = _findUniqueActiveWordIndex(s2Count);
@@ -456,6 +448,17 @@ final class _TelemetryCoordinator {
         );
       }
       return;
+    }
+
+    // Measure pill vertical stability strictly within the active sentence.
+    final pillY = _readPillY();
+    if (pillY != null && (elapsedMs - _firstKbOpenMs) >= 500) {
+      if (_basePillY == null) {
+        _basePillY = pillY;
+      } else {
+        final drift = (pillY - _basePillY!).abs();
+        if (drift > _maxPillDrift) _maxPillDrift = drift;
+      }
     }
 
     // Normal word advancement inside current sentence.
