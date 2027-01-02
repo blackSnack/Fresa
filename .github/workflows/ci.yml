@@ -141,7 +141,7 @@ jobs:
           path: dist/scope
           merge-multiple: true
       - uses: subosito/flutter-action@v2
-        if: ${{ matrix.platform == 'dart' }}
+        if: ${{ matrix.platform == 'dart' || matrix.module == 'tool_ci_tests' }}
         with:
           flutter-version: '3.50.3'
           channel: stable
