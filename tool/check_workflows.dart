@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:yaml/yaml.dart';
 
+import 'check_test_registry.dart';
+
 /// Minimal deterministic local workflow guard:
 /// 1) Validates YAML syntax and basic structure for all `.github/workflows/*.yml|*.yaml`.
 /// 2) Enforces fail-closed PowerShell `$LASTEXITCODE` propagation parity on the
@@ -155,6 +157,10 @@ List<String> checkWorkflowsDirectory(Directory repoRoot) {
     final doc = parsedByName[wfName];
     if (doc == null) continue;
     _checkFailClosedWorkflow(wfName, doc, violations);
+  }
+
+  if (shouldAuditTestRegistry(repoRoot)) {
+    checkTestRegistryContracts(repoRoot, parsedByName, violations);
   }
 
   return violations;

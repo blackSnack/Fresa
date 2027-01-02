@@ -333,6 +333,258 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         self.assertEqual(plan["mode"], "full")
         self.assertIn("fallback_push_git_diff_failed", plan["reason"])
 
+    def test_unregistered_integration_test_and_unmapped_tool_py_fail_closed_like_pr362(
+        self,
+    ) -> None:
+        # Reproduce PR #362 (Run 53200821774) exact file set on disk in a
+        # synthetic Echo workspace: unregistered integration_test/*_test.dart +
+        # unregistered tool/fixtures/*.py alongside feature_player & feature_dictation.
+        # Must HARD-BLOCK via contract_violations instead of pretending full_unit
+        # or stock windows-build-test verified the new native integration test.
+        _write(
+            self.root / "pubspec.yaml",
+            (
+                "name: ws\nworkspace:\n"
+                "  - packages/core_x\n"
+                "  - packages/feature_dictation\n"
+                "  - packages/feature_player\n"
+                "  - apps/echo_app\n"
+            ),
+        )
+        for p in ("core_x", "feature_dictation", "feature_player"):
+            _write(self.root / f"packages/{p}/pubspec.yaml", f"name: {p}\ndependencies:\n")
+            _write(self.root / f"packages/{p}/lib/{p}.dart", f"class {p} {{}}\n")
+            _write(self.root / f"packages/{p}/test/{p}_test.dart", "void main() {}\n")
+        _write(
+            self.root / "packages/feature_dictation/lib/src/application/dictation_scheduler.dart",
+            "class DictationScheduler {}\n",
+        )
+        _write(
+            self.root / "packages/feature_player/lib/src/application/clip_use_case.dart",
+            "class ClipUseCase {}\n",
+        )
+        _write(
+            self.root / "apps/echo_app/pubspec.yaml",
+            (
+                "name: echo_app\ndependencies:\n  flutter:\n    sdk: flutter\n"
+                "  core_x:\n  feature_dictation:\n  feature_player:\n"
+            ),
+        )
+        _write(
+            self.root / "apps/echo_app/test/composition_root_cold_start_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "apps/echo_app/test/issue356_clip_dictation_repro_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "tool/fixtures/generate_issue356_marker_mkv.py",
+            "print('fixture')\n",
+        )
+        _write(
+            self.root / "tool/ci/test_registry.json",
+            json.dumps(
+                {"schema_version": 1, "integration_tests": {}, "tool_python_scripts": {}},
+                indent=2,
+            )
+            + "\n",
+        )
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=[
+                "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart",
+                "apps/echo_app/test/issue356_clip_dictation_repro_test.dart",
+                "packages/feature_dictation/lib/src/application/dictation_scheduler.dart",
+                "packages/feature_player/lib/src/application/clip_use_case.dart",
+                "tool/fixtures/generate_issue356_marker_mkv.py",
+            ],
+        )
+        self.assertIn(
+            "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart",
+            plan["unmapped_paths"],
+        )
+        self.assertIn(
+            "tool/fixtures/generate_issue356_marker_mkv.py",
+            plan["unmapped_paths"],
+        )
+        self.assertEqual(
+            plan["unregistered_integration_tests"],
+            ["apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart"],
+        )
+        self.assertEqual(
+            plan["unregistered_tool_py_scripts"],
+            ["tool/fixtures/generate_issue356_marker_mkv.py"],
+        )
+        self.assertTrue(plan["run_arch_guard"])
+        self.assertTrue(plan["run_registry_gate"])
+        self.assertTrue(plan["run_unit_tests"])
+        self.assertEqual(len(plan["contract_violations"]), 2)
+        # Do NOT masquerade ordinary unit tests or stock windows-build-test as
+        # native verification, and do NOT bloat unrelated macOS iOS E2E suites.
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertEqual(plan["group_a_suites"], [])
+        self.assertEqual(plan["group_b_suites"], [])
+        self.assertFalse(plan["run_ios_sim_build"])
+        self.assertIn("unregistered_integration_test_blocked:", plan["reason"])
+        self.assertIn("affected_pkgs:", plan["reason"])
+
+    def test_solo_unregistered_integration_test_hard_blocks_without_fake_unit_escalation(
+        self,
+    ) -> None:
+        _write(
+            self.root / "pubspec.yaml",
+            "name: ws\nworkspace:\n  - packages/core_x\n  - packages/pkg_a\n  - packages/pkg_b\n  - apps/echo_app\n",
+        )
+        for p in ("core_x", "pkg_a", "pkg_b"):
+            _write(self.root / f"packages/{p}/pubspec.yaml", f"name: {p}\ndependencies:\n")
+        _write(
+            self.root / "apps/echo_app/pubspec.yaml",
+            "name: echo_app\ndependencies:\n  flutter:\n    sdk: flutter\n  core_x:\n  pkg_a:\n  pkg_b:\n",
+        )
+        _write(
+            self.root / "apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "tool/ci/test_registry.json",
+            json.dumps(
+                {"schema_version": 1, "integration_tests": {}, "tool_python_scripts": {}},
+                indent=2,
+            )
+            + "\n",
+        )
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=[
+                "apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart",
+            ],
+        )
+        self.assertEqual(
+            plan["unmapped_paths"],
+            ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
+        )
+        self.assertEqual(
+            plan["unregistered_integration_tests"],
+            ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
+        )
+        self.assertTrue(plan["run_arch_guard"])
+        self.assertTrue(plan["run_unit_tests"])
+        self.assertTrue(plan["run_registry_gate"])
+        self.assertTrue(plan["contract_violations"])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["run_ios_sim_build"])
+
+    def test_dedicated_workflow_integration_test_must_be_explicitly_registered_and_schedules_verify(
+        self,
+    ) -> None:
+        # Synthetic repo with an app root + explicitly registered dedicated workflow.
+        _write(
+            self.root / "pubspec.yaml",
+            "name: ws\nworkspace:\n  - packages/core_x\n  - packages/pkg_a\n  - packages/pkg_b\n  - apps/demo_app\n",
+        )
+        for p in ("pkg_a", "pkg_b"):
+            _write(self.root / f"packages/{p}/pubspec.yaml", f"name: {p}\ndependencies:\n")
+            _write(self.root / f"packages/{p}/lib/{p}.dart", f"class {p} {{}}\n")
+            _write(self.root / f"packages/{p}/test/{p}_test.dart", "void main() {}\n")
+        _write(
+            self.root / "apps/demo_app/pubspec.yaml",
+            "name: demo_app\ndependencies:\n  flutter:\n    sdk: flutter\n  core_x:\n  pkg_a:\n  pkg_b:\n",
+        )
+        _write(
+            self.root / "apps/demo_app/test/composition_root_cold_start_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / "apps/demo_app/integration_test/dedicated_native_e2e_test.dart",
+            "void main() {}\n",
+        )
+        _write(
+            self.root / ".github/workflows/dedicated-native-e2e.yml",
+            (
+                "name: Dedicated\n"
+                "on:\n"
+                "  pull_request:\n"
+                "    paths:\n"
+                "      - 'apps/demo_app/integration_test/dedicated_native_e2e_test.dart'\n"
+                "jobs:\n"
+                "  run:\n"
+                "    runs-on: windows-latest\n"
+                "    steps:\n"
+                "      - working-directory: apps/demo_app\n"
+                "        run: flutter test -d windows integration_test/dedicated_native_e2e_test.dart\n"
+            ),
+        )
+        _write(
+            self.root / "tool/ci/test_registry.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "integration_tests": {
+                        "apps/demo_app/integration_test/dedicated_native_e2e_test.dart": {
+                            "kind": "dedicated_workflow",
+                            "workflow": ".github/workflows/dedicated-native-e2e.yml",
+                            "job": "run",
+                            "owner_module": "demo_app",
+                        }
+                    },
+                    "tool_python_scripts": {},
+                },
+                indent=2,
+            )
+            + "\n",
+        )
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=[
+                "apps/demo_app/integration_test/dedicated_native_e2e_test.dart",
+            ],
+        )
+        self.assertEqual(plan["unmapped_paths"], [])
+        self.assertEqual(plan["unregistered_integration_tests"], [])
+        self.assertEqual(plan["contract_violations"], [])
+        # Always schedules arch_guard (check_workflows.dart) + registry gate in verify!
+        self.assertTrue(plan["run_arch_guard"])
+        self.assertTrue(plan["run_registry_gate"])
+        self.assertTrue(plan["run_unit_tests"])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertIn(
+            "dedicated_workflow_registered:dedicated_native_e2e_test.dart",
+            plan["reason"],
+        )
+
+    def test_pure_feature_player_and_dictation_stay_fast_selective_without_unregistered_e2e(
+        self,
+    ) -> None:
+        plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=[
+                "packages/feature_dictation/lib/src/application/dictation_scheduler.dart",
+                "packages/feature_player/lib/src/application/clip_use_case.dart",
+            ],
+        )
+        self.assertEqual(plan["mode"], "selective")
+        self.assertEqual(plan["unmapped_paths"], [])
+        self.assertEqual(plan["unregistered_integration_tests"], [])
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_windows"])
+        self.assertFalse(plan["full_ios"])
+        self.assertEqual(
+            plan["affected_packages"],
+            ["echo_app", "feature_dictation", "feature_player"],
+        )
+
 
 class TestSelectiveE2EAggregationAndTriage(unittest.TestCase):
     def setUp(self) -> None:

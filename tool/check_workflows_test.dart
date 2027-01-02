@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -827,6 +828,394 @@ Set-Content -Path '${markerFile.path}' -Value 'ran'
       final v2 = _check(root).join('\n');
       expect(v2, contains('must not duplicate "## 安装说明"'));
       expect(v2, contains('must invoke tool/ci/release_notes.py'));
+    });
+  });
+
+  group('test_registry.json package:yaml workflow & P2 contract guard', () {
+    late Directory root;
+
+    void writeRel(String posixRel, String content) {
+      final f = File(
+        '${root.path}${Platform.pathSeparator}'
+        '${posixRel.replaceAll('/', Platform.pathSeparator)}',
+      );
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(content);
+    }
+
+    void writeMinimalValidBase(Map<String, dynamic> registry) {
+      _writeWorkflow(root, 'ci.yml', _validCiYml);
+      _writeWorkflow(root, 'release.yml', _validReleaseYml());
+      writeRel(
+        'tool/ci/test_registry.json',
+        '${const JsonEncoder.withIndent('  ').convert(registry)}\n',
+      );
+    }
+
+    setUp(() {
+      root = _makeTempRoot();
+    });
+
+    tearDown(() {
+      if (root.existsSync()) root.deleteSync(recursive: true);
+    });
+
+    test('real repo passes checkWorkflowsDirectory including test_registry', () {
+      final violations = checkWorkflowsDirectory(Directory.current);
+      expect(violations, isEmpty, reason: violations.join('\n'));
+    });
+
+    test('all 9 adversarial workflow spoofs are rejected via real package:yaml', () {
+      const target = 'apps/echo_app/integration_test/spoof_e2e_test.dart';
+      final spoofs = <String, String>{
+        'yaml_comment': '''
+name: SpoofYamlComment
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      # flutter test -d windows integration_test/spoof_e2e_test.dart
+      - run: echo hello
+''',
+        'shell_comment': '''
+name: SpoofShellComment
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: |
+          # flutter test -d windows integration_test/spoof_e2e_test.dart
+          echo done
+''',
+        'echo_printf_write_output': '''
+name: SpoofEcho
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: |
+          echo "flutter test -d windows integration_test/spoof_e2e_test.dart"
+          printf '%s\\n' 'flutter test integration_test/spoof_e2e_test.dart'
+          Write-Output "flutter test integration_test/spoof_e2e_test.dart"
+''',
+        'disabled_job_bool_false': '''
+name: SpoofDisabledJob
+on:
+  pull_request:
+jobs:
+  j:
+    if: false
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/spoof_e2e_test.dart
+''',
+        'disabled_step_expr': '''
+name: SpoofDisabledStep
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - if: \${{ false && github.event_name == 'pull_request' }}
+        working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/spoof_e2e_test.dart
+''',
+        'dispatch_only': '''
+name: SpoofDispatchOnly
+on:
+  workflow_dispatch:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/spoof_e2e_test.dart
+''',
+        'pr_paths_mismatch': '''
+name: SpoofPathsMismatch
+on:
+  pull_request:
+    paths:
+      - 'packages/unrelated/**'
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/spoof_e2e_test.dart
+''',
+        'pr_paths_ignore': '''
+name: SpoofPathsIgnore
+on:
+  pull_request:
+    paths-ignore:
+      - 'apps/echo_app/integration_test/**'
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/spoof_e2e_test.dart
+''',
+        'wrong_working_dir': '''
+name: SpoofWrongDir
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: windows-latest
+    steps:
+      - working-directory: packages/other_pkg
+        run: flutter test integration_test/spoof_e2e_test.dart
+''',
+        'build_only_no_runtime_exec': '''
+name: SpoofBuildOnly
+on:
+  pull_request:
+jobs:
+  j:
+    runs-on: macos-15
+    steps:
+      - working-directory: apps/echo_app
+        run: flutter build ios --simulator --target=integration_test/spoof_e2e_test.dart
+''',
+      };
+
+      for (final entry in spoofs.entries) {
+        final caseRoot = _makeTempRoot();
+        try {
+          _writeWorkflow(caseRoot, 'ci.yml', _validCiYml);
+          _writeWorkflow(caseRoot, 'release.yml', _validReleaseYml());
+          _writeWorkflow(caseRoot, 'spoof.yml', entry.value);
+          File(
+            '${caseRoot.path}${Platform.pathSeparator}apps${Platform.pathSeparator}echo_app${Platform.pathSeparator}integration_test${Platform.pathSeparator}spoof_e2e_test.dart',
+          )
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync('void main() {}\n');
+          File(
+            '${caseRoot.path}${Platform.pathSeparator}tool${Platform.pathSeparator}ci${Platform.pathSeparator}test_registry.json',
+          )
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync(
+              jsonEncode(<String, dynamic>{
+                'schema_version': 1,
+                'integration_tests': <String, dynamic>{
+                  target: <String, dynamic>{
+                    'kind': 'dedicated_workflow',
+                    'workflow': '.github/workflows/spoof.yml',
+                    'job': 'j',
+                    'owner_module': 'feature_player',
+                  },
+                },
+                'tool_python_scripts': <String, dynamic>{},
+              }),
+            );
+          final violations = checkWorkflowsDirectory(caseRoot);
+          expect(
+            violations,
+            isNotEmpty,
+            reason: 'Spoof "${entry.key}" MUST be rejected',
+          );
+        } finally {
+          caseRoot.deleteSync(recursive: true);
+        }
+      }
+    });
+
+    test('unregistered integration_test or standalone tool.py cannot bypass via auto-discovery', () {
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{},
+        'tool_python_scripts': <String, dynamic>{},
+      });
+      writeRel('apps/echo_app/integration_test/unreg_e2e_test.dart', 'void main() {}\n');
+      writeRel('tool/fixtures/unreg_gen.py', "print('hi')\n");
+      _writeWorkflow(root, 'valid_but_unreg.yml', '''
+name: ValidButUnregistered
+on:
+  pull_request:
+jobs:
+  run:
+    runs-on: windows-latest
+    steps:
+      - run: python tool/fixtures/unreg_gen.py
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/unreg_e2e_test.dart
+''');
+      final joined = checkWorkflowsDirectory(root).join('\n');
+      expect(joined, contains('unreg_e2e_test.dart: unregistered integration_test'));
+      expect(joined, contains('unreg_gen.py: unregistered standalone tool/**/*.py'));
+    });
+
+    test('P2 #1: ci_ios_suite requires real import + case invocation and ci_ios_unified_runner is canonical-only', () {
+      writeRel(
+        'apps/echo_app/integration_test/ci_suite_runner_test.dart',
+        '''
+import 'real_clip_e2e_test.dart' as suite_clip_save;
+void main() {
+  switch ('clip_save') {
+    case 'clip_save':
+      suite_clip_save.main();
+  }
+}
+''',
+      );
+      writeRel('apps/echo_app/integration_test/real_clip_e2e_test.dart', 'void main() {}\n');
+      writeRel('apps/echo_app/integration_test/fake_clip_e2e_test.dart', 'void main() {}\n');
+      writeRel('apps/echo_app/integration_test/fake_runner_test.dart', 'void main() {}\n');
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{
+          'apps/echo_app/integration_test/ci_suite_runner_test.dart': <String, dynamic>{
+            'kind': 'ci_ios_unified_runner',
+            'owner_module': 'apps/echo_app',
+          },
+          'apps/echo_app/integration_test/real_clip_e2e_test.dart': <String, dynamic>{
+            'kind': 'ci_ios_suite',
+            'suite': 'clip_save',
+            'owner_module': 'feature_player',
+          },
+          'apps/echo_app/integration_test/fake_clip_e2e_test.dart': <String, dynamic>{
+            'kind': 'ci_ios_suite',
+            'suite': 'clip_save',
+            'owner_module': 'feature_player',
+          },
+          'apps/echo_app/integration_test/fake_runner_test.dart': <String, dynamic>{
+            'kind': 'ci_ios_unified_runner',
+            'owner_module': 'apps/echo_app',
+          },
+        },
+        'tool_python_scripts': <String, dynamic>{},
+      });
+      final joined = checkWorkflowsDirectory(root).join('\n');
+      expect(joined, contains('fake_clip_e2e_test.dart: ci_ios_suite "clip_save" is not imported'));
+      expect(joined, contains('fake_runner_test.dart: ci_ios_unified_runner is restricted to canonical'));
+      expect(joined, isNot(contains('real_clip_e2e_test.dart')));
+    });
+
+    test('P2 #3: clean deletion passes; stale registry entry fails closed', () {
+      // Stale entry with missing file on disk MUST fail.
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{},
+        'tool_python_scripts': <String, dynamic>{
+          'tool/fixtures/deleted_gen.py': <String, dynamic>{
+            'kind': 'fixture_generator',
+            'owner_module': 'feature_player',
+            'invoked_by': <String, dynamic>{
+              'test_file': 'tool/ci/tests/test_deleted.py',
+            },
+          },
+        },
+      });
+      expect(
+        checkWorkflowsDirectory(root).join('\n'),
+        contains('tool/fixtures/deleted_gen.py: registered in tool/ci/test_registry.json but file missing on disk'),
+      );
+
+      // Removing the stale registry entry together with the file PASSES.
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{},
+        'tool_python_scripts': <String, dynamic>{},
+      });
+      expect(checkWorkflowsDirectory(root), isEmpty);
+    });
+
+    test('positive control: Scheme A #356 dedicated Windows workflow + fixture script pass', () {
+      const intRel = 'apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart';
+      const pyRel = 'tool/fixtures/generate_issue356_marker_mkv.py';
+      writeRel(intRel, 'void main() {}\n');
+      writeRel(pyRel, "print('mkv')\n");
+      _writeWorkflow(root, 'issue356-native-clip-dictation-windows.yml', '''
+name: Issue 356 Native Clip Dictation Windows E2E
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart'
+      - 'tool/fixtures/generate_issue356_marker_mkv.py'
+      - '.github/workflows/issue356-native-clip-dictation-windows.yml'
+jobs:
+  issue356-windows-native-e2e:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - run: python tool/fixtures/generate_issue356_marker_mkv.py --out dist/marker.mkv
+      - working-directory: apps/echo_app
+        run: flutter test -d windows integration_test/issue356_native_clip_dictation_e2e_test.dart
+''');
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{
+          intRel: <String, dynamic>{
+            'kind': 'dedicated_workflow',
+            'workflow': '.github/workflows/issue356-native-clip-dictation-windows.yml',
+            'job': 'issue356-windows-native-e2e',
+            'owner_module': 'feature_player,feature_dictation',
+          },
+        },
+        'tool_python_scripts': <String, dynamic>{
+          pyRel: <String, dynamic>{
+            'kind': 'fixture_generator',
+            'owner_module': 'feature_player,feature_dictation',
+            'compile_check': true,
+            'invoked_by': <String, dynamic>{
+              'workflow': '.github/workflows/issue356-native-clip-dictation-windows.yml',
+              'job': 'issue356-windows-native-e2e',
+            },
+          },
+        },
+      });
+      final v = checkWorkflowsDirectory(root);
+      expect(v, isEmpty, reason: v.join('\n'));
+    });
+
+    test('python py_compile-only workflow and stray test_file are rejected', () {
+      const pyRel = 'tool/fixtures/gen.py';
+      writeRel(pyRel, "print('ok')\n");
+      writeRel('tool/misc/not_a_suite.py', "gen = 'gen.py'\n");
+      _writeWorkflow(root, 'gen.yml', '''
+name: Gen
+on:
+  pull_request:
+    paths:
+      - 'tool/fixtures/gen.py'
+jobs:
+  g:
+    runs-on: windows-latest
+    steps:
+      - run: python -m py_compile tool/fixtures/gen.py
+''');
+      writeMinimalValidBase(<String, dynamic>{
+        'schema_version': 1,
+        'integration_tests': <String, dynamic>{},
+        'tool_python_scripts': <String, dynamic>{
+          pyRel: <String, dynamic>{
+            'kind': 'fixture_generator',
+            'owner_module': 'feature_player',
+            'invoked_by': <String, dynamic>{
+              'workflow': '.github/workflows/gen.yml',
+              'test_file': 'tool/misc/not_a_suite.py',
+            },
+          },
+        },
+      });
+      final joined = checkWorkflowsDirectory(root).join('\n');
+      expect(joined, contains('no enabled executable step in .github/workflows/gen.yml actually runs'));
+      expect(joined, contains('does not belong to an executable Python or Dart test suite'));
     });
   });
 
