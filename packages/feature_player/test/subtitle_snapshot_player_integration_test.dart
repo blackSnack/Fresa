@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -973,6 +974,400 @@ Hello world!
         expect(find.text('Keep'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'open Track Manager modal applies result to replacement controller after same-media proxy rebind (#353 P2)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await seedMedia('m-rebind-modal', title: 'SMB Rebind Modal');
+        const enSrt =
+            '1\n00:00:01,000 --> 00:00:04,000\nHello rebind world.\n';
+        const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n你好重连世界。\n';
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-rebind-modal',
+          slot: SubtitleSlot.primaryTarget,
+          languageCode: 'en',
+          bytes: Uint8List.fromList(utf8.encode(enSrt)),
+          fileName: 'rebind.en.srt',
+        );
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-rebind-modal',
+          slot: SubtitleSlot.secondaryNative,
+          languageCode: 'zh',
+          bytes: Uint8List.fromList(utf8.encode(zhSrt)),
+          fileName: 'rebind.zh.srt',
+        );
+        final snap = (await repo.loadEffectiveSnapshot(
+          StudyLibraryId.en,
+          'm-rebind-modal',
+        ))
+            .valueOrNull!;
+        final initialCues = snap.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false);
+
+        final reqPort1 = PlayerLaunchRequest(
+          mediaId: 'm-rebind-modal',
+          title: 'SMB Rebind Modal',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49830/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: snap.secondaryOffsetMs,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+        final reqPort2 = PlayerLaunchRequest(
+          mediaId: 'm-rebind-modal',
+          title: 'SMB Rebind Modal',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49865/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: snap.secondaryOffsetMs,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+
+        final requestNotifier = ValueNotifier<PlayerLaunchRequest>(reqPort1);
+        addTearDown(requestNotifier.dispose);
+        AlignedSubtitleTrack? forwardedTrack;
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          buildHarness(
+            subtitleRepo: repo,
+            snapshotPort: _DelegatingSnapshotPort(repo),
+            child: ValueListenableBuilder<PlayerLaunchRequest>(
+              valueListenable: requestNotifier,
+              builder: (context, req, _) => Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return IntensivePlayerView(
+                    key: const ValueKey<String>('active_intensive_player_view'),
+                    request: req,
+                    onBack: () {},
+                    onTrackUpdated: (t) => forwardedTrack = t,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final oldController = capturedRef.read(
+          intensivePlayerControllerProvider(reqPort1).notifier,
+        );
+        expect(oldController.mounted, isTrue);
+
+        // Open the subtitle Track Manager modal BEFORE proxy rebind.
+        await _openTrackManager(tester);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        );
+        await tester.pumpAndSettle();
+
+        // Simulate SMB background/foreground proxy rebind with stable view key:
+        // IntensivePlayerView stays mounted, reqPort1 controller auto-disposes,
+        // and reqPort2 controller becomes the live session.
+        requestNotifier.value = reqPort2;
+        await tester.pumpAndSettle();
+
+        expect(oldController.mounted, isFalse);
+        final liveController = capturedRef.read(
+          intensivePlayerControllerProvider(reqPort2).notifier,
+        );
+        expect(liveController.mounted, isTrue);
+
+        // Verify the open modal also rebound its sourceUri & audioController.
+        final reboundHost = tester.widget<UnifiedTrackManagerHost>(
+          find.byType(UnifiedTrackManagerHost),
+        );
+        expect(reboundHost.sourceUri, 'http://127.0.0.1:49865/media.mp4');
+        expect(
+          identical(
+            reboundHost.audioController,
+            liveController.audioTrackController,
+          ),
+          isTrue,
+        );
+
+        // Apply +100ms offset from the still-open modal.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(forwardedTrack, isNotNull);
+        expect(forwardedTrack!.secondaryOffsetMs, 100);
+        final liveReq = capturedRef
+            .read(intensivePlayerControllerProvider(reqPort2))
+            .launchRequest;
+        expect(liveReq.sourceUri, 'http://127.0.0.1:49865/media.mp4');
+        expect(liveReq.secondaryOffsetMs, 100);
+      },
+    );
+
+    testWidgets(
+      'pending snapshot load is invalidated when request changes during same-media proxy rebind (#353 P2)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await seedMedia('m-rebind-inflight', title: 'SMB Rebind Inflight');
+        const enSrt =
+            '1\n00:00:01,000 --> 00:00:04,000\nHello inflight world.\n';
+        const zhSrt = '1\n00:00:01,000 --> 00:00:04,000\n你好飞行世界。\n';
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-rebind-inflight',
+          slot: SubtitleSlot.primaryTarget,
+          languageCode: 'en',
+          bytes: Uint8List.fromList(utf8.encode(enSrt)),
+          fileName: 'inflight.en.srt',
+        );
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-rebind-inflight',
+          slot: SubtitleSlot.secondaryNative,
+          languageCode: 'zh',
+          bytes: Uint8List.fromList(utf8.encode(zhSrt)),
+          fileName: 'inflight.zh.srt',
+        );
+        final snap = (await repo.loadEffectiveSnapshot(
+          StudyLibraryId.en,
+          'm-rebind-inflight',
+        ))
+            .valueOrNull!;
+        final initialCues = snap.cues
+            .map(
+              (c) => PlayerCueItem(
+                index: c.index,
+                startMs: c.startMs,
+                endMs: c.endMs,
+                text: c.text,
+                translation: c.translation,
+              ),
+            )
+            .toList(growable: false);
+
+        final reqPort1 = PlayerLaunchRequest(
+          mediaId: 'm-rebind-inflight',
+          title: 'SMB Rebind Inflight',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49831/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: 0,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+        final reqPort2 = PlayerLaunchRequest(
+          mediaId: 'm-rebind-inflight',
+          title: 'SMB Rebind Inflight',
+          sourceScheme: 'smb',
+          sourceUri: 'http://127.0.0.1:49866/media.mp4',
+          primaryLanguageCode: snap.primaryLanguageCode,
+          primarySlotLabel: snap.primarySlotLabel,
+          secondarySlotLabel: snap.secondarySlotLabel,
+          secondaryOffsetMs: 0,
+          primaryLanguageMatchStatus: snap.primaryLanguageMatchStatus,
+          cues: initialCues,
+        );
+
+        final gate = Completer<void>();
+        final gatedPort = _GatedSnapshotPort(repo, gate);
+        final requestNotifier = ValueNotifier<PlayerLaunchRequest>(reqPort1);
+        addTearDown(requestNotifier.dispose);
+        var updatedCallbacks = 0;
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          buildHarness(
+            subtitleRepo: repo,
+            snapshotPort: gatedPort,
+            child: ValueListenableBuilder<PlayerLaunchRequest>(
+              valueListenable: requestNotifier,
+              builder: (context, req, _) => Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return IntensivePlayerView(
+                    key: const ValueKey<String>('active_intensive_player_view'),
+                    request: req,
+                    onBack: () {},
+                    onTrackUpdated: (_) => updatedCallbacks++,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final oldController = capturedRef.read(
+          intensivePlayerControllerProvider(reqPort1).notifier,
+        );
+
+        await _openTrackManager(tester);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger +100ms while snapshotPort is gated mid-flight.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(gatedPort.startedCount, 1);
+
+        // Proxy rebind happens while snapshot load from reqPort1 is still pending.
+        requestNotifier.value = reqPort2;
+        await tester.pumpAndSettle();
+        expect(oldController.mounted, isFalse);
+
+        // Now release the stale in-flight snapshot load.
+        gate.complete();
+        await tester.pumpAndSettle();
+
+        // Must NOT throw on disposed oldController and must NOT apply stale load.
+        expect(tester.takeException(), isNull);
+        expect(updatedCallbacks, 0);
+        final liveReq = capturedRef
+            .read(intensivePlayerControllerProvider(reqPort2))
+            .launchRequest;
+        expect(liveReq.sourceUri, 'http://127.0.0.1:49866/media.mp4');
+        expect(liveReq.secondaryOffsetMs, 0);
+      },
+    );
+
+    testWidgets(
+      'open Track Manager modal for previous media does not clobber cues after switching mediaId (#353 P2)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        await seedMedia('m-switch-a', title: 'Media A');
+        await seedMedia('m-switch-b', title: 'Media B');
+        const enSrtA = '1\n00:00:01,000 --> 00:00:04,000\nAlpha line.\n';
+        const zhSrtA = '1\n00:00:01,000 --> 00:00:04,000\n甲台词。\n';
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-switch-a',
+          slot: SubtitleSlot.primaryTarget,
+          languageCode: 'en',
+          bytes: Uint8List.fromList(utf8.encode(enSrtA)),
+          fileName: 'a.en.srt',
+        );
+        await repo.bindLocalSubtitle(
+          mediaId: 'm-switch-a',
+          slot: SubtitleSlot.secondaryNative,
+          languageCode: 'zh',
+          bytes: Uint8List.fromList(utf8.encode(zhSrtA)),
+          fileName: 'a.zh.srt',
+        );
+
+        const reqA = PlayerLaunchRequest(
+          mediaId: 'm-switch-a',
+          title: 'Media A',
+          sourceScheme: 'local',
+          sourceUri: '/tmp/a.mp4',
+          primaryLanguageCode: 'en',
+          secondaryOffsetMs: 0,
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 1000,
+              endMs: 4000,
+              text: 'Alpha line.',
+              translation: '甲台词。',
+            ),
+          ],
+        );
+        const reqB = PlayerLaunchRequest(
+          mediaId: 'm-switch-b',
+          title: 'Media B',
+          sourceScheme: 'local',
+          sourceUri: '/tmp/b.mp4',
+          primaryLanguageCode: 'en',
+          secondaryOffsetMs: 0,
+          cues: <PlayerCueItem>[
+            PlayerCueItem(
+              index: 0,
+              startMs: 1000,
+              endMs: 4000,
+              text: 'Bravo line.',
+              translation: '乙台词。',
+            ),
+          ],
+        );
+
+        final requestNotifier = ValueNotifier<PlayerLaunchRequest>(reqA);
+        addTearDown(requestNotifier.dispose);
+        AlignedSubtitleTrack? forwardedTrack;
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          buildHarness(
+            subtitleRepo: repo,
+            snapshotPort: _DelegatingSnapshotPort(repo),
+            child: ValueListenableBuilder<PlayerLaunchRequest>(
+              valueListenable: requestNotifier,
+              builder: (context, req, _) => Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return IntensivePlayerView(
+                    key: const ValueKey<String>('active_intensive_player_view'),
+                    request: req,
+                    onBack: () {},
+                    onTrackUpdated: (t) => forwardedTrack = t,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await _openTrackManager(tester);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_secondary_slot_card')),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch active media to Media B while Media A's modal stays open.
+        requestNotifier.value = reqB;
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('sub_offset_plus_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(forwardedTrack, isNotNull);
+        expect(forwardedTrack!.mediaId, 'm-switch-a');
+        final liveB = capturedRef
+            .read(intensivePlayerControllerProvider(reqB))
+            .launchRequest;
+        expect(liveB.mediaId, 'm-switch-b');
+        expect(liveB.secondaryOffsetMs, 0);
+        expect(liveB.cues.single.text, 'Bravo line.');
+      },
+    );
   });
 }
 
@@ -1028,4 +1423,65 @@ final class _FailingSnapshotPort implements SubtitleSnapshotPort {
   }) async {
     return const Ok<void, EchoError>(null);
   }
+}
+
+final class _DelegatingSnapshotPort implements SubtitleSnapshotPort {
+  const _DelegatingSnapshotPort(this._repo);
+
+  final InMemorySubtitleRepository _repo;
+
+  @override
+  Future<Result<EffectiveSubtitleSnapshot, EchoError>> loadEffectiveSnapshot(
+    StudyLibraryId libraryId,
+    String mediaId, {
+    String cefrLevel = 'B1',
+  }) =>
+      _repo.loadEffectiveSnapshot(libraryId, mediaId, cefrLevel: cefrLevel);
+
+  @override
+  Future<Result<void, EchoError>> saveCuePatch(
+    StudyLibraryId libraryId, {
+    required String bindingId,
+    required int cueIndex,
+    int? startMs,
+    int? endMs,
+    String? editedText,
+    String? editedTrans,
+  }) async =>
+      const Ok<void, EchoError>(null);
+}
+
+final class _GatedSnapshotPort implements SubtitleSnapshotPort {
+  _GatedSnapshotPort(this._repo, this._gate);
+
+  final InMemorySubtitleRepository _repo;
+  final Completer<void> _gate;
+  int startedCount = 0;
+
+  @override
+  Future<Result<EffectiveSubtitleSnapshot, EchoError>> loadEffectiveSnapshot(
+    StudyLibraryId libraryId,
+    String mediaId, {
+    String cefrLevel = 'B1',
+  }) async {
+    startedCount++;
+    await _gate.future;
+    return _repo.loadEffectiveSnapshot(
+      libraryId,
+      mediaId,
+      cefrLevel: cefrLevel,
+    );
+  }
+
+  @override
+  Future<Result<void, EchoError>> saveCuePatch(
+    StudyLibraryId libraryId, {
+    required String bindingId,
+    required int cueIndex,
+    int? startMs,
+    int? endMs,
+    String? editedText,
+    String? editedTrans,
+  }) async =>
+      const Ok<void, EchoError>(null);
 }
