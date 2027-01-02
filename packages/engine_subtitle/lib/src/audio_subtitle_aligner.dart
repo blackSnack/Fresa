@@ -680,6 +680,29 @@ final class AudioSubtitleAligner {
     return out;
   }
 
+  /// Trims excessive trailing reading-hold durations on non-overlapping SRT
+  /// cues (e.g. short 1–3 word lines held 2.5–3.5 s on screen) using
+  /// [estimateSpeechDurationCapMs]. Returns `null` when no cue is shortened.
+  static List<ParsedSubtitleCue>? _capExcessiveReadingHoldForScoring(
+    List<ParsedSubtitleCue> cues,
+  ) {
+    var trimmedCount = 0;
+    final out = <ParsedSubtitleCue>[];
+    for (final cur in cues) {
+      final safeStart = math.max<int>(0, cur.startMs);
+      var safeEnd = math.max<int>(safeStart + 80, cur.endMs);
+      if (cur.text.trim().isNotEmpty) {
+        final capMs = math.max<int>(1000, estimateSpeechDurationCapMs(cur.text));
+        if (safeEnd - safeStart > capMs) {
+          safeEnd = safeStart + capMs;
+          trimmedCount++;
+        }
+      }
+      out.add(cur.copyWith(startMs: safeStart, endMs: safeEnd));
+    }
+    return trimmedCount > 0 ? out : null;
+  }
+
   static const List<double> _commonFramerateScales = <double>[
     25.0 / 23.976023976,
     23.976023976 / 25.0,
@@ -833,6 +856,62 @@ final class AudioSubtitleAligner {
     // Phase 1: FFT global lag search for scale=1.0, then optional common fps ratios.
     // Precompute forward FFT(audio) once and reuse across all candidate scales.
     final precomputedAudioFft = _precomputeAudioFft(audio);
+    final primaryResult = _alignFullWithScoringCues(
+      envelope: envelope,
+      audio: audio,
+      dpPrefix: dpPrefix,
+      precomputedAudioFft: precomputedAudioFft,
+      scoringCues: scoringCues,
+      frameMs: frameMs,
+      n: n,
+      maxLag: maxLag,
+      maxShiftMs: maxShiftMs,
+      allowFramerateScaling: allowFramerateScaling,
+      allowSplits: allowSplits,
+      splitPenaltySec: splitPenaltySec,
+    );
+    if (primaryResult.isReliable ||
+        (!envelope.isNeuralVad && envelope.speechSpans.isEmpty)) {
+      return primaryResult;
+    }
+
+    // Fallback for non-overlapping SRTs with heavy reading hold on short
+    // utterances (e.g. 0.7s spoken "Wait." held 2.8s on screen), reusing the
+    // already-computed FFT(audio) without mutating raw cue timestamps.
+    final cappedCues = _capExcessiveReadingHoldForScoring(scoringCues);
+    if (cappedCues == null) return primaryResult;
+    final cappedResult = _alignFullWithScoringCues(
+      envelope: envelope,
+      audio: audio,
+      dpPrefix: dpPrefix,
+      precomputedAudioFft: precomputedAudioFft,
+      scoringCues: cappedCues,
+      frameMs: frameMs,
+      n: n,
+      maxLag: maxLag,
+      maxShiftMs: maxShiftMs,
+      allowFramerateScaling: allowFramerateScaling,
+      allowSplits: allowSplits,
+      splitPenaltySec: splitPenaltySec,
+    );
+    return cappedResult.isReliable ? cappedResult : primaryResult;
+  }
+
+  static AudioTimelineAlignResult _alignFullWithScoringCues({
+    required AudioSpeechEnvelope envelope,
+    required Float64List audio,
+    required Float64List dpPrefix,
+    required _PrecomputedAudioFft precomputedAudioFft,
+    required List<ParsedSubtitleCue> scoringCues,
+    required int frameMs,
+    required int n,
+    required int maxLag,
+    required int maxShiftMs,
+    required bool allowFramerateScaling,
+    required bool allowSplits,
+    required double splitPenaltySec,
+  }) {
+    const emptyMap = SubtitleTimelineMap(segments: <SubtitleTimelineSegment>[]);
     final baseSearch = _searchScaleWithFft(
       audioFft: precomputedAudioFft,
       cues: scoringCues,

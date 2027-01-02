@@ -116,6 +116,10 @@ final class PlayerSubtitleTrackFacade {
     final currentOffsetMs = slot == SubtitleSlot.primaryTarget
         ? track.primaryOffsetMs
         : track.secondaryOffsetMs;
+    final currentScale = slot == SubtitleSlot.primaryTarget
+        ? track.primaryScale
+        : track.secondaryScale;
+    final hasScale = currentScale > 0 && (currentScale - 1.0).abs() > 0.0005;
     final parsed = <ParsedSubtitleCue>[];
     var idx = 1;
     for (final cue in track.cues) {
@@ -123,8 +127,13 @@ final class PlayerSubtitleTrackFacade {
           ? (cue.text.trim().isNotEmpty ? cue.text : cue.translation)
           : (cue.translation.trim().isNotEmpty ? cue.translation : cue.text);
       if (text.trim().isEmpty) continue;
-      final rawStart = cue.startMs - currentOffsetMs;
-      final rawEnd = cue.endMs - currentOffsetMs;
+      final unshiftedStart = cue.startMs - currentOffsetMs;
+      final unshiftedEnd = cue.endMs - currentOffsetMs;
+      final rawStart = hasScale
+          ? (unshiftedStart / currentScale).round()
+          : unshiftedStart;
+      final rawEnd =
+          hasScale ? (unshiftedEnd / currentScale).round() : unshiftedEnd;
       if (rawEnd <= 0) continue;
       parsed.add(
         ParsedSubtitleCue(

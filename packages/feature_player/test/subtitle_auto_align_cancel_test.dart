@@ -587,6 +587,71 @@ void main() {
       expect(find.textContaining('已自动对齐视频音频'), findsOneWidget);
     },
   );
+
+  test(
+    'PlayerSubtitleTrackFacade.planAudioProbeWindows inverts both manual offset and framerate scale when planning re-alignment windows (#263)',
+    () {
+      const scale = 25.0 / 23.976023976; // ~1.04271
+      const offsetMs = -2500;
+      final rawCues = List<ParsedSubtitleCue>.generate(
+        80,
+        (i) => ParsedSubtitleCue(
+          index: i + 1,
+          startMs: 10000 + i * 6000,
+          endMs: 12400 + i * 6000,
+          text: 'Dialogue line ${i + 1}',
+        ),
+      );
+      final scaledCues = rawCues
+          .map(
+            (c) => ParsedSubtitleCue(
+              index: c.index,
+              startMs: (c.startMs * scale).round() + offsetMs,
+              endMs: (c.endMs * scale).round() + offsetMs,
+              text: c.text,
+            ),
+          )
+          .toList(growable: false);
+      final facade = PlayerSubtitleTrackFacade(_SequencedAlignRepo());
+
+      final unscaledPlan = facade.planAudioProbeWindows(
+        track: AlignedSubtitleTrack(
+          mediaId: 'm_scale',
+          primaryBindingId: 'b1',
+          primaryLanguageCode: 'en',
+          primaryOriginType: 'local',
+          primaryOffsetMs: 0,
+          primaryScale: 1.0,
+          cues: rawCues,
+        ),
+        slot: SubtitleSlot.primaryTarget,
+        mediaDurationMs: 520000,
+      );
+      final scaledPlan = facade.planAudioProbeWindows(
+        track: AlignedSubtitleTrack(
+          mediaId: 'm_scale',
+          primaryBindingId: 'b1',
+          primaryLanguageCode: 'en',
+          primaryOriginType: 'local',
+          primaryOffsetMs: offsetMs,
+          primaryScale: scale,
+          cues: scaledCues,
+        ),
+        slot: SubtitleSlot.primaryTarget,
+        mediaDurationMs: 520000,
+      );
+
+      expect(scaledPlan.primary, hasLength(unscaledPlan.primary.length));
+      for (var i = 0; i < unscaledPlan.primary.length; i++) {
+        expect(
+          (scaledPlan.primary[i].targetStartMs -
+                  unscaledPlan.primary[i].targetStartMs)
+              .abs(),
+          lessThanOrEqualTo(5),
+        );
+      }
+    },
+  );
 }
 
 final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {

@@ -339,7 +339,7 @@ void main() {
       frameMs: 100,
       algoVersion: 'vad_next',
     );
-    expect(PlatformAudioEnvelopeExtractor.kCacheAlgoVersion, 'vad512');
+    expect(PlatformAudioEnvelopeExtractor.kCacheAlgoVersion, 'vad512_pts1');
     expect(versionedKey, isNot(equals(legacyKey)));
     expect(versionedKey, isNot(equals(otherVersionKey)));
 
@@ -1185,6 +1185,71 @@ void main() {
       );
       expect(joined, contains('align_sparse_win idx=1 reqStartMs=150000 actualStartMs=150000 firstPosMs=150020'));
       expect(joined, isNot(contains('sample.mkv')));
+    },
+  );
+
+  test(
+    'full-track extractSpeechEnvelope rebases speech spans and durationMs by native actualStartMs for edit-list/offset audio streams (#263)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          await File(outPath).writeAsBytes(Uint8List(64), flush: true);
+          return <String, Object?>{
+            'byteLength': 64,
+            'actualStartMs': 1779,
+            'firstTimePosMs': 1779,
+          };
+        }
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 2200, endMs: 5500),
+            AudioSpeechSpan(startMs: 18600, endMs: 21900),
+          ],
+          durationMs: 42000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(res.isOk, isTrue);
+      final env = res.valueOrNull!;
+      // AudioSpeechEnvelope.fromSpeechSpans aligns durationMs to 100ms frame grid.
+      expect(env.durationMs, 43800);
+      expect(env.speechSpans, hasLength(2));
+      expect(env.speechSpans[0].startMs, 3979);
+      expect(env.speechSpans[0].endMs, 7279);
+      expect(env.speechSpans[1].startMs, 20379);
+      expect(env.speechSpans[1].endMs, 23679);
+
+      // Re-reading from versioned disk cache preserves the rebased spans.
+      recordedCalls.clear();
+      final cachedRes = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(cachedRes.isOk, isTrue);
+      expect(recordedCalls, isEmpty);
+      expect(cachedRes.valueOrNull!.speechSpans[0].startMs, 3979);
+      expect(cachedRes.valueOrNull!.durationMs, 43800);
     },
   );
 }
