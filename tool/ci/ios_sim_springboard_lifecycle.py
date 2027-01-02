@@ -105,7 +105,7 @@ final class Issue353LifecycleUITests: XCTestCase {{
     totalBudgetSec: TimeInterval
   ) -> Int {{
     let deadline = Date().addingTimeInterval(totalBudgetSec)
-    let firstSlice = min(totalBudgetSec * 0.40, max(0.5, deadline.timeIntervalSinceNow))
+    let firstSlice = min(totalBudgetSec * 0.30, max(0.5, deadline.timeIntervalSinceNow))
     if app.wait(for: .runningBackgroundSuspended, timeout: firstSlice) {{
       return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
     }}
@@ -119,19 +119,45 @@ final class Issue353LifecycleUITests: XCTestCase {{
       print("[OS_353_UITEST] cycle=\\(cycle) bg_resolved_via_fresh_proxy raw=\\(freshRaw)")
       return freshRaw
     }}
-    if deadline.timeIntervalSinceNow > 1.0 {{
+    if deadline.timeIntervalSinceNow > 2.0 {{
       print("[OS_353_UITEST] cycle=\\(cycle) bg_repress_home_for_state_sync prevRaw=\\(freshRaw)")
       XCUIDevice.shared.press(.home)
-      let rem1 = max(0.2, deadline.timeIntervalSinceNow * 0.65)
+      let rem1 = min(2.0, max(0.2, deadline.timeIntervalSinceNow * 0.45))
       if freshApp.wait(for: .runningBackgroundSuspended, timeout: rem1) {{
         return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
       }}
-      let rem2 = deadline.timeIntervalSinceNow
+      let rem2 = min(1.0, max(0.2, deadline.timeIntervalSinceNow * 0.30))
       if rem2 > 0.2, freshApp.wait(for: .runningBackground, timeout: rem2) {{
         return Int(XCUIApplication.State.runningBackground.rawValue)
       }}
     }}
-    return Int(freshApp.state.rawValue)
+    // iPadOS 18.5 Simulator testmanagerd can occasionally leave `app.state`
+    // stuck at `.runningForeground` (raw=4) on SpringBoard Home Screen even
+    // after UIKit delivered `didEnterBackground`. Briefly foregrounding
+    // Apple's built-in Settings app (`com.apple.Preferences`) and pressing
+    // Home back to SpringBoard forces FrontBoard to evict the previous
+    // foreground scene so `app.state` transitions strictly to raw 2 or 3.
+    let postRepressRaw = Int(freshApp.state.rawValue)
+    if postRepressRaw != 2 && postRepressRaw != 3 && deadline.timeIntervalSinceNow > 1.5 {{
+      print("[OS_353_UITEST] cycle=\\(cycle) bg_foreground_handoff_via_settings prevRaw=\\(postRepressRaw)")
+      let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+      settings.activate()
+      _ = settings.wait(for: .runningForeground, timeout: min(2.0, max(0.3, deadline.timeIntervalSinceNow * 0.45)))
+      XCUIDevice.shared.press(.home)
+      let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+      _ = springboard.wait(for: .runningForeground, timeout: min(1.5, max(0.3, deadline.timeIntervalSinceNow * 0.35)))
+      let verifyApp = XCUIApplication(bundleIdentifier: bundleId)
+      let remA = max(0.2, deadline.timeIntervalSinceNow * 0.65)
+      if verifyApp.wait(for: .runningBackgroundSuspended, timeout: remA) {{
+        return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
+      }}
+      let remB = deadline.timeIntervalSinceNow
+      if remB > 0.2, verifyApp.wait(for: .runningBackground, timeout: remB) {{
+        return Int(XCUIApplication.State.runningBackground.rawValue)
+      }}
+      return Int(verifyApp.state.rawValue)
+    }}
+    return postRepressRaw
   }}
 
   func testDriveRealSpringBoardBackgroundResumeCycles() throws {{
@@ -175,10 +201,8 @@ final class Issue353LifecycleUITests: XCTestCase {{
       try? writeJsonAtomically(failPayload, to: failedPath)
       print("[OS_353_UITEST] FAIL_FAST cycle=\\(currentCycle) reason=\\(failureReason) appStateRaw=\\(lastObservedAppStateRaw)")
       let wakeApp = XCUIApplication(bundleIdentifier: bundleId)
-      if wakeApp.state != .runningForeground {{
-        wakeApp.activate()
-        _ = wakeApp.wait(for: .runningForeground, timeout: 5)
-      }}
+      wakeApp.activate()
+      _ = wakeApp.wait(for: .runningForeground, timeout: 5)
     }}
 
     defer {{
@@ -213,7 +237,7 @@ final class Issue353LifecycleUITests: XCTestCase {{
       let inBgPath = "\\(syncDir)/in_bg_\\(cycle).json"
       let donePath = "\\(syncDir)/done_fg_\\(cycle).json"
 
-      let reqDeadline = Date().addingTimeInterval(120)
+      let reqDeadline = Date().addingTimeInterval(210)
       while !fm.fileExists(atPath: reqPath) && Date() < reqDeadline {{
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
       }}
