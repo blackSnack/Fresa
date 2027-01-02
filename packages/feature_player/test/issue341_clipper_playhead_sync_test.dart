@@ -33,6 +33,7 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
       StreamController<Duration>.broadcast();
   final List<({Duration target, Completer<void> done})> pendingSeeks =
       <({Duration target, Completer<void> done})>[];
+  Result<void, EchoError>? nextSeekResult;
 
   MediaPlaybackState _state;
 
@@ -92,6 +93,10 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
 
   @override
   Future<Result<void, EchoError>> seek(Duration position) async {
+    final overrideResult = nextSeekResult;
+    if (overrideResult != null) {
+      return overrideResult;
+    }
     final done = Completer<void>();
     pendingSeeks.add((target: position, done: done));
     return const Ok<void, EchoError>(null);
@@ -123,8 +128,12 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
 
   @override
   Future<void> dispose() async {
-    await _stateController.close();
-    await _positionController.close();
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
+    if (!_positionController.isClosed) {
+      await _positionController.close();
+    }
   }
 }
 
@@ -580,9 +589,7 @@ void main() {
                           totalDurationMs: 240000,
                           onClose: () {},
                           onClipRangeChanged: controller.updateClipSelection,
-                          onPreviewSeek: (posMs) {
-                            unawaited(controller.previewClipSeek(posMs));
-                          },
+                          onPreviewSeekWithResult: controller.previewClipSeek,
                         ),
                       );
                     },
@@ -596,6 +603,12 @@ void main() {
       await tester.pumpAndSettle();
 
       final timelineFinder = find.byKey(const ValueKey<String>('clipper_timeline'));
+      // Mark clipper expanded on the controller so previewClipSeek dispatches
+      // directly to engine.seek (matching real production IntensivePlayerView).
+      ProviderScope.containerOf(tester.element(timelineFinder))
+          .read(intensivePlayerControllerProvider(reqA).notifier)
+          .toggleClipperExpanded();
+      await tester.pump();
       final timelineRect = tester.getRect(timelineFinder);
       final startFinder = find.byKey(const ValueKey<String>('clipper_start_handle'));
       final endFinder = find.byKey(const ValueKey<String>('clipper_end_handle'));
@@ -678,17 +691,39 @@ void main() {
       await engine.pause();
       await tester.pump();
 
-      // Case D: new engine seek position clears preview immediately (cross-generation immunity).
+      // Case D (RED on f4d916a): late out-of-order position from an earlier
+      // drag seek (OUTSIDE selection, != releaseLive) MUST NOT clear preview protection.
       await dragRightAndRelease();
-      engine.emitStalePosition(const Duration(milliseconds: 124500));
+      engine.emitStalePosition(const Duration(milliseconds: 110000));
       await tester.pump();
       await tester.pump();
       sX = cx(startFinder);
       eX = cx(endFinder);
       whites = await scanWhiteTxs();
-      expect(whites, isNotEmpty);
-      expect(whites.first, greaterThan(sX + 5));
-      expect(whites.first, lessThan(eX - 5));
+      expect(
+        whites.where((tx) => tx < sX - 8 || tx > eX + 8),
+        isEmpty,
+        reason:
+            'Late out-of-order stale position (110000ms, outside [$sX, $eX]) '
+            'must NOT clear active preview protection: $whites',
+      );
+
+      // Case F: real non-cancelled seek failure clears preview immediately (no fake playhead).
+      await dragRightAndRelease();
+      engine.nextSeekResult = const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.unknown, message: 'simulated seek failure'),
+      );
+      await dragLeftAndRelease();
+      engine.nextSeekResult = null;
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8),
+        isNotEmpty,
+        reason: 'Real seek Err must immediately release preview and show live position',
+      );
 
       // Case E: media change clears pending drag preview cleanly.
       await dragRightAndRelease();

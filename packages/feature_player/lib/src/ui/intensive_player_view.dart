@@ -651,9 +651,7 @@ class _ClipperPanelHost extends ConsumerWidget {
       totalDurationMs: duration.inMilliseconds,
       onClose: controller.toggleClipperExpanded,
       onClipRangeChanged: controller.updateClipSelection,
-      onPreviewSeek: (positionMs) {
-        unawaited(controller.previewClipSeek(positionMs));
-      },
+      onPreviewSeekWithResult: controller.previewClipSeek,
     );
   }
 }

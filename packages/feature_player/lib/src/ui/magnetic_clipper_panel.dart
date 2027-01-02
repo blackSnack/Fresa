@@ -35,6 +35,7 @@ class MagneticClipperPanel extends ConsumerStatefulWidget {
     required this.onClose,
     this.onClipRangeChanged,
     this.onPreviewSeek,
+    this.onPreviewSeekWithResult,
   });
 
   final PlayerLaunchRequest request;
@@ -48,6 +49,8 @@ class MagneticClipperPanel extends ConsumerStatefulWidget {
 
   /// Host hook: scrub the preview to an absolute media time inside the clip.
   final void Function(int positionMs)? onPreviewSeek;
+  final Future<Result<void, EchoError>> Function(int positionMs)?
+      onPreviewSeekWithResult;
 
   @override
   ConsumerState<MagneticClipperPanel> createState() =>
@@ -75,7 +78,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
   int _dragAccumulatedMs = 0;
   int? _dragStartPlayheadMs;
   int? _dragPreviewPlayheadMs;
-  int? _releaseLivePlayheadMs;
   int _dragPreviewGeneration = 0;
   Timer? _playheadSettleTimer;
   int? _snapLineMs;
@@ -248,18 +250,33 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     widget.onClipRangeChanged?.call(_selection.startMs, _selection.endMs);
   }
 
-  Future<void> _scrubPreviewTo(int positionMs, {bool throttle = true}) async {
+  Future<Result<void, EchoError>> _scrubPreviewTo(
+    int positionMs, {
+    bool throttle = true,
+  }) async {
+    final seekWithResult = widget.onPreviewSeekWithResult;
     final seek = widget.onPreviewSeek;
-    if (seek == null) return;
+    if (seekWithResult == null && seek == null) {
+      return const Ok<void, EchoError>(null);
+    }
     if (throttle &&
         _dragSeekClock.isRunning &&
         _dragSeekClock.elapsedMilliseconds < 60) {
-      return;
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'preview seek throttled',
+        ),
+      );
     }
     _dragSeekClock
       ..reset()
       ..start();
-    seek(positionMs);
+    if (seekWithResult != null) {
+      return seekWithResult(positionMs);
+    }
+    seek!(positionMs);
+    return const Ok<void, EchoError>(null);
   }
 
   /// Computes the 12 timestamps for the current visible window synchronously
@@ -744,7 +761,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
     _playheadSettleTimer?.cancel();
     _playheadSettleTimer = null;
     _dragPreviewPlayheadMs = null;
-    _releaseLivePlayheadMs = null;
   }
 
   Future<void> _auditionRange() async {
@@ -1136,7 +1152,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       _dragPreviewGeneration++;
       _playheadSettleTimer?.cancel();
       _playheadSettleTimer = null;
-      _releaseLivePlayheadMs = null;
       _dragStartPlayheadMs = _readCurrentPlayheadMs();
       _dragPreviewPlayheadMs = switch (_dragMode) {
         _DragHandleMode.start => _selection.startMs,
@@ -1160,7 +1175,6 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         _snapLineMs = null;
         if (hadDrag) {
           _dragPreviewPlayheadMs = _selection.startMs;
-          _releaseLivePlayheadMs = _readCurrentPlayheadMs();
         }
       });
     }
@@ -1170,8 +1184,8 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
       final generation = ++_dragPreviewGeneration;
       _playheadSettleTimer?.cancel();
       // Bounded hold for slow async seeks (#341): keep showing the target
-      // start edge while the engine is paused at the stale pre-drag position,
-      // and always release by 2500ms if a seek fails or never reports back.
+      // start edge while the engine is paused and the latest seek has not
+      // settled, and always release by 2500ms if a seek never reports back.
       _playheadSettleTimer = Timer(const Duration(milliseconds: 2500), () {
         if (!mounted ||
             _disposed ||
@@ -1181,13 +1195,29 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
         }
         _playheadSettleTimer = null;
         if (_dragPreviewPlayheadMs != null) {
-          setState(() {
-            _dragPreviewPlayheadMs = null;
-            _releaseLivePlayheadMs = null;
-          });
+          setState(() => _dragPreviewPlayheadMs = null);
         }
       });
-      unawaited(_scrubPreviewTo(_selection.startMs, throttle: false));
+      unawaited(
+        _scrubPreviewTo(_selection.startMs, throttle: false).then((result) {
+          if (!mounted ||
+              _disposed ||
+              _dragMode != _DragHandleMode.none ||
+              generation != _dragPreviewGeneration) {
+            return;
+          }
+          // Real non-cancelled seek failure must release the preview right
+          // away instead of holding a fake playhead.
+          final err = result.errorOrNull;
+          if (err != null && err.code != EchoErrorCode.cancelled) {
+            _playheadSettleTimer?.cancel();
+            _playheadSettleTimer = null;
+            if (_dragPreviewPlayheadMs != null) {
+              setState(() => _dragPreviewPlayheadMs = null);
+            }
+          }
+        }),
+      );
       _scheduleThumbnailStrip();
     }
   }
@@ -1471,18 +1501,15 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
               final pendingPreviewPlayhead = _dragPreviewPlayheadMs;
               if (_dragMode == _DragHandleMode.none &&
                   pendingPreviewPlayhead != null) {
-                final releaseLive = _releaseLivePlayheadMs;
                 final settledNearTarget =
                     (livePlayheadMs - pendingPreviewPlayhead).abs() <= 250;
-                final engineMovedToNewPosition =
-                    releaseLive != null && livePlayheadMs != releaseLive;
-                if (isPlaying ||
-                    settledNearTarget ||
-                    engineMovedToNewPosition) {
+                final settledInsideSelection =
+                    livePlayheadMs >= _selection.startMs &&
+                        livePlayheadMs <= _selection.endMs;
+                if (isPlaying || settledNearTarget || settledInsideSelection) {
                   _playheadSettleTimer?.cancel();
                   _playheadSettleTimer = null;
                   _dragPreviewPlayheadMs = null;
-                  _releaseLivePlayheadMs = null;
                 }
               }
               final playheadMs = _dragPreviewPlayheadMs ?? livePlayheadMs;
