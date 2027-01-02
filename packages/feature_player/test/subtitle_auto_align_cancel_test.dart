@@ -587,6 +587,84 @@ void main() {
       expect(find.textContaining('已自动对齐视频音频'), findsOneWidget);
     },
   );
+
+  test(
+    'PlayerSubtitleTrackFacade.planAudioProbeWindows uses authoritative primaryRawCues for scaled and multi-segment timelineMaps without lossy inverse math (#263)',
+    () {
+      const scale = 25.0 / 23.976023976; // ~1.04271
+      final rawCues = List<ParsedSubtitleCue>.generate(
+        80,
+        (i) => ParsedSubtitleCue(
+          index: i + 1,
+          startMs: 10000 + i * 6000,
+          endMs: 12400 + i * 6000,
+          text: 'Dialogue line ${i + 1}',
+        ),
+      );
+      const multiSegMap = SubtitleTimelineMap(
+        scale: scale,
+        segments: <SubtitleTimelineSegment>[
+          SubtitleTimelineSegment(
+            startCueIndex: 1,
+            endCueIndex: 40,
+            offsetMs: 1200,
+          ),
+          SubtitleTimelineSegment(
+            startCueIndex: 41,
+            endCueIndex: 80,
+            offsetMs: 14500,
+          ),
+        ],
+      );
+      final facade = PlayerSubtitleTrackFacade(_SequencedAlignRepo());
+
+      final unscaledSnap = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId.en,
+        mediaId: 'm_scale',
+        cefrLevel: 'B1',
+        primary: RawSubtitleTrackData(
+          bindingId: 'b1',
+          languageCode: 'en',
+          originType: 'local',
+          rawCues: rawCues,
+        ),
+        secondary: null,
+      );
+      final transformedSnap = buildEffectiveSubtitleSnapshot(
+        libraryId: StudyLibraryId.en,
+        mediaId: 'm_scale',
+        cefrLevel: 'B1',
+        primary: RawSubtitleTrackData(
+          bindingId: 'b1',
+          languageCode: 'en',
+          originType: 'local',
+          offsetMs: -750,
+          timelineMap: multiSegMap,
+          rawCues: rawCues,
+        ),
+        secondary: null,
+      );
+
+      final unscaledPlan = facade.planAudioProbeWindows(
+        track: unscaledSnap.toAlignedTrack(),
+        slot: SubtitleSlot.primaryTarget,
+        mediaDurationMs: 520000,
+      );
+      final transformedPlan = facade.planAudioProbeWindows(
+        track: transformedSnap.toAlignedTrack(),
+        slot: SubtitleSlot.primaryTarget,
+        mediaDurationMs: 520000,
+      );
+
+      expect(transformedPlan.primary, hasLength(unscaledPlan.primary.length));
+      for (var i = 0; i < unscaledPlan.primary.length; i++) {
+        expect(
+          transformedPlan.primary[i].targetStartMs,
+          equals(unscaledPlan.primary[i].targetStartMs),
+        );
+      }
+    },
+  );
 }
 
 final class _CapturingEnvelopeExtractor implements MediaAudioEnvelopeExtractor {

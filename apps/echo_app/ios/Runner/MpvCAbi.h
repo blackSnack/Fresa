@@ -24,6 +24,7 @@ typedef enum echo_mpv_event_id {
   ECHO_MPV_EVENT_START_FILE = 6,
   ECHO_MPV_EVENT_END_FILE = 7,
   ECHO_MPV_EVENT_FILE_LOADED = 8,
+  ECHO_MPV_EVENT_PLAYBACK_RESTART = 21,
   ECHO_MPV_EVENT_PROPERTY_CHANGE = 22
 } echo_mpv_event_id;
 

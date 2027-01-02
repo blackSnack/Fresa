@@ -105,14 +105,26 @@ final class PlayerSubtitleTrackFacade {
       );
 
   /// Plans subtitle-driven sparse multi-anchor probe windows for long media
-  /// (`>= 3 min`), subtracting the slot's current manual offset so probe
-  /// timestamps match raw subtitle coordinates persisted in storage (#263).
+  /// (`>= 3 min`), preferring the authoritative pre-`timelineMap` raw cues
+  /// persisted in storage so scaled or multi-segment timeline maps never need
+  /// lossy inverse arithmetic; falls back to subtracting [offsetMs] only when
+  /// raw cues are unavailable (#263).
   AudioProbePlan planAudioProbeWindows({
     required AlignedSubtitleTrack? track,
     required SubtitleSlot slot,
     int? mediaDurationMs,
   }) {
-    if (track == null || track.cues.isEmpty) return AudioProbePlan.empty;
+    if (track == null) return AudioProbePlan.empty;
+    final rawSlotCues = slot == SubtitleSlot.primaryTarget
+        ? track.primaryRawCues
+        : track.secondaryRawCues;
+    if (rawSlotCues.isNotEmpty) {
+      return AudioSubtitleAligner.planProbeWindows(
+        cues: rawSlotCues,
+        mediaDurationMs: mediaDurationMs,
+      );
+    }
+    if (track.cues.isEmpty) return AudioProbePlan.empty;
     final currentOffsetMs = slot == SubtitleSlot.primaryTarget
         ? track.primaryOffsetMs
         : track.secondaryOffsetMs;

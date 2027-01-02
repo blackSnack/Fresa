@@ -1,0 +1,170 @@
+name: Issue 263 Playback Sync Windows Native E2E
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'packages/core_foundation/lib/src/cross_domain_values.dart'
+      - 'packages/engine_subtitle/lib/src/audio_subtitle_aligner.dart'
+      - 'packages/engine_subtitle/lib/src/subtitle_snapshot_port.dart'
+      - 'packages/feature_player/lib/src/application/player_subtitle_facades.dart'
+      - 'apps/echo_app/lib/src/silero_vad_runner.dart'
+      - 'apps/echo_app/lib/src/platform_audio_extractor.dart'
+      - 'apps/echo_app/windows/runner/media_extractor_core.cpp'
+      - 'apps/echo_app/integration_test/issue263_playback_sync_e2e_test.dart'
+      - 'tool/fixtures/build_issue263_playback_sync_fixture.py'
+      - 'tool/fixtures/verify_issue263_playback_sync_result.py'
+      - 'tool/ci/tests/test_verify_issue263_playback_sync_result.py'
+      - '.github/workflows/issue263-windows-playback-sync-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue263-win-sync-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  issue263-windows-playback-sync-e2e:
+    name: issue263-windows-playback-sync-e2e
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Initialize evidence directory and provenance
+        shell: pwsh
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shortSha = $env:HEAD_SHA.Substring(0, 7)
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "dist/issue263_windows"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $prov = [ordered]@{
+            head_sha    = $env:HEAD_SHA
+            short_sha   = $shortSha
+            merge_sha   = $env:MERGE_SHA
+            run_id      = [int64]$env:RUN_ID
+            run_attempt = [int]$env:RUN_ATTEMPT
+            runner_os   = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+          }
+          $prov | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $outDir "provenance.json") -Encoding utf8
+          "SHORT_SHA=$shortSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Content (Join-Path $outDir "provenance.json")
+
+      - name: Ensure FFmpeg, FFprobe, and legal Windows SAPI voices are available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $chocoBin = "C:\ProgramData\chocolatey\bin"
+            $env:PATH = "$env:PATH;$chocoBin"
+            $chocoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+          $sapiVoices = & powershell -NoProfile -Command "Add-Type -AssemblyName System.Speech; `$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; `$s.GetInstalledVoices() | Where-Object { `$_.Enabled } | ForEach-Object { `$_.VoiceInfo.Name }; `$s.Dispose()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $voiceList = @($sapiVoices | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($voiceList.Count -lt 1) {
+            throw "Windows SAPI (System.Speech) reported 0 enabled voices; cannot synthesize real speech fixtures"
+          }
+          $ffVer = (& ffmpeg -version | Select-Object -First 1)
+          $fpVer = (& ffprobe -version | Select-Object -First 1)
+          $flVer = (& flutter --version | Select-Object -First 1)
+          $voiceSummary = "sapi_voices=$($voiceList -join '; ')"
+          @($ffVer, $fpVer, $flVer, $voiceSummary) | Set-Content -Path (Join-Path $env:OUT_DIR "tool_versions.txt") -Encoding utf8
+          Get-Content (Join-Path $env:OUT_DIR "tool_versions.txt")
+
+      - name: Unit test #263 Windows structured result verifier
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python -B -m unittest tool/ci/tests/test_verify_issue263_playback_sync_result.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate reproducible dual-track multi-container fixtures out-of-tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixDir = Join-Path $env:RUNNER_TEMP "issue263_win_fixtures"
+          New-Item -ItemType Directory -Force -Path $fixDir | Out-Null
+          & python tool/fixtures/build_issue263_playback_sync_fixture.py --out-dir $fixDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifestPath = Join-Path $fixDir "manifest.json"
+          if (-not (Test-Path $manifestPath)) {
+            throw "Missing generated manifest at $manifestPath"
+          }
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.ttsBackend -ne "windows_sapi") {
+            throw "Expected windows_sapi backend on windows-latest, got $($manifest.ttsBackend)"
+          }
+          if ([int]$manifest.f1.audioStreamCount -ne 2 -or [int]$manifest.f4a.audioStreamCount -ne 2) {
+            throw "Expected 2 audio streams in f1 and f4a"
+          }
+          $manifestCopy = Join-Path $env:OUT_DIR "fixture_manifest.json"
+          Copy-Item -Path $manifestPath -Destination $manifestCopy -Force
+          "ECHO_263_SYNC_MANIFEST=$manifestPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ECHO_263_SYNC_MANIFEST_COPY=$manifestCopy" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Bootstrap workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run #263 Windows native playback-sync E2E and validate strict [E263_WIN_SYNC_RESULT]
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logPath = Join-Path $env:OUT_DIR "windows_e2e.log"
+          $resultPath = Join-Path $env:OUT_DIR "windows_sync_result.json"
+          Push-Location apps/echo_app
+          $testRc = 0
+          try {
+            & flutter test -d windows integration_test/issue263_playback_sync_e2e_test.dart `
+              --dart-define="ECHO_263_SYNC_MANIFEST=$env:ECHO_263_SYNC_MANIFEST" `
+              --reporter expanded 2>&1 | Tee-Object -FilePath $logPath
+            $testRc = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          if ($testRc -ne 0) {
+            Write-Host "FAIL: flutter test exited with $testRc"
+            exit $testRc
+          }
+          $provPath = Join-Path $env:OUT_DIR "provenance.json"
+          & python tool/fixtures/verify_issue263_playback_sync_result.py `
+            --log $logPath `
+            --manifest $env:ECHO_263_SYNC_MANIFEST_COPY `
+            --out-json $resultPath `
+            --provenance-file $provPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload #263 Windows native playback-sync evidence (immutable attempt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-issue263-win-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: dist/issue263_windows/
+          if-no-files-found: error
+          retention-days: 14

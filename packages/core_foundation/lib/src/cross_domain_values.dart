@@ -363,12 +363,14 @@ final class AlignedSubtitleTrack {
     this.primaryOffsetMs = 0,
     this.primarySegmentCount = 1,
     this.primaryScale = 1.0,
+    this.primaryRawCues = const <ParsedSubtitleCue>[],
     this.secondaryBindingId,
     this.secondaryLanguageCode,
     this.secondaryOriginType,
     this.secondaryOffsetMs = 0,
     this.secondarySegmentCount = 1,
     this.secondaryScale = 1.0,
+    this.secondaryRawCues = const <ParsedSubtitleCue>[],
   });
 
   final String mediaId;
@@ -379,12 +381,14 @@ final class AlignedSubtitleTrack {
   final int primaryOffsetMs;
   final int primarySegmentCount;
   final double primaryScale;
+  final List<ParsedSubtitleCue> primaryRawCues;
   final String? secondaryBindingId;
   final String? secondaryLanguageCode;
   final String? secondaryOriginType;
   final int secondaryOffsetMs;
   final int secondarySegmentCount;
   final double secondaryScale;
+  final List<ParsedSubtitleCue> secondaryRawCues;
 }
 
 /// Supported remote virtual file system / feed protocols.

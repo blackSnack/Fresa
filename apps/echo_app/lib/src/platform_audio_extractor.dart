@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:adapter_media/adapter_media.dart';
 import 'package:core_foundation/core_foundation.dart';
@@ -148,6 +149,8 @@ final class PlatformAudioEnvelopeExtractor
     FfmpegPcm16Fallback? ffmpegFallback,
     LoopbackUriRefresher? loopbackUriRefresher,
     this.onDiagnostic,
+    this.vadNumThreadsOverride,
+    @visibleForTesting this.sparseMaxConcurrencyOverride,
     Duration nativeCallTimeout = const Duration(minutes: 15),
     Duration cancelGraceTimeout = const Duration(seconds: 3),
   })  : _channel =
@@ -163,9 +166,9 @@ final class PlatformAudioEnvelopeExtractor
 
   /// Explicit algorithm compatibility version embedded in both the disk cache
   /// filename hash and JSON payload so stale spans produced by pre-#278
-  /// unversioned 16384-sample Silero VAD caches naturally miss.
-  static const String kCacheAlgoVersion = 'vad512';
-  static const String kSparseCacheAlgoVersion = 'vad512_sparse_v1';
+  /// unversioned caches or pre-#263 zero-PTS-assumed caches naturally miss.
+  static const String kCacheAlgoVersion = 'vad512_pts1';
+  static const String kSparseCacheAlgoVersion = 'vad512_sparse_v2';
 
   final MethodChannel _channel;
   final SecurityBookmarkService? _bookmarkService;
@@ -175,6 +178,8 @@ final class PlatformAudioEnvelopeExtractor
   final FfmpegPcm16Fallback? _ffmpegFallback;
   final LoopbackUriRefresher? _loopbackUriRefresher;
   final void Function(String event)? onDiagnostic;
+  final int? vadNumThreadsOverride;
+  final int? sparseMaxConcurrencyOverride;
   final Duration _nativeCallTimeout;
   final Duration _cancelGraceTimeout;
   static int _seq = 0;
@@ -540,10 +545,8 @@ final class PlatformAudioEnvelopeExtractor
     File? modelFile;
     final collected = <AudioSpeechWindow>[];
     final tempFiles = <File>[];
-    final queue = List<AudioProbeWindow>.of(primaryWindows);
-    var fallbackAppended = false;
     var completedUnits = 0;
-    var totalUnits = queue.length * 2 + 1;
+    var totalUnits = primaryWindows.length * 2 + 1;
     var lastEmittedFraction = 0.0;
 
     void emitMonotonicProgress({bool isDone = false}) {
@@ -563,7 +566,34 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
+    // Reusable per-worker Silero VAD Isolate sessions scoped to this sparse
+    // alignment call (#263). Pre-opening slot 0 overlaps cold sherpa_onnx +
+    // VoiceActivityDetector initialization with libmpv window 0/1 decoding,
+    // eliminates dual cold Ort::Env lock contention, and reuses the ONNX
+    // session via vad.reset() across subsequent windows.
+    final vadSessions =
+        <int, Future<({SileroVadWorkerSession? session, Object? error})>>{};
+
+    Future<({SileroVadWorkerSession? session, Object? error})>
+        ensureVadSession(int workerSlot) {
+      return vadSessions.putIfAbsent(workerSlot, () {
+        return SileroVadWorkerSession.open(
+          modelPath: modelFile!.path,
+          isWindows: Platform.isWindows,
+          sampleRate: 16000,
+          numThreadsOverride: vadNumThreadsOverride,
+        ).then<({SileroVadWorkerSession? session, Object? error})>(
+          (s) => (session: s, error: null),
+          onError: (Object error, StackTrace _) => (
+            session: null,
+            error: error,
+          ),
+        );
+      });
+    }
+
     Future<AudioSpeechWindow> runVadForWindow({
+      required int workerSlot,
       required int windowIndex,
       required int requestedStartMs,
       required File pcmFile,
@@ -574,26 +604,32 @@ final class PlatformAudioEnvelopeExtractor
       required int decodeMs,
       required int fallbackDurationMs,
       required int decodedBytes,
+      required CancelToken? effectiveCancel,
     }) async {
       try {
+        final vadSw = Stopwatch()..start();
+        SileroVadStageTimings? vadStages;
         final AudioSpeechEnvelope localEnv;
         if (customVad != null) {
           localEnv = await customVad(
             pcmPath: pcmFile.path,
             frameMs: frameMs,
-            cancelToken: cancelToken,
+            cancelToken: effectiveCancel,
           );
         } else {
-          localEnv = await runSileroVadOnPcm16File(
+          final sessionRes = await ensureVadSession(workerSlot);
+          if (sessionRes.error != null || sessionRes.session == null) {
+            throw sessionRes.error ??
+                StateError('Failed to initialize Silero VAD worker session');
+          }
+          localEnv = await sessionRes.session!.runOnPcm16File(
             pcmPath: pcmFile.path,
-            modelPath: modelFile!.path,
-            isWindows: Platform.isWindows,
-            sampleRate: 16000,
             frameMs: frameMs,
-            cancelToken: cancelToken,
-            maxShards: 1,
+            cancelToken: effectiveCancel,
+            onStageTimings: (t) => vadStages = t,
           );
         }
+        vadSw.stop();
         final decodedDurMs = decodedBytes > 0
             ? ((decodedBytes / 2.0) * 1000.0 / 16000.0).round()
             : fallbackDurationMs;
@@ -613,11 +649,17 @@ final class PlatformAudioEnvelopeExtractor
           speechSpans: shiftedSpans,
           isNeuralVad: localEnv.isNeuralVad || localEnv.speechSpans.isNotEmpty,
         );
+        final stageStr = vadStages == null
+            ? ''
+            : ' vadInitMs=${vadStages!.initMs} vadCreateMs=${vadStages!.createMs}'
+                ' vadInferMs=${vadStages!.inferMs} vadFreeMs=${vadStages!.freeMs}';
         _emitDiag(
           'align_sparse_win idx=$windowIndex reqStartMs=$requestedStartMs '
           'actualStartMs=$actualStartMs firstPosMs=$firstTimePosMs '
           'bytes=$decodedBytes pcmDurMs=$winDurationMs '
-          'openMs=$openMs decodeMs=$decodeMs tracks=$audioTrackCount '
+          'openMs=$openMs decodeMs=$decodeMs vadMs=${vadSw.elapsedMilliseconds}'
+          '$stageStr '
+          'tracks=$audioTrackCount '
           'spans=${shiftedSpans.length} '
           'cov=${window.speechCoverageRatio.toStringAsFixed(2)}',
         );
@@ -630,9 +672,10 @@ final class PlatformAudioEnvelopeExtractor
     }
 
     // Attach error handling synchronously when starting pipelined VAD so an
-    // inference failure during the next window's native PCM decode can never
+    // inference failure during another window's native PCM decode can never
     // surface as an uncaught asynchronous Zone error.
     Future<_PipelinedVadOutcome> startPipelinedVad({
+      required int workerSlot,
       required int windowIndex,
       required int requestedStartMs,
       required File pcmFile,
@@ -643,8 +686,10 @@ final class PlatformAudioEnvelopeExtractor
       required int decodeMs,
       required int fallbackDurationMs,
       required int decodedBytes,
+      required CancelToken? effectiveCancel,
     }) {
       return runVadForWindow(
+        workerSlot: workerSlot,
         windowIndex: windowIndex,
         requestedStartMs: requestedStartMs,
         pcmFile: pcmFile,
@@ -655,6 +700,7 @@ final class PlatformAudioEnvelopeExtractor
         decodeMs: decodeMs,
         fallbackDurationMs: fallbackDurationMs,
         decodedBytes: decodedBytes,
+        effectiveCancel: effectiveCancel,
       ).then<_PipelinedVadOutcome>(
         (window) => (window: window, error: null, stackTrace: null),
         onError: (Object error, StackTrace stackTrace) => (
@@ -665,21 +711,322 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
-    AudioSpeechWindow unwrapVadOutcome(_PipelinedVadOutcome outcome) {
-      if (outcome.error != null) {
-        Error.throwWithStackTrace(
-          outcome.error!,
-          outcome.stackTrace ?? StackTrace.current,
-        );
-      }
-      return outcome.window!;
-    }
-
     final sparseSw = Stopwatch()..start();
-    Future<_PipelinedVadOutcome>? pendingVad;
-    EchoError? lastNativeError;
     var nativePluginMissing = false;
 
+    // Keep managed SMB loopback proxies at concurrency=1 so a single SMB TCP
+    // session never contends or races on forceRebind, while allowing bounded
+    // parallel window extraction + VAD (2-way on 2-3 cores, 3-way on 4+ cores
+    // leaving 1 core free for UI/system) on local files and HTTP/WebDAV Range
+    // servers (#263).
+    final isManagedSmbLoopback =
+        isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null;
+    final cpuCount = Platform.numberOfProcessors;
+    final defaultConcurrency = (isManagedSmbLoopback || cpuCount < 2)
+        ? 1
+        : (cpuCount >= 4 ? 3 : 2);
+    final maxConcurrency = math.max<int>(
+      1,
+      math.min<int>(3, sparseMaxConcurrencyOverride ?? defaultConcurrency),
+    );
+
+    Future<Result<List<AudioSpeechWindow>, EchoError>> runBatch(
+      List<AudioProbeWindow> batch,
+      int startWindowIndex,
+    ) async {
+      if (batch.isEmpty) {
+        return const Ok<List<AudioSpeechWindow>, EchoError>(
+          <AudioSpeechWindow>[],
+        );
+      }
+      final batchCancel = CancelToken();
+      void forwardParentCancel() {
+        if (!batchCancel.isCancelled) {
+          batchCancel.cancel(cancelToken?.reason ?? 'cancelled');
+        }
+      }
+
+      if (cancelToken?.isCancelled ?? false) {
+        forwardParentCancel();
+      } else {
+        cancelToken?.addListener(forwardParentCancel);
+      }
+
+      final batchResults = List<AudioSpeechWindow?>.filled(batch.length, null);
+      var nextLocalIdx = 0;
+      EchoError? firstError;
+
+      void recordFailure(EchoError err) {
+        firstError ??= err;
+        if (!batchCancel.isCancelled) {
+          batchCancel.cancel('sparse-worker-aborted');
+        }
+      }
+
+      Future<void> runWorker(int workerSlot) async {
+        Future<_PipelinedVadOutcome>? workerPendingVad;
+        int? pendingLocalIdx;
+
+        Future<bool> drainPendingVad() async {
+          final pending = workerPendingVad;
+          if (pending == null) return true;
+          final outcome = await pending;
+          final completedLocalIdx = pendingLocalIdx!;
+          workerPendingVad = null;
+          pendingLocalIdx = null;
+          if (outcome.error != null) {
+            if (!(cancelToken?.isCancelled ?? false)) {
+              recordFailure(
+                EchoError(
+                  code: EchoErrorCode.unknown,
+                  message: 'Silero VAD 人声识别失败：${outcome.error}',
+                  cause: outcome.error,
+                ),
+              );
+            }
+            return false;
+          }
+          if (firstError != null || (cancelToken?.isCancelled ?? false)) {
+            return false;
+          }
+          batchResults[completedLocalIdx] = outcome.window!;
+          completedUnits++;
+          emitMonotonicProgress();
+          return true;
+        }
+
+        try {
+          while (true) {
+            if (batchCancel.isCancelled || firstError != null) break;
+            if (nextLocalIdx >= batch.length) break;
+            final localIdx = nextLocalIdx++;
+            final windowIndex = startWindowIndex + localIdx;
+            final w = batch[localIdx];
+            final seqId = _seq++;
+            final extractionId =
+                'align_win_${DateTime.now().microsecondsSinceEpoch}_$seqId';
+            final tempPcm = File(
+              '${cacheDir.path}${Platform.pathSeparator}$extractionId.pcm',
+            );
+            tempFiles.add(tempPcm);
+
+            var pcmReady = false;
+            var decodedBytes = 0;
+            var actualStartMs = w.targetStartMs;
+            var firstTimePosMs = -1;
+            var audioTrackCount = 0;
+            var openMs = 0;
+            var decodeMs = 0;
+            EchoError? lastNativeError;
+            final maxAttempts =
+                (isHttp &&
+                        _isLoopbackHttpUri(effectivePath) &&
+                        _loopbackUriRefresher != null)
+                    ? 2
+                    : 1;
+
+            if (!nativePluginMissing) {
+              for (var attempt = 0; attempt < maxAttempts; attempt++) {
+                if (batchCancel.isCancelled) break;
+                final attemptId =
+                    attempt == 0 ? extractionId : '${extractionId}_retry$attempt';
+                try {
+                  final pcmRes = await _invokeExtractPcmWithGuards(
+                    extractionId: attemptId,
+                    args: <String, Object?>{
+                      'extractionId': attemptId,
+                      'sourcePath': effectivePath,
+                      'outputPath': tempPcm.path,
+                      'sampleRate': 16000,
+                      'startMs': w.targetStartMs,
+                      'maxDurationMs': w.durationMs,
+                      'coarseSeek': false,
+                      if (httpHeaders != null && httpHeaders.isNotEmpty)
+                        'httpHeaders': httpHeaders,
+                      if (safeTrackId != null) 'audioTrackId': safeTrackId,
+                      'delayMs': delayMs,
+                      'gainDb': gainDb,
+                      'preventClipping': true,
+                    },
+                    cancelToken: batchCancel,
+                  );
+                  decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+                  actualStartMs = (pcmRes?['actualStartMs'] as num?)?.toInt() ??
+                      w.targetStartMs;
+                  firstTimePosMs =
+                      (pcmRes?['firstTimePosMs'] as num?)?.toInt() ?? -1;
+                  audioTrackCount =
+                      (pcmRes?['audioTrackCount'] as num?)?.toInt() ?? 0;
+                  openMs = (pcmRes?['openMs'] as num?)?.toInt() ?? 0;
+                  decodeMs = (pcmRes?['decodeMs'] as num?)?.toInt() ?? 0;
+                  pcmReady = tempPcm.existsSync() && decodedBytes > 0;
+                  if (pcmReady) {
+                    lastNativeError = null;
+                    break;
+                  }
+                  break;
+                } on MissingPluginException {
+                  nativePluginMissing = true;
+                  pcmReady = false;
+                  break;
+                } on PlatformException catch (e) {
+                  lastNativeError = _mapNativeError(e, isRemoteHttp: isHttp);
+                  pcmReady = false;
+                  final canRebindRetry = attempt + 1 < maxAttempts &&
+                      !batchCancel.isCancelled &&
+                      (e.code == 'SOURCE_OPEN_FAILED' ||
+                          e.code == 'MPV_LOAD_FAILED' ||
+                          e.code == 'OPEN_TIMEOUT' ||
+                          e.code == 'READ_FAILED');
+                  if (!canRebindRetry) break;
+                  final rebindRes = await _refreshLoopbackUriSafely(
+                    effectivePath,
+                    forceRebind: true,
+                  );
+                  if (rebindRes.isErr) {
+                    lastNativeError = rebindRes.errorOrNull!;
+                    break;
+                  }
+                  effectivePath = rebindRes.valueOrNull!;
+                  try {
+                    if (tempPcm.existsSync()) tempPcm.deleteSync();
+                  } catch (_) {}
+                }
+              }
+            }
+
+            if (batchCancel.isCancelled || firstError != null) {
+              try {
+                if (tempPcm.existsSync()) tempPcm.deleteSync();
+              } catch (_) {}
+              break;
+            }
+
+            // Preserve desktop (macOS/Linux/Windows) ffmpeg fallback when no
+            // native extractor plugin is available (e.g. macOS
+            // MissingPluginException), respecting D9 (no silent fallback on
+            // explicit track/DSP adjustments or definitive native errors).
+            final definitiveError = lastNativeError != null &&
+                (lastNativeError.code == EchoErrorCode.cancelled ||
+                    lastNativeError.code == EchoErrorCode.notFound ||
+                    lastNativeError.code == EchoErrorCode.networkError);
+            if (!pcmReady &&
+                !hasExplicitTrackAdjustments &&
+                !definitiveError &&
+                (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+              final fallbackRunner = _ffmpegFallback ?? _tryFfmpegPcm16File;
+              pcmReady = await fallbackRunner(
+                effectivePath,
+                outputPath: tempPcm.path,
+                startMs: w.targetStartMs,
+                maxDurationMs: w.durationMs,
+                cancelToken: batchCancel,
+              );
+              if (pcmReady) {
+                decodedBytes = tempPcm.existsSync() ? tempPcm.lengthSync() : 0;
+                actualStartMs = w.targetStartMs;
+                pcmReady = decodedBytes > 0;
+                if (pcmReady) {
+                  lastNativeError = null;
+                }
+              }
+            }
+
+            if (batchCancel.isCancelled || firstError != null) {
+              try {
+                if (tempPcm.existsSync()) tempPcm.deleteSync();
+              } catch (_) {}
+              break;
+            }
+
+            if (!await drainPendingVad()) {
+              try {
+                if (tempPcm.existsSync()) tempPcm.deleteSync();
+              } catch (_) {}
+              break;
+            }
+
+            if (!pcmReady) {
+              try {
+                if (tempPcm.existsSync()) tempPcm.deleteSync();
+              } catch (_) {}
+              if (lastNativeError != null &&
+                  (lastNativeError.code == EchoErrorCode.cancelled ||
+                      lastNativeError.code == EchoErrorCode.notFound ||
+                      lastNativeError.code == EchoErrorCode.networkError)) {
+                recordFailure(lastNativeError);
+              } else {
+                recordFailure(
+                  lastNativeError ??
+                      const EchoError(
+                        code: EchoErrorCode.unknown,
+                        message: '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
+                      ),
+                );
+              }
+              break;
+            }
+
+            completedUnits++;
+            emitMonotonicProgress();
+
+            // Pipeline overlap within this worker: run Silero VAD on this
+            // window while this worker starts decoding the next queued window.
+            workerPendingVad = startPipelinedVad(
+              workerSlot: workerSlot,
+              windowIndex: windowIndex,
+              requestedStartMs: w.targetStartMs,
+              pcmFile: tempPcm,
+              actualStartMs: actualStartMs,
+              firstTimePosMs: firstTimePosMs,
+              audioTrackCount: audioTrackCount,
+              openMs: openMs,
+              decodeMs: decodeMs,
+              fallbackDurationMs: w.durationMs,
+              decodedBytes: decodedBytes,
+              effectiveCancel: batchCancel,
+            );
+            pendingLocalIdx = localIdx;
+          }
+
+          await drainPendingVad();
+        } finally {
+          if (workerPendingVad != null) {
+            await workerPendingVad;
+            workerPendingVad = null;
+          }
+        }
+      }
+
+      try {
+        final workerCount = math.min<int>(maxConcurrency, batch.length);
+        await Future.wait<void>(
+          List<Future<void>>.generate(
+            workerCount,
+            (slot) => runWorker(slot),
+          ),
+        );
+      } finally {
+        cancelToken?.removeListener(forwardParentCancel);
+      }
+
+      if (cancelToken?.isCancelled ?? false) {
+        return const Err<List<AudioSpeechWindow>, EchoError>(
+          EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
+        );
+      }
+      if (firstError != null) {
+        return Err<List<AudioSpeechWindow>, EchoError>(firstError!);
+      }
+      return Ok<List<AudioSpeechWindow>, EchoError>(
+        <AudioSpeechWindow>[
+          for (final w in batchResults)
+            if (w != null) w,
+        ],
+      );
+    }
+
+    var sparseExtractExited = false;
     try {
       if (customVad == null) {
         modelFile = await _vadModelLoader(modelCacheDir: cacheDir);
@@ -688,229 +1035,53 @@ final class PlatformAudioEnvelopeExtractor
             EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
           );
         }
+        // Start initializing worker slot 0's Silero VAD Isolate immediately so
+        // cold dyld / ONNX Runtime session creation overlaps with libmpv HTTP
+        // Range open + decode; once slot 0 warms the runtime, pre-warm sibling
+        // slots while libmpv is still decoding (#263).
+        final initialSlotCount = math.min<int>(
+          maxConcurrency,
+          primaryWindows.length,
+        );
+        unawaited(
+          ensureVadSession(0).then((res) {
+            if (sparseExtractExited ||
+                (cancelToken?.isCancelled ?? false) ||
+                res.error != null ||
+                res.session == null) {
+              return;
+            }
+            for (var slot = 1; slot < initialSlotCount; slot++) {
+              unawaited(ensureVadSession(slot));
+            }
+          }),
+        );
       }
 
-      var idx = 0;
-      while (idx < queue.length) {
-        if (cancelToken?.isCancelled ?? false) {
-          return const Err(
-            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-          );
-        }
-
-        final w = queue[idx];
-        final seqId = _seq++;
-        final extractionId =
-            'align_win_${DateTime.now().microsecondsSinceEpoch}_$seqId';
-        final tempPcm = File(
-          '${cacheDir.path}${Platform.pathSeparator}$extractionId.pcm',
-        );
-        tempFiles.add(tempPcm);
-
-        var pcmReady = false;
-        var decodedBytes = 0;
-        var actualStartMs = w.targetStartMs;
-        var firstTimePosMs = -1;
-        var audioTrackCount = 0;
-        var openMs = 0;
-        var decodeMs = 0;
-        final maxAttempts =
-            (isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null)
-                ? 2
-                : 1;
-
-        if (!nativePluginMissing) {
-          for (var attempt = 0; attempt < maxAttempts; attempt++) {
-            if (cancelToken?.isCancelled ?? false) break;
-            final attemptId =
-                attempt == 0 ? extractionId : '${extractionId}_retry$attempt';
-            try {
-              final pcmRes = await _invokeExtractPcmWithGuards(
-                extractionId: attemptId,
-                args: <String, Object?>{
-                  'extractionId': attemptId,
-                  'sourcePath': effectivePath,
-                  'outputPath': tempPcm.path,
-                  'sampleRate': 16000,
-                  'startMs': w.targetStartMs,
-                  'maxDurationMs': w.durationMs,
-                  'coarseSeek': false,
-                  if (httpHeaders != null && httpHeaders.isNotEmpty)
-                    'httpHeaders': httpHeaders,
-                  if (safeTrackId != null) 'audioTrackId': safeTrackId,
-                  'delayMs': delayMs,
-                  'gainDb': gainDb,
-                  'preventClipping': true,
-                },
-                cancelToken: cancelToken,
-              );
-              decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
-              actualStartMs = (pcmRes?['actualStartMs'] as num?)?.toInt() ??
-                  w.targetStartMs;
-              firstTimePosMs =
-                  (pcmRes?['firstTimePosMs'] as num?)?.toInt() ?? -1;
-              audioTrackCount =
-                  (pcmRes?['audioTrackCount'] as num?)?.toInt() ?? 0;
-              openMs = (pcmRes?['openMs'] as num?)?.toInt() ?? 0;
-              decodeMs = (pcmRes?['decodeMs'] as num?)?.toInt() ?? 0;
-              pcmReady = tempPcm.existsSync() && decodedBytes > 0;
-              if (pcmReady) {
-                lastNativeError = null;
-                break;
-              }
-              break;
-            } on MissingPluginException {
-              nativePluginMissing = true;
-              pcmReady = false;
-              break;
-            } on PlatformException catch (e) {
-              lastNativeError = _mapNativeError(e, isRemoteHttp: isHttp);
-              pcmReady = false;
-              final canRebindRetry = attempt + 1 < maxAttempts &&
-                  !(cancelToken?.isCancelled ?? false) &&
-                  (e.code == 'SOURCE_OPEN_FAILED' ||
-                      e.code == 'MPV_LOAD_FAILED' ||
-                      e.code == 'OPEN_TIMEOUT' ||
-                      e.code == 'READ_FAILED');
-              if (!canRebindRetry) break;
-              final rebindRes = await _refreshLoopbackUriSafely(
-                effectivePath,
-                forceRebind: true,
-              );
-              if (rebindRes.isErr) {
-                lastNativeError = rebindRes.errorOrNull!;
-                break;
-              }
-              effectivePath = rebindRes.valueOrNull!;
-              try {
-                if (tempPcm.existsSync()) tempPcm.deleteSync();
-              } catch (_) {}
-            }
-          }
-        }
-
-        if (cancelToken?.isCancelled ?? false) {
-          return const Err(
-            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-          );
-        }
-
-        // Preserve desktop (macOS/Linux/Windows) ffmpeg fallback when no native
-        // extractor plugin is available (e.g. macOS MissingPluginException),
-        // respecting D9 (no silent fallback on explicit track/DSP adjustments
-        // or definitive native errors).
-        final definitiveError = lastNativeError != null &&
-            (lastNativeError.code == EchoErrorCode.cancelled ||
-                lastNativeError.code == EchoErrorCode.notFound ||
-                lastNativeError.code == EchoErrorCode.networkError);
-        if (!pcmReady &&
-            !hasExplicitTrackAdjustments &&
-            !definitiveError &&
-            (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
-          final fallbackRunner = _ffmpegFallback ?? _tryFfmpegPcm16File;
-          pcmReady = await fallbackRunner(
-            effectivePath,
-            outputPath: tempPcm.path,
-            startMs: w.targetStartMs,
-            maxDurationMs: w.durationMs,
-            cancelToken: cancelToken,
-          );
-          if (pcmReady) {
-            decodedBytes = tempPcm.existsSync() ? tempPcm.lengthSync() : 0;
-            actualStartMs = w.targetStartMs;
-            pcmReady = decodedBytes > 0;
-            if (pcmReady) {
-              lastNativeError = null;
-            }
-          }
-        }
-
-        if (cancelToken?.isCancelled ?? false) {
-          return const Err(
-            EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
-          );
-        }
-
-        // Wait for the previous window's pipelined Silero VAD before queueing
-        // the next window's VAD, keeping peak Isolate memory bounded to 1.
-        if (pendingVad != null) {
-          final prevWin = unwrapVadOutcome(await pendingVad);
-          pendingVad = null;
-          collected.add(prevWin);
-          completedUnits++;
-          emitMonotonicProgress();
-        }
-
-        if (!pcmReady) {
-          try {
-            if (tempPcm.existsSync()) tempPcm.deleteSync();
-          } catch (_) {}
-          if (lastNativeError != null &&
-              (lastNativeError.code == EchoErrorCode.cancelled ||
-                  lastNativeError.code == EchoErrorCode.notFound ||
-                  lastNativeError.code == EchoErrorCode.networkError)) {
-            return Err(lastNativeError);
-          }
-          return Err(
-            lastNativeError ??
-                const EchoError(
-                  code: EchoErrorCode.unknown,
-                  message: '当前视频音频编码暂不支持自动对齐，请手动微调延迟',
-                ),
-          );
-        }
-
-        completedUnits++;
-        emitMonotonicProgress();
-
-        // Pipeline overlap: start Silero VAD on this window immediately while
-        // the loop proceeds to decode the next window in native libmpv!
-        pendingVad = startPipelinedVad(
-          windowIndex: idx,
-          requestedStartMs: w.targetStartMs,
-          pcmFile: tempPcm,
-          actualStartMs: actualStartMs,
-          firstTimePosMs: firstTimePosMs,
-          audioTrackCount: audioTrackCount,
-          openMs: openMs,
-          decodeMs: decodeMs,
-          fallbackDurationMs: w.durationMs,
-          decodedBytes: decodedBytes,
-        );
-
-        idx++;
-        if (idx == queue.length) {
-          final lastWin = unwrapVadOutcome(await pendingVad);
-          pendingVad = null;
-          collected.add(lastWin);
-          completedUnits++;
-          emitMonotonicProgress();
-
-          // Adaptive fallback: if fewer than 2 windows captured informative
-          // speech (neither near-silent nor continuous wall-to-wall noise/BGM),
-          // probe up to 2 fallback anchors before handing off to the aligner.
-          final informativeCount = collected
-              .where(
-                (win) =>
-                    win.speechCoverageRatio >= 0.10 &&
-                    win.speechCoverageRatio <= 0.92,
-              )
-              .length;
-          if (!fallbackAppended &&
-              informativeCount < 2 &&
-              fallbackWindows.isNotEmpty) {
-            fallbackAppended = true;
-            final extra = fallbackWindows.take(2).toList(growable: false);
-            queue.addAll(extra);
-            totalUnits += extra.length * 2;
-          }
-        }
+      final pass1Res = await runBatch(primaryWindows, 0);
+      if (pass1Res.isErr) {
+        return Err<AudioSpeechEnvelope, EchoError>(pass1Res.errorOrNull!);
       }
+      collected.addAll(pass1Res.valueOrNull!);
 
-      if (pendingVad != null) {
-        final tail = unwrapVadOutcome(await pendingVad);
-        pendingVad = null;
-        collected.add(tail);
+      // Adaptive fallback: if fewer than 2 primary windows captured informative
+      // speech (neither near-silent nor continuous wall-to-wall noise/BGM),
+      // probe up to 2 fallback anchors before handing off to the aligner.
+      final informativeCount = collected
+          .where(
+            (win) =>
+                win.speechCoverageRatio >= 0.10 &&
+                win.speechCoverageRatio <= 0.92,
+          )
+          .length;
+      if (informativeCount < 2 && fallbackWindows.isNotEmpty) {
+        final extra = fallbackWindows.take(2).toList(growable: false);
+        totalUnits += extra.length * 2;
+        final pass2Res = await runBatch(extra, collected.length);
+        if (pass2Res.isErr) {
+          return Err<AudioSpeechEnvelope, EchoError>(pass2Res.errorOrNull!);
+        }
+        collected.addAll(pass2Res.valueOrNull!);
       }
 
       if (cancelToken?.isCancelled ?? false) {
@@ -946,10 +1117,6 @@ final class PlatformAudioEnvelopeExtractor
       emitMonotonicProgress(isDone: true);
       return Ok(sparseEnv);
     } catch (e) {
-      if (pendingVad != null) {
-        await pendingVad;
-        pendingVad = null;
-      }
       if (cancelToken?.isCancelled ?? false) {
         return const Err(
           EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
@@ -964,6 +1131,13 @@ final class PlatformAudioEnvelopeExtractor
         ),
       );
     } finally {
+      sparseExtractExited = true;
+      for (final sessionFut in vadSessions.values.toList(growable: false)) {
+        try {
+          final res = await sessionFut;
+          await res.session?.close();
+        } catch (_) {}
+      }
       for (final f in tempFiles) {
         try {
           if (f.existsSync()) f.deleteSync();
@@ -1171,6 +1345,7 @@ final class PlatformAudioEnvelopeExtractor
         );
         var pcmReady = false;
         var decodedBytes = 0;
+        var fullActualStartMs = 0;
         final pcmSw = Stopwatch()..start();
         final maxAttempts =
             (isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null)
@@ -1199,6 +1374,8 @@ final class PlatformAudioEnvelopeExtractor
               cancelToken: cancelToken,
             );
             decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+            fullActualStartMs = (pcmRes?['actualStartMs'] as num?)?.toInt() ?? 0;
+            if (fullActualStartMs < 0) fullActualStartMs = 0;
             pcmReady = tempPcm.existsSync() && decodedBytes > 0;
             if (pcmReady) {
               lastNativeError = null;
@@ -1248,6 +1425,7 @@ final class PlatformAudioEnvelopeExtractor
         pcmSw.stop();
         _emitDiag(
           'align_pcm_done ok=$pcmReady bytes=$decodedBytes '
+          'actualStartMs=$fullActualStartMs '
           'elapsedMs=${pcmSw.elapsedMilliseconds} '
           'errCode=${lastNativeError?.code.name ?? 'none'}',
         );
@@ -1297,9 +1475,9 @@ final class PlatformAudioEnvelopeExtractor
           try {
             final vadSw = Stopwatch()..start();
             final customVad = _vadRunner;
-            final AudioSpeechEnvelope env;
+            final AudioSpeechEnvelope rawEnv;
             if (customVad != null) {
-              env = await customVad(
+              rawEnv = await customVad(
                 pcmPath: tempPcm.path,
                 frameMs: frameMs,
                 cancelToken: cancelToken,
@@ -1308,7 +1486,7 @@ final class PlatformAudioEnvelopeExtractor
               final modelFile = await _vadModelLoader(
                 modelCacheDir: cacheDir,
               );
-              env = await runSileroVadOnPcm16File(
+              rawEnv = await runSileroVadOnPcm16File(
                 pcmPath: tempPcm.path,
                 modelPath: modelFile.path,
                 isWindows: Platform.isWindows,
@@ -1317,6 +1495,45 @@ final class PlatformAudioEnvelopeExtractor
                 cancelToken: cancelToken,
                 maxShards: Platform.isIOS ? 2 : null,
               );
+            }
+            // Rebase full-track envelope by native `actualStartMs` when the
+            // audio stream starts after video t=0 (e.g. MP4 elst edit lists or
+            // MKV audio track delay offsets) so timestamps stay on the exact
+            // player `time-pos` timeline while preserving `isNeuralVad` and
+            // levels-only custom VAD envelopes (#263).
+            final AudioSpeechEnvelope env;
+            if (fullActualStartMs > 0 && rawEnv.speechSpans.isNotEmpty) {
+              final rebasedSpans = rawEnv.speechSpans
+                  .map(
+                    (s) => AudioSpeechSpan(
+                      startMs: fullActualStartMs + s.startMs,
+                      endMs: fullActualStartMs + s.endMs,
+                    ),
+                  )
+                  .toList(growable: false);
+              env = AudioSpeechEnvelope.fromSpeechSpans(
+                rebasedSpans,
+                durationMs: rawEnv.durationMs + fullActualStartMs,
+                frameMs: rawEnv.frameMs,
+                isNeuralVad: rawEnv.isNeuralVad,
+              );
+            } else if (fullActualStartMs > 0 &&
+                rawEnv.levels.isNotEmpty &&
+                rawEnv.frameMs > 0) {
+              final padFrames = (fullActualStartMs / rawEnv.frameMs).round();
+              if (padFrames > 0) {
+                final padded = Uint8List(padFrames + rawEnv.levels.length);
+                padded.setRange(padFrames, padded.length, rawEnv.levels);
+                env = AudioSpeechEnvelope(
+                  frameMs: rawEnv.frameMs,
+                  levels: padded,
+                  isNeuralVad: rawEnv.isNeuralVad,
+                );
+              } else {
+                env = rawEnv;
+              }
+            } else {
+              env = rawEnv;
             }
             vadSw.stop();
             _emitDiag(

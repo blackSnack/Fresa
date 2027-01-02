@@ -243,6 +243,96 @@ Dark matter cartographer.
       expect(shiftedRes.valueOrNull!.appliedOffsetMs, 2000);
     });
 
+    test(
+        'autoAlignSecondaryTrack preserves primary framerate scale and multi-segment timelineMap (#263)',
+        () async {
+      String fmtSrt(int ms) {
+        final h = ms ~/ 3600000;
+        final m = (ms % 3600000) ~/ 60000;
+        final s = (ms % 60000) ~/ 1000;
+        final rem = ms % 1000;
+        return '${h.toString().padLeft(2, '0')}:'
+            '${m.toString().padLeft(2, '0')}:'
+            '${s.toString().padLeft(2, '0')},'
+            '${rem.toString().padLeft(3, '0')}';
+      }
+
+      final enBuf = StringBuffer();
+      final zhBuf = StringBuffer();
+      for (var i = 0; i < 10; i++) {
+        final s = 10000 + i * 30000;
+        final e = s + 2500;
+        enBuf.writeln('${i + 1}');
+        enBuf.writeln('${fmtSrt(s)} --> ${fmtSrt(e)}');
+        enBuf.writeln('Line ${i + 1}.');
+        enBuf.writeln();
+        // Secondary starts 1000ms later in the same pre-scale subtitle space.
+        zhBuf.writeln('${i + 1}');
+        zhBuf.writeln('${fmtSrt(s + 1000)} --> ${fmtSrt(e + 1000)}');
+        zhBuf.writeln('第${i + 1}句。');
+        zhBuf.writeln();
+      }
+
+      final priBind = (await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.primaryTarget,
+        languageCode: 'en',
+        bytes: Uint8List.fromList(utf8.encode(enBuf.toString())),
+        fileName: 'drift.en.srt',
+      ))
+          .valueOrNull!;
+      final secBind = (await repo.bindLocalSubtitle(
+        mediaId: 'm1',
+        slot: SubtitleSlot.secondaryNative,
+        languageCode: 'zh',
+        bytes: Uint8List.fromList(utf8.encode(zhBuf.toString())),
+        fileName: 'drift.zh.srt',
+      ))
+          .valueOrNull!;
+
+      const scale = 25.0 / 23.976;
+      await db.setSetting(
+        'subtitle.timeline_map.${priBind.primaryBindingId!}',
+        jsonEncode(
+          const SubtitleTimelineMap(
+            scale: scale,
+            segments: <SubtitleTimelineSegment>[
+              SubtitleTimelineSegment(
+                startCueIndex: 0,
+                endCueIndex: 4,
+                offsetMs: 500,
+              ),
+              SubtitleTimelineSegment(
+                startCueIndex: 5,
+                endCueIndex: 9,
+                offsetMs: 3500,
+              ),
+            ],
+          ).toJson(),
+        ),
+      );
+
+      final alignedRes = await repo.autoAlignSecondaryTrack('m1');
+      expect(alignedRes.isOk, isTrue);
+      final track = alignedRes.valueOrNull!.track;
+      expect(track.secondaryScale, closeTo(scale, 0.0001));
+      expect(track.secondarySegmentCount, 2);
+      // Every cue from beginning, middle, and end retains its bilingual translation.
+      for (final i in <int>[0, 4, 5, 9]) {
+        expect(track.cues[i].translation, '第${i + 1}句。');
+      }
+      // Verify persisted secondary map keeps exact scale & segment jump.
+      final rawSecMap = await db
+          .getSetting('subtitle.timeline_map.${secBind.secondaryBindingId!}');
+      expect(rawSecMap, isNotNull);
+      final secMap = SubtitleTimelineMap.fromJson(
+        jsonDecode(rawSecMap!) as Map<String, dynamic>,
+      );
+      expect(secMap.scale, closeTo(scale, 0.0001));
+      expect(secMap.segments.length, 2);
+      expect(secMap.segments[1].offsetMs - secMap.segments[0].offsetMs, 3000);
+    });
+
     test('SmartTranslationService retry-once, zero-write on error, and cache hit against SQLite', () async {
       const srt = '''
 1
