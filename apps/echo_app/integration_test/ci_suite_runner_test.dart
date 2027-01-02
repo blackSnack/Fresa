@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 import 'issue131_clip_save_e2e_test.dart' as suite_clip_save;
-import 'issue296_ios_modal_keyboard_smb_e2e_test.dart' as suite_issue296;
+import 'issue296_ios_modal_keyboard_smb_e2e_test.dart' as suite_smb_modal_keyboard;
 import 'mobile_subtitle_layout_e2e_test.dart' as suite_subtitle_layout;
 import 'playback_progress_e2e_test.dart' as suite_playback_progress;
 import 'smb_align_and_proxy_e2e_test.dart' as suite_smb_align;
@@ -72,8 +72,8 @@ void main() {
       suite_smb_align.main();
     case 'playback_progress':
       suite_playback_progress.main();
-    case 'issue296':
-      suite_issue296.main();
+    case 'smb_modal_keyboard':
+      suite_smb_modal_keyboard.main();
     case 'subtitle_layout':
       suite_subtitle_layout.main();
     case 'clip_save':
@@ -83,7 +83,7 @@ void main() {
       testWidgets('ECHO_CI_SUITE selection fail-closed', (tester) async {
         fail(
           'ECHO_CI_SUITE must be one of '
-          '[smb_align, playback_progress, issue296, subtitle_layout, clip_save]; '
+          '[smb_align, playback_progress, smb_modal_keyboard, subtitle_layout, clip_save]; '
           'got "${selected.isEmpty ? '<empty>' : selected}" '
           '(source=${resolved.source}, tmp=${Directory.systemTemp.path}).',
         );

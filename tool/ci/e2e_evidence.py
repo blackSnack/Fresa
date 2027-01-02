@@ -38,9 +38,9 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
         "required_globs": [],
         "count_e131diag": False,
     },
-    "issue296": {
+    "smb_modal_keyboard": {
         "job": "ios-e2e-group-a",
-        "slot": "group1_issue296",
+        "slot": "group1_smb_modal_keyboard",
         "required_markers": [
             "[IOS-E2E-296-STAGE] body-start",
             "[IOS-E2E-296-KB]",
@@ -50,7 +50,7 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
             "[IOS-E2E-263-LOCAL]",
         ],
         "env_blocked_marker": None,
-        "required_videos": [("evidence", "issue296_ios_sim_recording.mp4")],
+        "required_videos": [("evidence", "smb_modal_keyboard_ios_sim_recording.mp4")],
         "required_globs": [("evidence", "*.png", 1)],
         "count_e131diag": False,
     },
@@ -102,7 +102,7 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
 }
 
 GROUP_SUITES: Dict[str, List[str]] = {
-    "ios-e2e-group-a": ["smb_align", "issue296", "subtitle_layout"],
+    "ios-e2e-group-a": ["smb_align", "smb_modal_keyboard", "subtitle_layout"],
     "ios-e2e-group-b": ["playback_progress", "clip_save"],
 }
 
@@ -754,6 +754,85 @@ def aggregate_ios(
     return summary
 
 
+def select_latest_module_evidence(
+    *,
+    staging_dir: str,
+    dest_dir: str,
+    required_suites: Sequence[str],
+    expected_run_id: str,
+    max_attempt: int,
+) -> Dict[str, Any]:
+    """Select the highest numeric attempt <= max_attempt for each suite from
+    isolated `echo-ios-module-<suite>-<run_id>-attempt<N>` directories.
+
+    Guarantees partial reruns ("Re-run failed jobs") pick up passing suites
+    from attempt 1 alongside freshly re-run suites from attempt 2 without ever
+    mixing files across attempts or accepting mismatched run IDs.
+    """
+    import shutil
+
+    run_id_str = str(expected_run_id).strip()
+    selected: Dict[str, Any] = {}
+    errors: List[str] = []
+
+    os.makedirs(dest_dir, exist_ok=True)
+    for suite in required_suites:
+        if suite not in SUITE_SPECS:
+            errors.append(f"unknown suite: {suite}")
+            continue
+        slot = SUITE_SPECS[suite]["slot"]
+        pat = re.compile(rf"^echo-ios-module-{re.escape(suite)}-{re.escape(run_id_str)}-attempt([1-9][0-9]*)$")
+        candidates: List[Tuple[int, str]] = []
+        if os.path.isdir(staging_dir):
+            for entry in os.listdir(staging_dir):
+                m = pat.fullmatch(entry)
+                if not m:
+                    continue
+                attempt_num = int(m.group(1))
+                if attempt_num > max_attempt:
+                    continue
+                candidates.append((attempt_num, os.path.join(staging_dir, entry)))
+        if not candidates:
+            errors.append(
+                f"no matching module evidence dir for suite={suite!r} run_id={run_id_str!r} attempt<={max_attempt}"
+            )
+            continue
+        candidates.sort(key=lambda x: x[0])
+        win_attempt, win_art_dir = candidates[-1]
+        win_src = os.path.join(win_art_dir, slot)
+        if not os.path.isdir(win_src):
+            errors.append(
+                f"latest attempt dir for suite={suite!r} (attempt={win_attempt}) is missing suite slot dir {slot!r} "
+                "(fail-closed: refusing fallback to older attempt)"
+            )
+            continue
+        win_gate_ev = os.path.join(win_src, "gate_evidence.json")
+        if not os.path.isfile(win_gate_ev):
+            errors.append(
+                f"latest attempt dir for suite={suite!r} (attempt={win_attempt}) is missing gate_evidence.json "
+                "(fail-closed: refusing fallback to older attempt)"
+            )
+            continue
+        slot_dst = os.path.join(dest_dir, slot)
+        if os.path.exists(slot_dst):
+            shutil.rmtree(slot_dst)
+        shutil.copytree(win_src, slot_dst)
+        selected[suite] = {
+            "attempt": win_attempt,
+            "slot": slot,
+            "source_dir": win_src,
+            "dest_dir": slot_dst,
+        }
+
+    return {
+        "run_id": run_id_str,
+        "max_attempt": max_attempt,
+        "selected": selected,
+        "errors": errors,
+        "status": "PASS" if not errors else "FAIL",
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Fail-closed iOS E2E evidence helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -790,6 +869,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_write.add_argument("--fixture-prep-sec", default="")
     p_write.add_argument("--fixture-cache-hit", default="")
     p_write.add_argument("--job-name", default="")
+
+    p_sel = sub.add_parser("select-latest-module-evidence")
+    p_sel.add_argument("--staging-dir", required=True)
+    p_sel.add_argument("--dest-dir", required=True)
+    p_sel.add_argument("--required-suites", required=True)
+    p_sel.add_argument("--expected-run-id", required=True)
+    p_sel.add_argument("--max-attempt", type=int, required=True)
 
     p_agg = sub.add_parser("aggregate-ios")
     p_agg.add_argument("--needs-json", required=True)
@@ -856,6 +942,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             job_name=args.job_name or None,
         )
         print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.cmd == "select-latest-module-evidence":
+        req_suites = [s.strip() for s in args.required_suites.split(",") if s.strip()]
+        res = select_latest_module_evidence(
+            staging_dir=args.staging_dir,
+            dest_dir=args.dest_dir,
+            required_suites=req_suites,
+            expected_run_id=args.expected_run_id,
+            max_attempt=args.max_attempt,
+        )
+        print(json.dumps(res, indent=2))
+        if res["status"] != "PASS":
+            for msg in res["errors"]:
+                print(f"::error::module evidence selection failed: {msg}", file=sys.stderr)
+            return 1
         return 0
 
     if args.cmd == "aggregate-ios":

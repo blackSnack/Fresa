@@ -138,7 +138,19 @@ class TestScopeResolverOnRealRepo(unittest.TestCase):
         self.assertTrue(plan["run_windows"])
         self.assertFalse(plan["run_ios_release"])
         self.assertTrue(plan["run_ios_sim_build"])
-        self.assertEqual(plan["group_a_suites"], ["smb_align", "issue296"])
+        self.assertEqual(plan["group_a_suites"], ["smb_align", "smb_modal_keyboard"])
+        # Backward-compat alias for legacy PR label e2e:issue296
+        alias_plan = sr.resolve_scope(
+            REPO_ROOT,
+            event="pull_request",
+            changed_files=["README.md"],
+            labels=["e2e:issue296"],
+        )
+        self.assertEqual(alias_plan["group_a_suites"], ["smb_modal_keyboard"])
+        self.assertEqual(
+            alias_plan["ios_module_matrix"],
+            [{"platform": "ios", "module": "smb_modal_keyboard"}],
+        )
         self.assertEqual(plan["group_b_suites"], [])
         self.assertIn("adapter_sources", plan["affected_packages"])
 

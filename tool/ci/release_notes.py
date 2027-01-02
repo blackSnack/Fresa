@@ -35,7 +35,7 @@ DEFAULT_REPO = "blackSnack/Fresa"
 REQUIRED_RELEASE_IOS_GATES: Tuple[str, ...] = (
     "package-ios",
     "smb_align",
-    "issue296",
+    "smb_modal_keyboard",
     "subtitle_layout",
     "playback_progress",
     "clip_save",
@@ -295,7 +295,7 @@ def build_manifest_and_notes(
         "- **校验与追溯**：`SHA256SUMS.txt`、`RELEASE_VERIFICATION_MANIFEST.json`",
         "",
         "### 验收状态与已知限制（4-Value）",
-        "- **PASS**：全量单元/架构/工作流守卫、后端网关、Windows x64 便携包（含真实 `libmpv-2.dll` / SMB / SFX 测试）、iOS Release IPA 封装、iOS Simulator 5 项 E2E（`smb_align` / `issue296` / `subtitle_layout` / `playback_progress` / `#131 clip_save` Steps 1–6）。",
+        "- **PASS**：全量单元/架构/工作流守卫、后端网关、Windows x64 便携包（含真实 `libmpv-2.dll` / SMB / SFX 测试）、iOS Release IPA 封装、iOS Simulator 5 项 E2E（`smb_align` / `smb_modal_keyboard` / `subtitle_layout` / `playback_progress` / `clip_save` Steps 1–6）。",
     ]
     if audio_acceptance["status"] == "ENV_BLOCKED":
         lines.append(
