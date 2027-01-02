@@ -38,9 +38,9 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
         "required_globs": [],
         "count_e131diag": False,
     },
-    "issue296": {
+    "smb_modal_keyboard": {
         "job": "ios-e2e-group-a",
-        "slot": "group1_issue296",
+        "slot": "group1_smb_modal_keyboard",
         "required_markers": [
             "[IOS-E2E-296-STAGE] body-start",
             "[IOS-E2E-296-KB]",
@@ -50,7 +50,7 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
             "[IOS-E2E-263-LOCAL]",
         ],
         "env_blocked_marker": None,
-        "required_videos": [("evidence", "issue296_ios_sim_recording.mp4")],
+        "required_videos": [("evidence", "smb_modal_keyboard_ios_sim_recording.mp4")],
         "required_globs": [("evidence", "*.png", 1)],
         "count_e131diag": False,
     },
@@ -102,7 +102,7 @@ SUITE_SPECS: Dict[str, Dict[str, Any]] = {
 }
 
 GROUP_SUITES: Dict[str, List[str]] = {
-    "ios-e2e-group-a": ["smb_align", "issue296", "subtitle_layout"],
+    "ios-e2e-group-a": ["smb_align", "smb_modal_keyboard", "subtitle_layout"],
     "ios-e2e-group-b": ["playback_progress", "clip_save"],
 }
 

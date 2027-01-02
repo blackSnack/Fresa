@@ -501,7 +501,7 @@ jobs:
             --artifact-id "${SIM_BUNDLE_ARTIFACT_ID:-}" \
             --require-artifact-id \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_align" \
-            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_issue296" \
+            --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group1_smb_modal_keyboard" \
             --copy-summary-to "$GITHUB_WORKSPACE/dist/e2e/group2_subtitle_layout" \
             --github-env "$GITHUB_ENV" \
             --env-prefix "GROUP_A_"
@@ -646,9 +646,9 @@ jobs:
         run: |
           set -euo pipefail
           source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
-          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_issue296"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/group1_smb_modal_keyboard"
           EVIDENCE_DIR="$GITHUB_WORKSPACE/dist/ios-sim-evidence"
-          TMP_WORK=$(mktemp -d /tmp/echo_issue296.XXXXXX)
+          TMP_WORK=$(mktemp -d /tmp/echo_smb_modal_keyboard.XXXXXX)
           STATE_DIR="$TMP_WORK/state"; REC_PID_FILE="$STATE_DIR/recorder.pid"
           mkdir -p "$OUT_DIR" "$EVIDENCE_DIR"
           ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
@@ -660,7 +660,7 @@ jobs:
             xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
             rm -rf "$TMP_WORK"
             python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
-              --suite issue296 --out-dir "$OUT_DIR" \
+              --suite smb_modal_keyboard --out-dir "$OUT_DIR" \
               --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
               --run-id "${GITHUB_RUN_ID:-}" \
               --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \
@@ -671,7 +671,7 @@ jobs:
               --build-sec "0" --bootstatus-sec "0" --drive-sec "$DRIVE_SEC" >/dev/null || true
           }
           trap cleanup EXIT
-          ci_e2e_stage "http_fixture_server_issue296"
+          ci_e2e_stage "http_fixture_server_smb_modal_keyboard"
           ci_e2e_start_bg "http_shot_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
             python3 -c '
           import functools, http.server, os, re, subprocess, sys, urllib.parse
@@ -705,12 +705,12 @@ jobs:
           test "$HTTP_READY" = "1"
           APP_DATA=$(xcrun simctl get_app_container "$SIM_UDID" app.echospeak.echoApp data)
           mkdir -p "$APP_DATA/tmp" "$APP_DATA/Documents"
-          printf 'issue296\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
-          printf 'issue296\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
+          printf 'smb_modal_keyboard\n' > "$APP_DATA/tmp/echo_ci_suite.txt"
+          printf 'smb_modal_keyboard\n' > "$APP_DATA/Documents/echo_ci_suite.txt"
           T0=$(date +%s); DRIVE_RC=0; set +e
-          SIMCTL_CHILD_ECHO_CI_SUITE=issue296 SIMCTL_CHILD_ECHO_E2E_SUITE=issue296 \
+          SIMCTL_CHILD_ECHO_CI_SUITE=smb_modal_keyboard SIMCTL_CHILD_ECHO_E2E_SUITE=smb_modal_keyboard \
           ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" ECHO_DRIVER_LOG_STATS_PATH="$OUT_DIR/driver_log_stats.json" \
-          ci_e2e_run_bounded 500 15 "ios_issue296_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
+          ci_e2e_run_bounded 500 15 "ios_smb_modal_keyboard_e2e" --pid-file "$STATE_DIR/drive.pid" --summary-json "$OUT_DIR/timeout_summary.json" -- \
             python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" --udid "$SIM_UDID" --app-path "$GROUP_A_APP_PATH" --driver-exe "$GROUP_A_DRIVER_EXE" \
               --skip-install --driver test_driver/integration_test.dart --target "$E2E_UNIFIED_TARGET" \
               --total-budget 480 --launch-timeout 90 --min-drive-budget 300 --drive-timeout 480 --max-attempts 2 \
@@ -719,7 +719,7 @@ jobs:
                 case "$line" in
                   *"[IOS-E2E-296-STAGE] body-start"*)
                     if [ ! -s "$REC_PID_FILE" ]; then
-                      ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
+                      ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/smb_modal_keyboard_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
                     fi
                     ;;
                 esac
@@ -731,7 +731,7 @@ jobs:
           xcrun simctl terminate "$SIM_UDID" app.echospeak.echoApp >/dev/null 2>&1 || true
           if [ "$DRIVE_RC" != "0" ]; then exit "$DRIVE_RC"; fi
           VERIFY_RC=0
-          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite issue296 --out-dir "$OUT_DIR" --evidence-dir "$EVIDENCE_DIR" \
+          python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite --suite smb_modal_keyboard --out-dir "$OUT_DIR" --evidence-dir "$EVIDENCE_DIR" \
             --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" --drive-outcome "$DRIVE_OUTCOME" || VERIFY_RC=$?
           VERIFY_OUTCOME=$( [ "$VERIFY_RC" = "0" ] && echo success || echo failure )
           exit "$VERIFY_RC"
@@ -813,7 +813,7 @@ jobs:
           name: release-ios-e2e-group-a-${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: |
             dist/e2e/group1_smb_align/
-            dist/e2e/group1_issue296/
+            dist/e2e/group1_smb_modal_keyboard/
             dist/e2e/group2_subtitle_layout/
           if-no-files-found: ignore
           retention-days: 14

@@ -16,7 +16,7 @@
     },
     "apps/echo_app/integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart": {
       "kind": "ci_ios_suite",
-      "suite": "issue296",
+      "suite": "smb_modal_keyboard",
       "group": "group_a",
       "workflow": ".github/workflows/ci.yml",
       "owner_module": "feature_import,feature_player,adapter_sources"

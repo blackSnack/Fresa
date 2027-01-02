@@ -875,7 +875,7 @@ jobs:
 
   # Per-module iOS E2E matrix: replaces legacy Group A / Group B grouped jobs.
   # Every selected suite runs as its own independent GitHub Actions check
-  # (`ios-smb_align-test`, `ios-issue296-test`, `ios-subtitle_layout-test`,
+  # (`ios-smb_align-test`, `ios-smb_modal_keyboard-test`, `ios-subtitle_layout-test`,
   # `ios-playback_progress-test`, `ios-clip_save-test`) reusing the single
   # `ios-sim-build` Runner.app + AOT driver_exe bundle (ZERO duplicate xcodebuild).
   ios-e2e-module-test:
@@ -918,7 +918,7 @@ jobs:
           echo "SHORT_SHA=${CHECKOUT_SHA:0:7}" >> "$GITHUB_ENV"
           case "$SUITE_NAME" in
             smb_align)         SUITE_SLOT="group1_smb_align" ;;
-            issue296)          SUITE_SLOT="group1_issue296" ;;
+            smb_modal_keyboard) SUITE_SLOT="group1_smb_modal_keyboard" ;;
             subtitle_layout)   SUITE_SLOT="group2_subtitle_layout" ;;
             playback_progress) SUITE_SLOT="playback_progress" ;;
             clip_save)         SUITE_SLOT="group3_clip_save" ;;
@@ -930,7 +930,7 @@ jobs:
           echo "Selected iOS Simulator UDID: $SIM_UDID"
           test -n "$SIM_UDID"
           echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
-          if [ "$SUITE_NAME" = "issue296" ] || [ "$SUITE_NAME" = "subtitle_layout" ] || [ "$SUITE_NAME" = "smb_align" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ] || [ "$SUITE_NAME" = "subtitle_layout" ] || [ "$SUITE_NAME" = "smb_align" ]; then
             defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false || true
             SIM_UDID="$SIM_UDID" python3 -c '
           import os, plistlib
@@ -1006,7 +1006,7 @@ jobs:
             fi
           fi
           test -x "$FFMPEG"
-          if [ "$SUITE_NAME" = "smb_align" ] || [ "$SUITE_NAME" = "issue296" ]; then
+          if [ "$SUITE_NAME" = "smb_align" ] || [ "$SUITE_NAME" = "smb_modal_keyboard" ]; then
             say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s1.wav" "Welcome back to the morning language practice session."
             say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s2.wav" "Today we are checking subtitle synchronization over the network."
             say -r 190 --file-format=WAVE --data-format=LEI16@22050 -o "$FIX_DIR/s3.wav" "Every sentence should lock cleanly onto the spoken audio track."
@@ -1102,7 +1102,7 @@ jobs:
           ci_e2e_stage "simctl_boot_${SUITE_NAME}" "udid=$SIM_UDID"
           T0=$(date +%s)
           ci_e2e_run_bounded 60 10 "simctl_boot_${SUITE_NAME}" -- xcrun simctl boot "$SIM_UDID" || true
-          if [ "$SUITE_NAME" = "issue296" ] || [ "$SUITE_NAME" = "subtitle_layout" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ] || [ "$SUITE_NAME" = "subtitle_layout" ]; then
             open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
           fi
           ci_e2e_run_bounded 420 10 "simctl_bootstatus_${SUITE_NAME}" -- \
@@ -1194,8 +1194,8 @@ jobs:
           if [ "$SUITE_NAME" = "smb_align" ]; then
             ln -sf echo_ios_dd51.mkv "$MOD_FIXTURE_DIR/active_test.mkv"
           fi
-          if [ "$SUITE_NAME" = "issue296" ]; then
-            ci_e2e_stage "http_fixture_server_issue296" "port=$E2E_HTTP_PORT"
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ]; then
+            ci_e2e_stage "http_fixture_server_smb_modal_keyboard" "port=$E2E_HTTP_PORT"
             ci_e2e_start_bg "http_shot_server" "$STATE_DIR/http.pid" "$OUT_DIR/http_server.log" -- \
               python3 -c '
           import functools, http.server, os, re, subprocess, sys, urllib.parse
@@ -1245,7 +1245,7 @@ jobs:
           BOUNDED_TIMEOUT=340
           DRIVE_BUDGET=325
           MIN_BUDGET=150
-          if [ "$SUITE_NAME" = "issue296" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ]; then
             BOUNDED_TIMEOUT=500
             DRIVE_BUDGET=480
             MIN_BUDGET=300
@@ -1254,7 +1254,7 @@ jobs:
           T0=$(date +%s)
           DRIVE_RC=0
           set +e
-          if [ "$SUITE_NAME" = "issue296" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ]; then
             SIMCTL_CHILD_ECHO_CI_SUITE="$SUITE_NAME" \
             SIMCTL_CHILD_ECHO_E2E_SUITE="$SUITE_NAME" \
             ECHO_DRIVER_DEVICE_LOG_PATH="$OUT_DIR/device.log" \
@@ -1280,7 +1280,7 @@ jobs:
                 case "$line" in
                   *"[IOS-E2E-296-STAGE] body-start"*)
                     if [ ! -s "$REC_PID_FILE" ]; then
-                      ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/issue296_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
+                      ci_e2e_start_recorder "$SIM_UDID" "$EVIDENCE_DIR/smb_modal_keyboard_ios_sim_recording.mp4" "$REC_PID_FILE" "$OUT_DIR/sim_rec.log" >/dev/null || true
                     fi
                     ;;
                 esac
@@ -1392,7 +1392,7 @@ jobs:
 
           ci_e2e_stage "verify_evidence_${SUITE_NAME}"
           VERIFY_RC=0
-          if [ "$SUITE_NAME" = "issue296" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ]; then
             python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" verify-suite \
               --suite "$SUITE_NAME" --out-dir "$OUT_DIR" --evidence-dir "$EVIDENCE_DIR" \
               --build-outcome "$BUILD_OUTCOME" --bootstatus-outcome "$BOOT_OUTCOME" \
@@ -1423,11 +1423,11 @@ jobs:
           set -euo pipefail
           xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true
           osascript -e 'quit app "Simulator"' >/dev/null 2>&1 || true
-      - name: Upload iOS Simulator visual evidence (#296/#263)
-        if: always() && matrix.module == 'issue296'
+      - name: Upload iOS Simulator visual evidence (SMB modal keyboard & alignment)
+        if: always() && matrix.module == 'smb_modal_keyboard'
         uses: actions/upload-artifact@v4
         with:
-          name: echo-speak-issue296-ios-sim-evidence
+          name: echo-speak-smb-modal-keyboard-ios-sim-evidence
           path: dist/ios-sim-evidence
           if-no-files-found: ignore
           retention-days: 7

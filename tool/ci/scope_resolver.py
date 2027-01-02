@@ -80,13 +80,17 @@ WINDOWS_NATIVE_MODULES: Tuple[Dict[str, str], ...] = (
     },
 )
 
-ALL_GROUP_A_SUITES: Tuple[str, ...] = ("smb_align", "issue296", "subtitle_layout")
+ALL_GROUP_A_SUITES: Tuple[str, ...] = ("smb_align", "smb_modal_keyboard", "subtitle_layout")
 ALL_GROUP_B_SUITES: Tuple[str, ...] = ("playback_progress", "clip_save")
 ALL_IOS_SUITES: Tuple[str, ...] = ALL_GROUP_A_SUITES + ALL_GROUP_B_SUITES
+# Backward-compatible aliases for legacy issue-number PR labels / dispatch inputs.
+LEGACY_IOS_SUITE_ALIASES: Dict[str, str] = {
+    "issue296": "smb_modal_keyboard",
+}
 # Longest-processing-time-first (LPT) dispatch order measured on macos-15-intel
 # (Ref #313) so heavy suites start in wave 1 instead of inflating tail wall-clock.
 IOS_LPT_ORDER: Tuple[str, ...] = (
-    "issue296",
+    "smb_modal_keyboard",
     "clip_save",
     "smb_align",
     "playback_progress",
@@ -155,7 +159,7 @@ _EVENT_SUB_TEMPLATE = r"(?:\bon\s*<\s*{ev}\s*>|\bis\s+{ev}\b|\bcase\s+{ev}\b)"
 # Suite-to-module attribution metadata (used by both CI summaries and release triage).
 SUITE_MODULE_ATTRIBUTION: Dict[str, List[str]] = {
     "smb_align": ["adapter_sources", "smb_connect", "engine_subtitle", "engine_vfs"],
-    "issue296": ["feature_import", "feature_player", "adapter_sources", "smb_connect"],
+    "smb_modal_keyboard": ["feature_import", "feature_player", "adapter_sources", "smb_connect"],
     "subtitle_layout": ["feature_player", "core_style", "engine_subtitle"],
     "playback_progress": ["feature_player", "adapter_media", "adapter_storage", "engine_playback"],
     "clip_save": ["feature_player", "adapter_media", "adapter_storage", "echo_app (platform_audio_extractor)"],
@@ -164,7 +168,7 @@ SUITE_MODULE_ATTRIBUTION: Dict[str, List[str]] = {
 # Integration test filename -> iOS suite name mapping (dynamic match by basename).
 INTEGRATION_TEST_TO_SUITE: Dict[str, str] = {
     "smb_align_and_proxy_e2e_test.dart": "smb_align",
-    "issue296_ios_modal_keyboard_smb_e2e_test.dart": "issue296",
+    "issue296_ios_modal_keyboard_smb_e2e_test.dart": "smb_modal_keyboard",
     "mobile_subtitle_layout_e2e_test.dart": "subtitle_layout",
     "playback_progress_e2e_test.dart": "playback_progress",
     "issue131_clip_save_e2e_test.dart": "clip_save",
@@ -1152,12 +1156,12 @@ def resolve_scope(
             if pkg.name == "smb_connect":
                 run_smb_strict = True
                 run_windows = True
-                group_a.update({"smb_align", "issue296"})
+                group_a.update({"smb_align", "smb_modal_keyboard"})
                 reasons.append("third_party_smb_connect")
             elif pkg.name == "adapter_sources":
                 run_smb_strict = True
                 run_windows = True
-                group_a.update({"smb_align", "issue296"})
+                group_a.update({"smb_align", "smb_modal_keyboard"})
                 reasons.append("adapter_sources_smb")
             elif pkg.name == "adapter_media":
                 run_windows = True
@@ -1270,11 +1274,19 @@ def resolve_scope(
         if f"e2e:{s}" in norm_labels:
             group_b.add(s)
             reasons.append(f"label:e2e:{s}")
+    for legacy, canonical in LEGACY_IOS_SUITE_ALIASES.items():
+        if f"e2e:{legacy}" in norm_labels:
+            if canonical in ALL_GROUP_A_SUITES:
+                group_a.add(canonical)
+            elif canonical in ALL_GROUP_B_SUITES:
+                group_b.add(canonical)
+            reasons.append(f"label:e2e:{legacy}->{canonical}")
 
     # Optional workflow_dispatch explicit iOS suite override (additive).
     if dispatch_ios_suites.strip():
         for tok in dispatch_ios_suites.split(","):
-            s = tok.strip()
+            raw_s = tok.strip()
+            s = LEGACY_IOS_SUITE_ALIASES.get(raw_s, raw_s)
             if s == "all":
                 group_a.update(ALL_GROUP_A_SUITES)
                 group_b.update(ALL_GROUP_B_SUITES)

@@ -57,7 +57,7 @@ def _make_summary(
         "required_gates": [
             "package-ios",
             "smb_align",
-            "issue296",
+            "smb_modal_keyboard",
             "subtitle_layout",
             "playback_progress",
             "clip_save",
@@ -65,7 +65,7 @@ def _make_summary(
         "gates": {
             "package-ios": {"evidence_status": "PASS", "verified": True},
             "smb_align": {"evidence_status": "PASS", "verified": True},
-            "issue296": {"evidence_status": "PASS", "verified": True},
+            "smb_modal_keyboard": {"evidence_status": "PASS", "verified": True},
             "subtitle_layout": {"evidence_status": "PASS", "verified": True},
             "playback_progress": {"evidence_status": "PASS", "verified": True},
             "clip_save": clip_gate,
@@ -181,13 +181,13 @@ class TestReleaseNotesGenerator(unittest.TestCase):
 
         # Case 2b: single gate verified=False or missing evidence_status -> never default PASS
         s2b = _make_summary()
-        s2b["gates"]["issue296"]["verified"] = False
+        s2b["gates"]["smb_modal_keyboard"]["verified"] = False
         self.summary_path.write_text(json.dumps(s2b), encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "gate 'issue296' verified=False"):
+        with self.assertRaisesRegex(ValueError, "gate 'smb_modal_keyboard' verified=False"):
             rn.build_manifest_and_notes(**base_kwargs)
 
         s2c = _make_summary()
-        del s2c["gates"]["issue296"]["evidence_status"]
+        del s2c["gates"]["smb_modal_keyboard"]["evidence_status"]
         self.summary_path.write_text(json.dumps(s2c), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "missing or invalid evidence_status"):
             rn.build_manifest_and_notes(**base_kwargs)

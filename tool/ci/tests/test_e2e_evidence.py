@@ -439,7 +439,7 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
         self.assertLess(int(id_group_b_attempt2_pass), int(id_group_b_attempt1_fail))
 
         self._seed_build_release(store / id_build_rel)
-        for s in ("smb_align", "issue296", "subtitle_layout"):
+        for s in ("smb_align", "smb_modal_keyboard", "subtitle_layout"):
             self._seed_pass_suite(store / id_group_a, s)
 
         # Attempt 1 Group B failed artifact (playback_progress FAIL, clip_save absent)
@@ -834,7 +834,7 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             # Preserved external preview/visual artifact names
             "name: echo-speak-dev-windows-x64-${{ env.SHORT_SHA }}",
             "name: echo-speak-dev-ios-unsigned-${{ env.SHORT_SHA }}",
-            "name: echo-speak-issue296-ios-sim-evidence",
+            "name: echo-speak-smb-modal-keyboard-ios-sim-evidence",
         ):
             self.assertIn(token, ci_text, f"ci.yml missing expected token: {token}")
 
