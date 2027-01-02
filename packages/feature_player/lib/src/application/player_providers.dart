@@ -1952,16 +1952,40 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Scrubs the preview to an absolute media time inside the clip (no play).
   /// Uses a latest-wins sequence guard so rapid handle reversals never let a
   /// stale pause/seek overwrite a newer handle position (#341).
-  Future<void> previewClipSeek(int positionMs) async {
-    if (!state.isClipperExpanded) return;
+  Future<Result<void, EchoError>> previewClipSeek(int positionMs) async {
+    if (_disposed || !state.isClipperExpanded) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'clipper preview seek ignored while inactive',
+        ),
+      );
+    }
     final seq = ++_previewSeekSeq;
     if (state.playback.isPlaying) {
-      await engine.pause();
+      final pauseRes = await engine.pause();
       if (_disposed || !state.isClipperExpanded || seq != _previewSeekSeq) {
-        return;
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.cancelled,
+            message: 'clipper preview seek superseded',
+          ),
+        );
+      }
+      if (pauseRes.isErr) {
+        return pauseRes;
       }
     }
-    await engine.seek(Duration(milliseconds: positionMs));
+    final seekRes = await engine.seek(Duration(milliseconds: positionMs));
+    if (_disposed || !state.isClipperExpanded || seq != _previewSeekSeq) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'clipper preview seek superseded',
+        ),
+      );
+    }
+    return seekRes;
   }
 
   bool get _hasActiveShadowComparison {
