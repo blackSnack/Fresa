@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "description": "Explicit auditable CI execution registry for apps/echo_app/integration_test/*.dart and standalone tool/**/*.py scripts outside discovered python_test_roots.",
+  "integration_tests": {
+    "apps/echo_app/integration_test/ci_suite_runner_test.dart": {
+      "kind": "ci_ios_unified_runner",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "apps/echo_app"
+    },
+    "apps/echo_app/integration_test/smb_align_and_proxy_e2e_test.dart": {
+      "kind": "ci_ios_suite",
+      "suite": "smb_align",
+      "group": "group_a",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "adapter_sources,smb_connect,engine_subtitle"
+    },
+    "apps/echo_app/integration_test/issue296_ios_modal_keyboard_smb_e2e_test.dart": {
+      "kind": "ci_ios_suite",
+      "suite": "issue296",
+      "group": "group_a",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "feature_import,feature_player,adapter_sources"
+    },
+    "apps/echo_app/integration_test/mobile_subtitle_layout_e2e_test.dart": {
+      "kind": "ci_ios_suite",
+      "suite": "subtitle_layout",
+      "group": "group_a",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "feature_player,core_style,engine_subtitle"
+    },
+    "apps/echo_app/integration_test/playback_progress_e2e_test.dart": {
+      "kind": "ci_ios_suite",
+      "suite": "playback_progress",
+      "group": "group_b",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "feature_player,adapter_media,adapter_storage"
+    },
+    "apps/echo_app/integration_test/issue131_clip_save_e2e_test.dart": {
+      "kind": "ci_ios_suite",
+      "suite": "clip_save",
+      "group": "group_b",
+      "workflow": ".github/workflows/ci.yml",
+      "owner_module": "feature_player,adapter_media,adapter_storage"
+    },
+    "apps/echo_app/integration_test/stage257_followup_qa_test.dart": {
+      "kind": "legacy_manual_qa",
+      "ci_executed": false,
+      "owner_module": "apps/echo_app",
+      "reason": "Frozen pre-registry Stage 2.57 manual QA harness on master (no new files may use legacy_manual_qa)."
+    },
+    "apps/echo_app/integration_test/stage257_windows_live_qa_test.dart": {
+      "kind": "legacy_manual_qa",
+      "ci_executed": false,
+      "owner_module": "apps/echo_app",
+      "reason": "Frozen pre-registry Stage 2.57 manual Windows QA harness on master (no new files may use legacy_manual_qa)."
+    },
+    "apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue263-long-sparse-ios.yml",
+      "job": "ios-long-sparse-263",
+      "owner_module": "engine_subtitle,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue263_playback_sync_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+      "job": "issue263-windows-playback-sync-e2e",
+      "owner_module": "engine_subtitle,feature_player,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue353_fullscreen_lifecycle_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue353-fullscreen-lifecycle-ios.yml",
+      "owner_module": "feature_player,adapter_media,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+      "job": "issue356-windows-native-e2e",
+      "owner_module": "feature_player,feature_dictation"
+    },
+    "apps/echo_app/integration_test/issue357_ios_keyboard_space_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue357-ios-keyboard-space.yml",
+      "owner_module": "feature_dictation"
+    }
+  },
+  "tool_python_scripts": {
+    "tool/base_en_lexicon/build_base_en_lexicon.py": {
+      "kind": "legacy_offline_tool",
+      "owner_module": "engine_lexicon",
+      "compile_check": true,
+      "reason": "Frozen pre-registry offline lexicon builder on master."
+    },
+    "tool/rehearsal/aggregate_external_gates.py": {
+      "kind": "workflow_tool",
+      "owner_module": "tool/rehearsal",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/ci-integration-rehearsal.yml",
+        "script": "tool/rehearsal/run_rehearsal.sh"
+      }
+    },
+    "tool/rehearsal/inspect_app_db.py": {
+      "kind": "workflow_tool",
+      "owner_module": "tool/rehearsal",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/ci-integration-rehearsal.yml",
+        "script": "tool/rehearsal/run_rehearsal.sh"
+      }
+    },
+    "tool/rehearsal/ios_uitest/build_uitest_proj.py": {
+      "kind": "workflow_tool",
+      "owner_module": "tool/rehearsal",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/ci-integration-rehearsal.yml",
+        "script": "tool/rehearsal/run_rehearsal.sh"
+      }
+    },
+    "tool/rehearsal/start_smb_server.py": {
+      "kind": "workflow_tool",
+      "owner_module": "tool/rehearsal",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/ci-integration-rehearsal.yml",
+        "script": "tool/rehearsal/run_rehearsal.sh"
+      }
+    },
+    "tool/fixtures/build_long_sparse_fixture.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-long-sparse-ios.yml",
+        "job": "build-fixtures"
+      }
+    },
+    "tool/fixtures/build_issue263_playback_sync_fixture.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle,feature_player",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+        "job": "issue263-windows-playback-sync-e2e"
+      }
+    },
+    "tool/fixtures/verify_issue263_playback_sync_result.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle,feature_player",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+        "job": "issue263-windows-playback-sync-e2e"
+      }
+    },
+    "tool/fixtures/generate_issue356_marker_mkv.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_player,feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+        "job": "issue356-windows-native-e2e"
+      }
+    },
+    "tool/fixtures/verify_issue356_oracle.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_player,feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+        "job": "issue356-windows-native-e2e"
+      }
+    },
+    "tool/rehearsal/ios_uitest_issue357/build_issue357_uitest_proj.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue357-ios-keyboard-space.yml"
+      }
+    }
+  }
+}

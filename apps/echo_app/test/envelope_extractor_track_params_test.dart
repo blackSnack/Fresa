@@ -339,7 +339,7 @@ void main() {
       frameMs: 100,
       algoVersion: 'vad_next',
     );
-    expect(PlatformAudioEnvelopeExtractor.kCacheAlgoVersion, 'vad512');
+    expect(PlatformAudioEnvelopeExtractor.kCacheAlgoVersion, 'vad512_pts1');
     expect(versionedKey, isNot(equals(legacyKey)));
     expect(versionedKey, isNot(equals(otherVersionKey)));
 
@@ -1068,6 +1068,7 @@ void main() {
         AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
         AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
         AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 3600000, durationMs: 25000),
       ];
 
       final okRes = await extractor.extractSpeechEnvelope(
@@ -1078,15 +1079,28 @@ void main() {
       expect(okRes.isOk, isTrue);
       final env = okRes.valueOrNull!;
       expect(env.isSparse, isTrue);
-      // Channel only probed once; once MissingPluginException is observed,
-      // remaining windows go directly to window-aware ffmpeg fallback.
-      expect(channelCalls, 1);
-      expect(fallbackRequests, hasLength(3));
+      // Once MissingPluginException is observed by an active worker, remaining
+      // queued windows skip the missing native channel and go directly to
+      // window-aware ffmpeg fallback (at most maxConcurrency=3 probes for 4
+      // windows).
+      expect(channelCalls, inInclusiveRange(1, 3));
+      expect(channelCalls, lessThan(primary.length));
+      expect(fallbackRequests, hasLength(4));
       expect(
         fallbackRequests.map((r) => (r.startMs, r.maxDurationMs)).toList(),
-        <(int, int)>[(700000, 25000), (1800000, 25000), (2900000, 25000)],
+        unorderedEquals(
+          <(int, int)>[
+            (700000, 25000),
+            (1800000, 25000),
+            (2900000, 25000),
+            (3600000, 25000),
+          ],
+        ),
       );
-      expect(env.probeWindows.first.startMs, 700000);
+      expect(
+        env.probeWindows.map((w) => w.startMs).toList(),
+        <int>[700000, 1800000, 2900000, 3600000],
+      );
       expect(env.speechSpans.first.startMs, 701000);
 
       // D9 guard: explicit audioTrackId/delayMs MUST NOT silently fall back to
@@ -1173,9 +1187,466 @@ void main() {
       );
       expect(res.isOk, isTrue);
       final joined = diag.join('\n');
-      expect(joined, contains('align_sparse_win idx=0 reqStartMs=60000 actualStartMs=60000 firstPosMs=60020 bytes=1280000 pcmDurMs=40000 openMs=140 decodeMs=310 tracks=2 spans=2 cov=0.55'));
+      expect(
+        joined,
+        matches(
+          RegExp(
+            r'align_sparse_win idx=0 reqStartMs=60000 actualStartMs=60000 '
+            r'firstPosMs=60020 bytes=1280000 pcmDurMs=40000 openMs=140 '
+            r'decodeMs=310 vadMs=\d+ tracks=2 spans=2 cov=0\.55',
+          ),
+        ),
+      );
       expect(joined, contains('align_sparse_win idx=1 reqStartMs=150000 actualStartMs=150000 firstPosMs=150020'));
       expect(joined, isNot(contains('sample.mkv')));
+    },
+  );
+
+  test(
+    'full-track extractSpeechEnvelope rebases speech spans and durationMs by native actualStartMs for edit-list/offset audio streams (#263)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          await File(outPath).writeAsBytes(Uint8List(64), flush: true);
+          return <String, Object?>{
+            'byteLength': 64,
+            'actualStartMs': 1779,
+            'firstTimePosMs': 1779,
+          };
+        }
+        return null;
+      });
+
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 2200, endMs: 5500),
+            AudioSpeechSpan(startMs: 18600, endMs: 21900),
+          ],
+          durationMs: 42000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(res.isOk, isTrue);
+      final env = res.valueOrNull!;
+      // AudioSpeechEnvelope.fromSpeechSpans aligns durationMs to 100ms frame grid.
+      expect(env.durationMs, 43800);
+      expect(env.speechSpans, hasLength(2));
+      expect(env.speechSpans[0].startMs, 3979);
+      expect(env.speechSpans[0].endMs, 7279);
+      expect(env.speechSpans[1].startMs, 20379);
+      expect(env.speechSpans[1].endMs, 23679);
+
+      // Re-reading from versioned disk cache preserves the rebased spans.
+      recordedCalls.clear();
+      final cachedRes = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(cachedRes.isOk, isTrue);
+      expect(recordedCalls, isEmpty);
+      expect(cachedRes.valueOrNull!.speechSpans[0].startMs, 3979);
+      expect(cachedRes.valueOrNull!.durationMs, 43800);
+    },
+  );
+
+  test(
+    'full-track actualStartMs rebase preserves isNeuralVad=false for non-neural custom VAD (spans and levels-only) (#263)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          await File(outPath).writeAsBytes(Uint8List(64), flush: true);
+          return <String, Object?>{
+            'byteLength': 64,
+            'actualStartMs': 1800,
+          };
+        }
+        return null;
+      });
+
+      // Case 1: non-neural custom VAD with spans must keep isNeuralVad=false.
+      final cache1 = await tempDir.createTemp('non_neural_spans_');
+      final extSpans = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: cache1,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 1000, endMs: 3000),
+          ],
+          durationMs: 10000,
+          frameMs: frameMs,
+          isNeuralVad: false,
+        ),
+      );
+      final resSpans = await extSpans.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(resSpans.isOk, isTrue);
+      expect(resSpans.valueOrNull!.isNeuralVad, isFalse);
+      expect(resSpans.valueOrNull!.speechSpans.single.startMs, 2800);
+      expect(resSpans.valueOrNull!.speechSpans.single.endMs, 4800);
+
+      // Case 2: non-neural custom VAD with levels-only (no spans) must pad
+      // leading zero frames and keep isNeuralVad=false.
+      final cache2 = await tempDir.createTemp('non_neural_levels_');
+      final rawLevels = Uint8List.fromList(<int>[0, 200, 210, 0, 180]);
+      final extLevels = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: cache2,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope(
+          frameMs: frameMs,
+          levels: rawLevels,
+          isNeuralVad: false,
+        ),
+      );
+      final resLevels = await extLevels.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(resLevels.isOk, isTrue);
+      final envLevels = resLevels.valueOrNull!;
+      expect(envLevels.isNeuralVad, isFalse);
+      expect(envLevels.speechSpans, isEmpty);
+      expect(envLevels.levels.length, 18 + rawLevels.length);
+      expect(envLevels.levels.sublist(0, 18), everyElement(0));
+      expect(envLevels.levels.sublist(18), orderedEquals(rawLevels));
+    },
+  );
+
+  test(
+    'sparse bounded 2-way worker pool overlaps 2 windows concurrently and preserves deterministic window ordering on out-of-order completion (#263)',
+    () async {
+      var inFlight = 0;
+      var maxInFlight = 0;
+      final twoConcurrent = Completer<void>();
+      final releaseWin0 = Completer<void>();
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          if (inFlight >= 2 && !twoConcurrent.isCompleted) {
+            twoConcurrent.complete();
+          }
+          try {
+            if (startMs == 700000) {
+              // Hold window 0 until window 1 has finished decoding so window 1
+              // completes out of order before window 0.
+              await twoConcurrent.future;
+              await releaseWin0.future;
+            } else if (startMs == 1800000) {
+              await twoConcurrent.future;
+            }
+            await File(outPath).writeAsBytes(Uint8List(80000), flush: true);
+            return <String, Object?>{
+              'byteLength': 800000,
+              'actualStartMs': startMs,
+            };
+          } finally {
+            inFlight--;
+            if (startMs == 1800000 && !releaseWin0.isCompleted) {
+              releaseWin0.complete();
+            }
+          }
+        }
+        return null;
+      });
+
+      final progressFractions = <double>[];
+      final extractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: tempDir,
+        sparseMaxConcurrencyOverride: 2,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 1000, endMs: 9000),
+          ],
+          durationMs: 25000,
+          frameMs: frameMs,
+          isNeuralVad: true,
+        ),
+      );
+
+      final res = await extractor.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        probeWindows: const <AudioProbeWindow>[
+          AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+          AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+          AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+        ],
+        onProgress: (p) => progressFractions.add(p.fraction),
+      );
+
+      expect(res.isOk, isTrue);
+      expect(maxInFlight, 2);
+      final env = res.valueOrNull!;
+      expect(
+        env.probeWindows.map((w) => w.startMs).toList(),
+        <int>[700000, 1800000, 2900000],
+      );
+      expect(
+        env.speechSpans.map((s) => s.startMs).toList(),
+        <int>[701000, 1801000, 2901000],
+      );
+      for (var i = 1; i < progressFractions.length; i++) {
+        expect(
+          progressFractions[i],
+          greaterThanOrEqualTo(progressFractions[i - 1]),
+        );
+      }
+      expect(progressFractions.last, 1.0);
+    },
+  );
+
+  test(
+    'sparse bounded 2-way worker pool cancels in-flight sibling extraction on error or parent CancelToken with zero uncaught Zone errors (#263)',
+    () async {
+      // Case A: worker 0 fails with NO_AUDIO_STREAM while worker 1 is active.
+      final cancelledIds = <String>[];
+      final activeDecodeCompleters = <String, Completer<Map<String, Object?>>>{};
+      final twoStarted = Completer<void>();
+      var startedCount = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        if (call.method == 'cancelExtraction') {
+          final id = args['extractionId'] as String? ?? '';
+          cancelledIds.add(id);
+          final pending = activeDecodeCompleters.remove(id);
+          if (pending != null && !pending.isCompleted) {
+            pending.completeError(
+              PlatformException(code: 'CANCELLED', message: 'cancelled'),
+            );
+          }
+          return null;
+        }
+        if (call.method == 'extractPcm16ToFile') {
+          final id = args['extractionId']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          startedCount++;
+          if (startedCount >= 2 && !twoStarted.isCompleted) {
+            twoStarted.complete();
+          }
+          if (startMs == 700000) {
+            await twoStarted.future;
+            throw PlatformException(code: 'NO_AUDIO_STREAM', message: 'none');
+          }
+          final c = Completer<Map<String, Object?>>();
+          activeDecodeCompleters[id] = c;
+          return c.future;
+        }
+        return null;
+      });
+
+      final unhandledErrors = <Object>[];
+      Result<AudioSpeechEnvelope, EchoError>? errRes;
+      await runZonedGuarded(
+        () async {
+          final extractor = PlatformAudioEnvelopeExtractor(
+            channel: channel,
+            cacheDirectory: tempDir,
+            sparseMaxConcurrencyOverride: 2,
+          );
+          errRes = await extractor.extractSpeechEnvelope(
+            sourceUri: fakeMedia.path,
+            probeWindows: const <AudioProbeWindow>[
+              AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+              AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+            ],
+          );
+        },
+        (error, _) => unhandledErrors.add(error),
+      );
+
+      expect(unhandledErrors, isEmpty);
+      expect(errRes, isNotNull);
+      expect(errRes!.isErr, isTrue);
+      expect(errRes!.errorOrNull!.code, EchoErrorCode.notFound);
+      expect(cancelledIds, hasLength(1));
+
+      // Case B: parent CancelToken cancels BOTH in-flight workers.
+      cancelledIds.clear();
+      activeDecodeCompleters.clear();
+      final bothInFlight = Completer<void>();
+      var caseBStarted = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        final args = (call.arguments as Map).cast<String, Object?>();
+        if (call.method == 'cancelExtraction') {
+          final id = args['extractionId'] as String? ?? '';
+          cancelledIds.add(id);
+          final pending = activeDecodeCompleters.remove(id);
+          if (pending != null && !pending.isCompleted) {
+            pending.completeError(
+              PlatformException(code: 'CANCELLED', message: 'cancelled'),
+            );
+          }
+          return null;
+        }
+        if (call.method == 'extractPcm16ToFile') {
+          final id = args['extractionId']! as String;
+          caseBStarted++;
+          final c = Completer<Map<String, Object?>>();
+          activeDecodeCompleters[id] = c;
+          if (caseBStarted >= 2 && !bothInFlight.isCompleted) {
+            bothInFlight.complete();
+          }
+          return c.future;
+        }
+        return null;
+      });
+
+      final cancelToken = CancelToken();
+      Result<AudioSpeechEnvelope, EchoError>? cancelRes;
+      await runZonedGuarded(
+        () async {
+          final extractor = PlatformAudioEnvelopeExtractor(
+            channel: channel,
+            cacheDirectory: tempDir,
+            sparseMaxConcurrencyOverride: 2,
+          );
+          final future = extractor.extractSpeechEnvelope(
+            sourceUri: fakeMedia.path,
+            probeWindows: const <AudioProbeWindow>[
+              AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+              AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+              AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+            ],
+            cancelToken: cancelToken,
+          );
+          await bothInFlight.future;
+          cancelToken.cancel('user-cancelled');
+          cancelRes = await future;
+        },
+        (error, _) => unhandledErrors.add(error),
+      );
+
+      expect(unhandledErrors, isEmpty);
+      expect(cancelRes, isNotNull);
+      expect(cancelRes!.isErr, isTrue);
+      expect(cancelRes!.errorOrNull!.code, EchoErrorCode.cancelled);
+      expect(cancelledIds.toSet(), hasLength(2));
+    },
+  );
+
+  test(
+    'sparse extraction keeps managed SMB loopback proxy serialized at concurrency=1 while allowing 2-way concurrency on direct HTTP Range (#263)',
+    () async {
+      var inFlight = 0;
+      var maxInFlight = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          final startMs = (args['startMs'] as num?)?.toInt() ?? 0;
+          inFlight++;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await File(outPath).writeAsBytes(Uint8List(80000), flush: true);
+          inFlight--;
+          return <String, Object?>{
+            'byteLength': 800000,
+            'actualStartMs': startMs,
+          };
+        }
+        return null;
+      });
+
+      const windows = <AudioProbeWindow>[
+        AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+      ];
+      Future<AudioSpeechEnvelope> fakeVad({
+        required String pcmPath,
+        required int frameMs,
+        CancelToken? cancelToken,
+      }) async =>
+          AudioSpeechEnvelope.fromSpeechSpans(
+            const <AudioSpeechSpan>[
+              AudioSpeechSpan(startMs: 1000, endMs: 9000),
+            ],
+            durationMs: 25000,
+            frameMs: frameMs,
+            isNeuralVad: true,
+          );
+
+      // 1. Managed SMB loopback proxy MUST stay serialized (maxInFlight == 1).
+      final smbExtractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: await tempDir.createTemp('smb_serial_'),
+        vadRunner: fakeVad,
+        loopbackUriRefresher: (uri, {bool forceRebind = false}) async => uri,
+      );
+      final smbRes = await smbExtractor.extractSpeechEnvelope(
+        sourceUri:
+            'http://127.0.0.1:51001/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/42/ep1.mkv',
+        probeWindows: windows,
+      );
+      expect(smbRes.isOk, isTrue);
+      expect(maxInFlight, 1);
+
+      // 2. Direct HTTP/WebDAV Range server uses bounded concurrency (2-way on
+      // 2-3 cores, 3-way on 4+ cores).
+      inFlight = 0;
+      maxInFlight = 0;
+      final httpExtractor = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: await tempDir.createTemp('http_parallel_'),
+        vadRunner: fakeVad,
+      );
+      final httpRes = await httpExtractor.extractSpeechEnvelope(
+        sourceUri: 'http://198.51.100.10:8080/media/ep1.mp4',
+        probeWindows: windows,
+      );
+      expect(httpRes.isOk, isTrue);
+      final expectedHttpConcurrency = Platform.numberOfProcessors >= 4
+          ? 3
+          : (Platform.numberOfProcessors >= 2 ? 2 : 1);
+      expect(maxInFlight, expectedHttpConcurrency);
     },
   );
 }

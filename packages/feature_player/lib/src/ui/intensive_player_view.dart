@@ -92,6 +92,8 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
 class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
   final GlobalKey _clipperHostKey = GlobalKey(debugLabel: 'clipper_panel_host');
+  final Set<ValueNotifier<PlayerLaunchRequest>> _modalRequestNotifiers =
+      <ValueNotifier<PlayerLaunchRequest>>{};
   late _ClipperPanelHost _clipperPanelHost;
   int _snapshotLoadGeneration = 0;
 
@@ -110,18 +112,38 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   @override
   void didUpdateWidget(covariant IntensivePlayerView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.request.mediaId != widget.request.mediaId ||
-        oldWidget.request.sourceUri != widget.request.sourceUri) {
-      ++_snapshotLoadGeneration;
-    }
     if (oldWidget.request != widget.request) {
       _clipperPanelHost = _ClipperPanelHost(
         key: _clipperHostKey,
         request: widget.request,
       );
+      // Invalidate any in-flight subtitle snapshot reload started against the
+      // previous request/controller (including same-media SMB proxy rebinds
+      // where the old autoDispose controller is disposed while this view stays
+      // mounted under its stable key).
+      _snapshotLoadGeneration++;
+      if (_modalRequestNotifiers.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final latest = widget.request;
+          for (final notifier
+              in List<ValueNotifier<PlayerLaunchRequest>>.of(
+                _modalRequestNotifiers,
+              )) {
+            notifier.value = latest;
+          }
+        });
+      }
     }
   }
 
+  IntensivePlayerController? _liveControllerForMedia(String mediaId) {
+    if (!mounted || widget.request.mediaId != mediaId) return null;
+    final liveController = ref.read(
+      intensivePlayerControllerProvider(widget.request).notifier,
+    );
+    return liveController.mounted ? liveController : null;
+  }
   @override
   void dispose() {
     _shortcutFocusNode.dispose();
@@ -139,9 +161,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   Future<void> _openSentenceStudy(PlayerUiState uiState) async {
     final cue = uiState.activeCue;
     if (cue == null) return;
-    final controller = ref.read(
-      intensivePlayerControllerProvider(widget.request).notifier,
-    );
+    final originMediaId = uiState.launchRequest.mediaId;
     final activeRevision = ref.read(
       playerSubtitleRevisionProvider(uiState.launchRequest),
     );
@@ -152,7 +172,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       maxHeightFactor: 0.88,
       builder: (_) => SentenceStudySheet(
         cue: cue,
-        mediaId: uiState.launchRequest.mediaId,
+        mediaId: originMediaId,
         languageCode: originLibraryId.value,
         libraryId: originLibraryId,
         sourceScheme: uiState.launchRequest.sourceScheme,
@@ -162,9 +182,21 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         isPrimaryLanguageMismatch:
             uiState.launchRequest.isPrimaryLanguageMismatch,
         subtitleRevision: activeRevision,
-        onToggleShadowRecording: controller.toggleShadowRecording,
-        onPlaySelfRecording: controller.playSelfRecordingForShadowComparison,
-        onResumeEcho: controller.resumeAfterEchoPause,
+        onToggleShadowRecording: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.toggleShadowRecording();
+        },
+        onPlaySelfRecording: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.playSelfRecordingForShadowComparison();
+        },
+        onResumeEcho: () async {
+          final live = _liveControllerForMedia(originMediaId);
+          if (live == null) return;
+          await live.resumeAfterEchoPause();
+        },
       ),
     );
   }
@@ -187,22 +219,18 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   }
 
   Future<void> _applyAlignedTrack(
-    IntensivePlayerController controller,
-    PlayerLaunchRequest currentRequest,
     AlignedSubtitleTrack aligned,
   ) async {
-    if (!mounted) return;
+    if (!mounted || widget.request.mediaId != aligned.mediaId) return;
     final gen = ++_snapshotLoadGeneration;
     final snapshotPort = ref.read(playerSubtitleSnapshotPortProvider);
     final libraryId = ref.read(playerActiveLibraryIdProvider);
     final cefrLevel = ref.read(activeCefrLevelProvider).label;
-    final latestRequest =
-        ref.read(intensivePlayerControllerProvider(widget.request)).launchRequest;
 
     if (snapshotPort != null) {
       final snapRes = await snapshotPort.loadEffectiveSnapshot(
         libraryId,
-        latestRequest.mediaId,
+        aligned.mediaId,
         cefrLevel: cefrLevel,
       );
       if (!mounted || gen != _snapshotLoadGeneration) return;
@@ -210,8 +238,13 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         _showSnack(snapRes.errorOrNull!.message, tone: EchoToastTone.error);
         return;
       }
+      final liveController = _liveControllerForMedia(aligned.mediaId);
+      if (liveController == null) return;
+      final latestRequest = ref
+          .read(intensivePlayerControllerProvider(widget.request))
+          .launchRequest;
       final snap = snapRes.valueOrNull!;
-      controller.updateCues(
+      liveController.updateCues(
         PlayerLaunchRequest(
           mediaId: latestRequest.mediaId,
           title: latestRequest.title,
@@ -251,12 +284,17 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       return;
     }
 
+    final liveController = _liveControllerForMedia(aligned.mediaId);
+    if (liveController == null) return;
+    final latestRequest = ref
+        .read(intensivePlayerControllerProvider(widget.request))
+        .launchRequest;
     final res = segmentAndMatchAlignedTrack(
       aligned: aligned,
       libraryId: libraryId,
       cefrLevel: cefrLevel,
     );
-    controller.updateCues(
+    liveController.updateCues(
       PlayerLaunchRequest(
         mediaId: latestRequest.mediaId,
         title: latestRequest.title,
@@ -306,45 +344,69 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         ref.read(playerExternalTrackUpdateProvider.notifier);
     final hostOnTrackUpdated = widget.onTrackUpdated;
 
-    await showEchoModal<void>(
-      context: context,
-      maxWidth: 480,
-      maxHeightFactor: 0.90,
-      builder: (_) => UnifiedTrackManagerHost(
-        mediaId: currentRequest.mediaId,
-        title: currentRequest.title,
-        sourceScheme: currentRequest.sourceScheme,
-        sourceUri: currentRequest.sourceUri,
-        httpHeaders: currentRequest.httpHeaders,
-        repository: repo,
-        pickLocalSubtitle: picker,
-        audioController: controller.audioTrackController,
-        isSeriesEpisode: currentRequest.isSeriesEpisode,
-        onTrackUpdated: (aligned) {
-          if (mounted) {
-            unawaited(_applyAlignedTrack(controller, currentRequest, aligned));
-          } else {
-            // Player view remounted (e.g., SMB loopback proxy rebind) while
-            // this modal remained open: forward to the live player instance.
-            if (externalTrackNotifier.mounted) {
-              final nextSeq = (externalTrackNotifier.state?.seq ?? 0) + 1;
-              externalTrackNotifier.state = (
-                mediaId: aligned.mediaId,
-                track: aligned,
-                seq: nextSeq,
-              );
-            }
-            hostOnTrackUpdated?.call(aligned);
-          }
-        },
-      ),
-    );
+    final modalRequestNotifier =
+        ValueNotifier<PlayerLaunchRequest>(currentRequest);
+    _modalRequestNotifiers.add(modalRequestNotifier);
+    try {
+      await showEchoModal<void>(
+        context: context,
+        maxWidth: 480,
+        maxHeightFactor: 0.90,
+        builder: (_) => ValueListenableBuilder<PlayerLaunchRequest>(
+          valueListenable: modalRequestNotifier,
+          builder: (_, activeReq, __) {
+            final sameMedia = activeReq.mediaId == currentRequest.mediaId;
+            final effectiveReq = sameMedia ? activeReq : currentRequest;
+            final liveController =
+                _liveControllerForMedia(currentRequest.mediaId);
+            return UnifiedTrackManagerHost(
+              mediaId: currentRequest.mediaId,
+              title: effectiveReq.title,
+              sourceScheme: effectiveReq.sourceScheme,
+              sourceUri: effectiveReq.sourceUri,
+              httpHeaders: effectiveReq.httpHeaders,
+              repository: repo,
+              pickLocalSubtitle: picker,
+              audioController: liveController?.audioTrackController ??
+                  controller.audioTrackController,
+              isSeriesEpisode: effectiveReq.isSeriesEpisode,
+              onTrackUpdated: (aligned) {
+                if (mounted) {
+                  if (widget.request.mediaId == aligned.mediaId) {
+                    unawaited(_applyAlignedTrack(aligned));
+                  } else {
+                    // Active media changed while this modal stayed open: avoid
+                    // clobbering the new media's cues, but still notify host.
+                    hostOnTrackUpdated?.call(aligned);
+                  }
+                } else {
+                  // Player view remounted (e.g., SMB loopback proxy rebind)
+                  // while this modal remained open: forward to live player.
+                  if (externalTrackNotifier.mounted) {
+                    final nextSeq = (externalTrackNotifier.state?.seq ?? 0) + 1;
+                    externalTrackNotifier.state = (
+                      mediaId: aligned.mediaId,
+                      track: aligned,
+                      seq: nextSeq,
+                    );
+                  }
+                  hostOnTrackUpdated?.call(aligned);
+                }
+              },
+            );
+          },
+        ),
+      );
+    } finally {
+      _modalRequestNotifiers.remove(modalRequestNotifier);
+      modalRequestNotifier.dispose();
+    }
   }
 
   Future<void> _openSkipIntroOutroDialog(
-    IntensivePlayerController controller,
     PlayerUiState uiState,
   ) async {
+    final originMediaId = uiState.launchRequest.mediaId;
     await showSkipIntroOutroDialog(
       context: context,
       initialConfig: uiState.skipConfig,
@@ -362,8 +424,10 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           .inMilliseconds,
       isSeriesEpisode: uiState.launchRequest.isSeriesEpisode,
       onSaveCurrentEpisode: (cfg) {
+        final live = _liveControllerForMedia(originMediaId);
+        if (live == null) return;
         unawaited(
-          controller.updateSkipConfig(cfg).then((res) {
+          live.updateSkipConfig(cfg).then((res) {
             final err = res.errorOrNull;
             if (err != null && mounted) {
               showEchoToast(context, err.message, isError: true);
@@ -372,7 +436,20 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         );
       },
       onApplyToSeries: uiState.launchRequest.isSeriesEpisode
-          ? controller.applySkipConfigToSeries
+          ? (cfg) {
+              final live = _liveControllerForMedia(originMediaId);
+              if (live == null) {
+                return Future<Result<int, EchoError>>.value(
+                  const Err<int, EchoError>(
+                    EchoError(
+                      code: EchoErrorCode.staleTarget,
+                      message: '播放会话已切换，请重新打开设置',
+                    ),
+                  ),
+                );
+              }
+              return live.applySkipConfigToSeries(cfg);
+            }
           : null,
     );
   }
@@ -434,7 +511,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       (prev, next) {
         if (next == null || next.seq == prev?.seq) return;
         if (next.mediaId != widget.request.mediaId) return;
-        unawaited(_applyAlignedTrack(controller, uiState.launchRequest, next.track));
+        unawaited(_applyAlignedTrack(next.track));
       },
     );
 
@@ -504,7 +581,7 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                 title: uiState.launchRequest.title,
                 skipConfig: uiState.skipConfig,
                 onOpenSkipIntroOutro: () =>
-                    _openSkipIntroOutroDialog(controller, uiState),
+                    _openSkipIntroOutroDialog(uiState),
                 onBack: widget.onBack,
                 episodeCountLabel: uiState.launchRequest.canSelectEpisodes
                     ? '${uiState.launchRequest.currentEpisodeIndex1Based}/${uiState.launchRequest.seriesEpisodes.length}'
@@ -770,9 +847,7 @@ class _ClipperPanelHost extends ConsumerWidget {
       totalDurationMs: duration.inMilliseconds,
       onClose: controller.toggleClipperExpanded,
       onClipRangeChanged: controller.updateClipSelection,
-      onPreviewSeek: (positionMs) {
-        unawaited(controller.previewClipSeek(positionMs));
-      },
+      onPreviewSeekWithResult: controller.previewClipSeek,
     );
   }
 }
@@ -1657,7 +1732,14 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
     super.didUpdateWidget(oldWidget);
     final nextReq = widget.controllerRequest ?? widget.uiState.launchRequest;
     if (_liveRequestNotifier.value != nextReq) {
-      _liveRequestNotifier.value = nextReq;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final latestReq =
+            widget.controllerRequest ?? widget.uiState.launchRequest;
+        if (_liveRequestNotifier.value != latestReq) {
+          _liveRequestNotifier.value = latestReq;
+        }
+      });
     }
     final nextErr = widget.uiState.playback.errorMessage;
     if (nextErr != oldWidget.uiState.playback.errorMessage) {

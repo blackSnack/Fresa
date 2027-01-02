@@ -9,6 +9,7 @@ import 'package:engine_library/engine_library.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'database_connection_pool.dart';
+import 'secondary_timeline_alignment.dart';
 import 'sqlite_asset_ledger_helpers.dart';
 import 'sqlite_error_mapper.dart';
 import 'sqlite_subtitle_snapshot_adapter.dart';
@@ -601,23 +602,29 @@ final class SqliteSubtitleRepositoryAdapter implements SubtitleRepository {
               : rawPrimaryCues;
           final secondaryCues =
               await _readCuePayloadTx(db, secondary.fileBlobHash);
-          final est = DualTrackAligner.estimateRelativeOffsetMs(
-            primary: primaryCues,
-            secondary: secondaryCues,
+          final resolved = resolveSecondaryTrackAlignment(
+            rawPrimaryCues: rawPrimaryCues,
+            mappedPrimaryCues: primaryCues,
+            primaryOffsetMs: primary.offsetMs,
+            primaryMap: primaryMap,
+            secondaryCues: secondaryCues,
           );
-          final absoluteSecondaryOffset = primary.offsetMs + est.offsetMs;
           final now = DateTime.now().toUtc().millisecondsSinceEpoch;
           await (db.update(db.studySubtitleBindings)
                 ..where((t) => t.id.equals(secondary!.id)))
               .write(
             StudySubtitleBindingsCompanion(
-              offsetMs: Value(absoluteSecondaryOffset),
-              timelineMapJson: const Value(null),
+              offsetMs: Value(resolved.offsetMs),
+              timelineMapJson: Value(
+                resolved.timelineMap == null
+                    ? null
+                    : jsonEncode(resolved.timelineMap!.toJson()),
+              ),
               updatedAt: Value(now),
             ),
           );
           await _rebuildFtsTx(db, mediaId);
-          return absoluteSecondaryOffset;
+          return resolved.appliedOffsetMs;
         }),
       );
       final trackRes = await loadAlignedTrack(mediaId);

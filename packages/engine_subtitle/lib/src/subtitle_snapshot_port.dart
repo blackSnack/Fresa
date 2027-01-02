@@ -179,14 +179,19 @@ final class EffectiveSubtitleSnapshot {
     this.primaryOffsetMs = 0,
     this.primarySegmentCount = 1,
     this.primaryScale = 1.0,
+    List<ParsedSubtitleCue> primaryRawCues = const <ParsedSubtitleCue>[],
     this.secondaryBindingId,
     this.secondaryLanguageCode,
     this.secondaryOriginType,
     this.secondaryOffsetMs = 0,
     this.secondarySegmentCount = 1,
     this.secondaryScale = 1.0,
+    List<ParsedSubtitleCue> secondaryRawCues = const <ParsedSubtitleCue>[],
   })  : cues = List<EffectiveSubtitleCue>.unmodifiable(cues),
-        alignedCues = List<ParsedSubtitleCue>.unmodifiable(alignedCues);
+        alignedCues = List<ParsedSubtitleCue>.unmodifiable(alignedCues),
+        primaryRawCues = List<ParsedSubtitleCue>.unmodifiable(primaryRawCues),
+        secondaryRawCues =
+            List<ParsedSubtitleCue>.unmodifiable(secondaryRawCues);
 
   final StudyLibraryId libraryId;
   final String mediaId;
@@ -204,6 +209,7 @@ final class EffectiveSubtitleSnapshot {
   final int primaryOffsetMs;
   final int primarySegmentCount;
   final double primaryScale;
+  final List<ParsedSubtitleCue> primaryRawCues;
 
   final String? secondaryBindingId;
   final String? secondaryLanguageCode;
@@ -211,6 +217,7 @@ final class EffectiveSubtitleSnapshot {
   final int secondaryOffsetMs;
   final int secondarySegmentCount;
   final double secondaryScale;
+  final List<ParsedSubtitleCue> secondaryRawCues;
 
   final SubtitleLanguageMatchStatus primaryLanguageMatchStatus;
 
@@ -245,12 +252,14 @@ final class EffectiveSubtitleSnapshot {
         primaryOffsetMs: primaryOffsetMs,
         primarySegmentCount: primarySegmentCount,
         primaryScale: primaryScale,
+        primaryRawCues: primaryRawCues,
         secondaryBindingId: secondaryBindingId,
         secondaryLanguageCode: secondaryLanguageCode,
         secondaryOriginType: secondaryOriginType,
         secondaryOffsetMs: secondaryOffsetMs,
         secondarySegmentCount: secondarySegmentCount,
         secondaryScale: secondaryScale,
+        secondaryRawCues: secondaryRawCues,
       );
 
   static String _slotLabel({
@@ -515,11 +524,13 @@ EffectiveSubtitleSnapshot buildEffectiveSubtitleSnapshot({
     primaryOffsetMs: primary?.offsetMs ?? 0,
     primarySegmentCount: primary?.timelineMap?.segments.length ?? 1,
     primaryScale: primary?.timelineMap?.scale ?? 1.0,
+    primaryRawCues: primary?.rawCues ?? const <ParsedSubtitleCue>[],
     secondaryBindingId: secondary?.bindingId,
     secondaryLanguageCode: secondary?.languageCode,
     secondaryOriginType: secondary?.originType,
     secondaryOffsetMs: secondary?.offsetMs ?? 0,
     secondarySegmentCount: secondary?.timelineMap?.segments.length ?? 1,
     secondaryScale: secondary?.timelineMap?.scale ?? 1.0,
+    secondaryRawCues: secondary?.rawCues ?? const <ParsedSubtitleCue>[],
   );
 }

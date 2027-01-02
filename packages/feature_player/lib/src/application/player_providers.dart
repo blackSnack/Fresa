@@ -1508,6 +1508,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         engine.currentState.errorMessage == null) {
       await engine.play();
     }
+    if (!_disposed) {
+      final latest = engine.currentState;
+      final sameSource = latest.sourceUri == null ||
+          latest.sourceUri == state.launchRequest.playableUri;
+      if (sameSource &&
+          (latest.isPlaying != state.playback.isPlaying ||
+              latest.position != state.playback.position)) {
+        _onPlaybackState(latest);
+      }
+    }
   }
 
   static final Expando<int> _latestEngineOwnerToken = Expando<int>();
@@ -1986,12 +1996,18 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       } else {
         await _playClipPreview();
       }
-      return;
-    }
-    if (state.playback.isPlaying) {
+    } else if (state.playback.isPlaying) {
       await engine.pause();
     } else {
       await engine.play();
+    }
+    if (!_disposed) {
+      final latest = engine.currentState;
+      final sameSource = latest.sourceUri == null ||
+          latest.sourceUri == state.launchRequest.playableUri;
+      if (sameSource && latest.isPlaying != state.playback.isPlaying) {
+        _onPlaybackState(latest);
+      }
     }
   }
 
@@ -2021,16 +2037,40 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
   /// Scrubs the preview to an absolute media time inside the clip (no play).
   /// Uses a latest-wins sequence guard so rapid handle reversals never let a
   /// stale pause/seek overwrite a newer handle position (#341).
-  Future<void> previewClipSeek(int positionMs) async {
-    if (!state.isClipperExpanded) return;
+  Future<Result<void, EchoError>> previewClipSeek(int positionMs) async {
+    if (_disposed || !state.isClipperExpanded) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'clipper preview seek ignored while inactive',
+        ),
+      );
+    }
     final seq = ++_previewSeekSeq;
     if (state.playback.isPlaying) {
-      await engine.pause();
+      final pauseRes = await engine.pause();
       if (_disposed || !state.isClipperExpanded || seq != _previewSeekSeq) {
-        return;
+        return const Err<void, EchoError>(
+          EchoError(
+            code: EchoErrorCode.cancelled,
+            message: 'clipper preview seek superseded',
+          ),
+        );
+      }
+      if (pauseRes.isErr) {
+        return pauseRes;
       }
     }
-    await engine.seek(Duration(milliseconds: positionMs));
+    final seekRes = await engine.seek(Duration(milliseconds: positionMs));
+    if (_disposed || !state.isClipperExpanded || seq != _previewSeekSeq) {
+      return const Err<void, EchoError>(
+        EchoError(
+          code: EchoErrorCode.cancelled,
+          message: 'clipper preview seek superseded',
+        ),
+      );
+    }
+    return seekRes;
   }
 
   bool get _hasActiveShadowComparison {
