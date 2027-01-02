@@ -148,6 +148,7 @@ final class PlatformAudioEnvelopeExtractor
     FfmpegPcm16Fallback? ffmpegFallback,
     LoopbackUriRefresher? loopbackUriRefresher,
     this.onDiagnostic,
+    this.vadNumThreadsOverride,
     Duration nativeCallTimeout = const Duration(minutes: 15),
     Duration cancelGraceTimeout = const Duration(seconds: 3),
   })  : _channel =
@@ -163,9 +164,9 @@ final class PlatformAudioEnvelopeExtractor
 
   /// Explicit algorithm compatibility version embedded in both the disk cache
   /// filename hash and JSON payload so stale spans produced by pre-#278
-  /// unversioned 16384-sample Silero VAD caches naturally miss.
-  static const String kCacheAlgoVersion = 'vad512';
-  static const String kSparseCacheAlgoVersion = 'vad512_sparse_v1';
+  /// unversioned caches or pre-#263 zero-PTS-assumed caches naturally miss.
+  static const String kCacheAlgoVersion = 'vad512_pts1';
+  static const String kSparseCacheAlgoVersion = 'vad512_sparse_v2';
 
   final MethodChannel _channel;
   final SecurityBookmarkService? _bookmarkService;
@@ -175,6 +176,7 @@ final class PlatformAudioEnvelopeExtractor
   final FfmpegPcm16Fallback? _ffmpegFallback;
   final LoopbackUriRefresher? _loopbackUriRefresher;
   final void Function(String event)? onDiagnostic;
+  final int? vadNumThreadsOverride;
   final Duration _nativeCallTimeout;
   final Duration _cancelGraceTimeout;
   static int _seq = 0;
@@ -576,6 +578,8 @@ final class PlatformAudioEnvelopeExtractor
       required int decodedBytes,
     }) async {
       try {
+        final vadSw = Stopwatch()..start();
+        SileroVadStageTimings? vadStages;
         final AudioSpeechEnvelope localEnv;
         if (customVad != null) {
           localEnv = await customVad(
@@ -592,8 +596,11 @@ final class PlatformAudioEnvelopeExtractor
             frameMs: frameMs,
             cancelToken: cancelToken,
             maxShards: 1,
+            numThreadsOverride: vadNumThreadsOverride,
+            onStageTimings: (t) => vadStages = t,
           );
         }
+        vadSw.stop();
         final decodedDurMs = decodedBytes > 0
             ? ((decodedBytes / 2.0) * 1000.0 / 16000.0).round()
             : fallbackDurationMs;
@@ -613,11 +620,17 @@ final class PlatformAudioEnvelopeExtractor
           speechSpans: shiftedSpans,
           isNeuralVad: localEnv.isNeuralVad || localEnv.speechSpans.isNotEmpty,
         );
+        final stageStr = vadStages == null
+            ? ''
+            : ' vadInitMs=${vadStages!.initMs} vadCreateMs=${vadStages!.createMs}'
+                ' vadInferMs=${vadStages!.inferMs} vadFreeMs=${vadStages!.freeMs}';
         _emitDiag(
           'align_sparse_win idx=$windowIndex reqStartMs=$requestedStartMs '
           'actualStartMs=$actualStartMs firstPosMs=$firstTimePosMs '
           'bytes=$decodedBytes pcmDurMs=$winDurationMs '
-          'openMs=$openMs decodeMs=$decodeMs tracks=$audioTrackCount '
+          'openMs=$openMs decodeMs=$decodeMs vadMs=${vadSw.elapsedMilliseconds}'
+          '$stageStr '
+          'tracks=$audioTrackCount '
           'spans=${shiftedSpans.length} '
           'cov=${window.speechCoverageRatio.toStringAsFixed(2)}',
         );
@@ -1171,6 +1184,7 @@ final class PlatformAudioEnvelopeExtractor
         );
         var pcmReady = false;
         var decodedBytes = 0;
+        var fullActualStartMs = 0;
         final pcmSw = Stopwatch()..start();
         final maxAttempts =
             (isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null)
@@ -1199,6 +1213,8 @@ final class PlatformAudioEnvelopeExtractor
               cancelToken: cancelToken,
             );
             decodedBytes = (pcmRes?['byteLength'] as num?)?.toInt() ?? 0;
+            fullActualStartMs = (pcmRes?['actualStartMs'] as num?)?.toInt() ?? 0;
+            if (fullActualStartMs < 0) fullActualStartMs = 0;
             pcmReady = tempPcm.existsSync() && decodedBytes > 0;
             if (pcmReady) {
               lastNativeError = null;
@@ -1248,6 +1264,7 @@ final class PlatformAudioEnvelopeExtractor
         pcmSw.stop();
         _emitDiag(
           'align_pcm_done ok=$pcmReady bytes=$decodedBytes '
+          'actualStartMs=$fullActualStartMs '
           'elapsedMs=${pcmSw.elapsedMilliseconds} '
           'errCode=${lastNativeError?.code.name ?? 'none'}',
         );
@@ -1297,9 +1314,9 @@ final class PlatformAudioEnvelopeExtractor
           try {
             final vadSw = Stopwatch()..start();
             final customVad = _vadRunner;
-            final AudioSpeechEnvelope env;
+            final AudioSpeechEnvelope rawEnv;
             if (customVad != null) {
-              env = await customVad(
+              rawEnv = await customVad(
                 pcmPath: tempPcm.path,
                 frameMs: frameMs,
                 cancelToken: cancelToken,
@@ -1308,7 +1325,7 @@ final class PlatformAudioEnvelopeExtractor
               final modelFile = await _vadModelLoader(
                 modelCacheDir: cacheDir,
               );
-              env = await runSileroVadOnPcm16File(
+              rawEnv = await runSileroVadOnPcm16File(
                 pcmPath: tempPcm.path,
                 modelPath: modelFile.path,
                 isWindows: Platform.isWindows,
@@ -1317,6 +1334,45 @@ final class PlatformAudioEnvelopeExtractor
                 cancelToken: cancelToken,
                 maxShards: Platform.isIOS ? 2 : null,
               );
+            }
+            // Rebase full-track envelope by native `actualStartMs` when the
+            // audio stream starts after video t=0 (e.g. MP4 elst edit lists or
+            // MKV audio track delay offsets) so timestamps stay on the exact
+            // player `time-pos` timeline while preserving `isNeuralVad` and
+            // levels-only custom VAD envelopes (#263).
+            final AudioSpeechEnvelope env;
+            if (fullActualStartMs > 0 && rawEnv.speechSpans.isNotEmpty) {
+              final rebasedSpans = rawEnv.speechSpans
+                  .map(
+                    (s) => AudioSpeechSpan(
+                      startMs: fullActualStartMs + s.startMs,
+                      endMs: fullActualStartMs + s.endMs,
+                    ),
+                  )
+                  .toList(growable: false);
+              env = AudioSpeechEnvelope.fromSpeechSpans(
+                rebasedSpans,
+                durationMs: rawEnv.durationMs + fullActualStartMs,
+                frameMs: rawEnv.frameMs,
+                isNeuralVad: rawEnv.isNeuralVad,
+              );
+            } else if (fullActualStartMs > 0 &&
+                rawEnv.levels.isNotEmpty &&
+                rawEnv.frameMs > 0) {
+              final padFrames = (fullActualStartMs / rawEnv.frameMs).round();
+              if (padFrames > 0) {
+                final padded = Uint8List(padFrames + rawEnv.levels.length);
+                padded.setRange(padFrames, padded.length, rawEnv.levels);
+                env = AudioSpeechEnvelope(
+                  frameMs: rawEnv.frameMs,
+                  levels: padded,
+                  isNeuralVad: rawEnv.isNeuralVad,
+                );
+              } else {
+                env = rawEnv;
+              }
+            } else {
+              env = rawEnv;
             }
             vadSw.stop();
             _emitDiag(

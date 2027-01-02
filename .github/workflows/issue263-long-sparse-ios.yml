@@ -1,0 +1,338 @@
+name: Issue 263 Long Sparse iOS Simulator E2E
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'packages/core_foundation/lib/src/cross_domain_values.dart'
+      - 'packages/engine_subtitle/lib/src/audio_subtitle_aligner.dart'
+      - 'packages/engine_subtitle/lib/src/subtitle_snapshot_port.dart'
+      - 'packages/engine_subtitle/test/sparse_multi_anchor_aligner_test.dart'
+      - 'packages/feature_player/lib/src/application/player_subtitle_facades.dart'
+      - 'apps/echo_app/lib/src/silero_vad_runner.dart'
+      - 'apps/echo_app/lib/src/platform_audio_extractor.dart'
+      - 'apps/echo_app/ios/Runner/MediaExtractorPlugin.swift'
+      - 'apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart'
+      - 'tool/fixtures/build_long_sparse_fixture.py'
+      - 'tool/ci/issue263_range_server.py'
+      - 'tool/ci/tests/test_issue263_range_server.py'
+      - '.github/workflows/issue263-long-sparse-ios.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: issue263-ios-long-sparse-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      fixture_artifact_id: ${{ steps.upload_fixtures.outputs.artifact-id }}
+      fixture_artifact_name: ${{ steps.upload_fixtures.outputs.artifact-name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg, ffprobe, and espeak-ng
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg espeak-ng >/dev/null
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+          espeak-ng --version | head -n 1
+      - name: Unit test Range fixture host server & verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest tool/ci/tests/test_issue263_range_server.py -v
+      - name: Generate and verify 1h and 2h synthetic sparse MKV fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          FIX_DIR="$RUNNER_TEMP/issue263_fixtures"
+          mkdir -p "$FIX_DIR"
+          python3 tool/fixtures/build_long_sparse_fixture.py \
+            --duration-sec 3600 \
+            --out-mkv "$FIX_DIR/synth_1h_sparse.mkv" \
+            --out-manifest "$FIX_DIR/synth_1h_manifest.json" \
+            --seed 26301 --codec-primary ac3 --codec-secondary aac
+          python3 tool/ci/issue263_range_server.py verify \
+            --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
+            --manifest "$FIX_DIR/synth_1h_manifest.json" \
+            --ffprobe \
+            | tee "$FIX_DIR/verify_1h.json"
+          python3 tool/fixtures/build_long_sparse_fixture.py \
+            --duration-sec 7200 \
+            --out-mkv "$FIX_DIR/synth_2h_sparse.mkv" \
+            --out-manifest "$FIX_DIR/synth_2h_manifest.json" \
+            --seed 26302 --codec-primary aac --codec-secondary ac3
+          python3 tool/ci/issue263_range_server.py verify \
+            --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
+            --manifest "$FIX_DIR/synth_2h_manifest.json" \
+            --ffprobe \
+            | tee "$FIX_DIR/verify_2h.json"
+          ls -lh "$FIX_DIR"
+      - name: Upload verified 1h/2h fixture artifact (attempt-specific)
+        id: upload_fixtures
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue263-fixtures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/issue263_fixtures/synth_1h_sparse.mkv
+            ${{ runner.temp }}/issue263_fixtures/synth_1h_manifest.json
+            ${{ runner.temp }}/issue263_fixtures/synth_2h_sparse.mkv
+            ${{ runner.temp }}/issue263_fixtures/synth_2h_manifest.json
+            ${{ runner.temp }}/issue263_fixtures/verify_1h.json
+            ${{ runner.temp }}/issue263_fixtures/verify_2h.json
+          if-no-files-found: error
+          retention-days: 3
+
+  ios-long-sparse-263:
+    name: ios-long-sparse-263 (${{ matrix.arch_label }})
+    needs: [build-fixtures]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 38
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch_label: x86_64
+          - runner: macos-15
+            arch_label: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+      - name: Verify runner host architecture (confirm native arm64 without Rosetta)
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch_label }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          mkdir -p "$OUT_DIR"
+          HOST_ARCH="$(uname -m)"
+          TRANSLATED="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+          {
+            echo "runner_label=$RUNNER_LABEL"
+            echo "expected_arch=$EXPECTED_ARCH"
+            echo "uname_m=$HOST_ARCH"
+            echo "sysctl_proc_translated=$TRANSLATED"
+            echo "hw_ncpu=$(sysctl -n hw.ncpu 2>/dev/null || echo unknown)"
+            echo "hw_memsize=$(sysctl -n hw.memsize 2>/dev/null || echo unknown)"
+            echo "abba_scope=in-process empty-cache diagnostic (not cold separate-process benchmark)"
+            sw_vers || true
+            df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP" || true
+          } 2>&1 | tee "$OUT_DIR/arch_slices.log"
+          if [ "$HOST_ARCH" != "$EXPECTED_ARCH" ]; then
+            echo "STATUS=BLOCKED reason=host_arch_mismatch expected=$EXPECTED_ARCH actual=$HOST_ARCH" | tee -a "$OUT_DIR/arch_slices.log"
+            echo "::error::BLOCKED: expected host arch $EXPECTED_ARCH on $RUNNER_LABEL, got $HOST_ARCH" >&2
+            exit 1
+          fi
+          if [ "$EXPECTED_ARCH" = "arm64" ] && [ "$TRANSLATED" = "1" ]; then
+            echo "STATUS=BLOCKED reason=rosetta_translated" | tee -a "$OUT_DIR/arch_slices.log"
+            echo "::error::BLOCKED: macos-15 runner is running under Rosetta (sysctl.proc_translated=1)" >&2
+            exit 1
+          fi
+      - name: Guard exact positive-integer fixture artifact-id before download
+        shell: bash
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${FIXTURE_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Invalid or missing fixture_artifact_id: '${FIXTURE_ARTIFACT_ID:-}'" >&2
+            exit 1
+          fi
+          echo "Validated exact fixture_artifact_id=$FIXTURE_ARTIFACT_ID"
+      - name: Download verified 1h/2h fixtures by exact numeric artifact-id
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/issue263_fixtures
+      - name: Re-verify fixture SHA-256 and size on macOS (duration/tracks from Linux ffprobe provenance)
+        shell: bash
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.build-fixtures.outputs.fixture_artifact_id }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          FIX_DIR="$RUNNER_TEMP/issue263_fixtures"
+          mkdir -p "$OUT_DIR"
+          for req in synth_1h_sparse.mkv synth_1h_manifest.json synth_2h_sparse.mkv synth_2h_manifest.json verify_1h.json verify_2h.json; do
+            if [ ! -f "$FIX_DIR/$req" ]; then
+              echo "::error::Missing expected fixture file directly under $FIX_DIR: $req" >&2
+              ls -laR "$FIX_DIR" >&2 || true
+              exit 1
+            fi
+          done
+          {
+            echo "fixture_artifact_id=$FIXTURE_ARTIFACT_ID"
+            echo "provenance_note=duration/audioStreams probed on ubuntu-latest via ffprobe; SHA-256 and byte size re-verified on macOS below"
+            python3 tool/ci/issue263_range_server.py verify \
+              --mkv "$FIX_DIR/synth_1h_sparse.mkv" \
+              --manifest "$FIX_DIR/synth_1h_manifest.json" \
+              --verify-report "$FIX_DIR/verify_1h.json"
+            python3 tool/ci/issue263_range_server.py verify \
+              --mkv "$FIX_DIR/synth_2h_sparse.mkv" \
+              --manifest "$FIX_DIR/synth_2h_manifest.json" \
+              --verify-report "$FIX_DIR/verify_2h.json"
+          } 2>&1 | tee "$OUT_DIR/fixture_verify_macos.log"
+          echo "FIX_DIR=$FIX_DIR" >> "$GITHUB_ENV"
+      - name: Bootstrap workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
+      - name: Phase 1 - Build standalone iOS Simulator Runner.app & AOT driver (separate 780s budget)
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          STATE_DIR="$RUNNER_TEMP/issue263_build_state"
+          mkdir -p "$OUT_DIR"
+          HOST_PORT=18963
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "build-only"
+          ci_e2e_run_bounded 780 15 "issue263_ios_sim_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue263_long_sparse_e2e_test.dart \
+              --dart-define="ECHO_263_1H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_sparse.mkv" \
+              --dart-define="ECHO_263_1H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_1h_manifest.json" \
+              --dart-define="ECHO_263_2H_MKV_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_sparse.mkv" \
+              --dart-define="ECHO_263_2H_MANIFEST_URL=http://127.0.0.1:${HOST_PORT}/synth_2h_manifest.json" \
+              --dart-define=ECHO_263_RTT_MS=15 \
+            2>&1 | tee "$OUT_DIR/build.log"
+          test -f "build/ios/iphonesimulator/Runner.app/Info.plist"
+          dart compile exe test_driver/integration_test.dart -o build/ios_e2e_driver
+          chmod +x build/ios_e2e_driver
+      - name: Verify Runner, Mpv, and SherpaOnnxC native slices match runner arch
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch_label }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          APP_DIR="$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app"
+          mkdir -p "$OUT_DIR"
+          {
+            echo "=== lipo -info native binaries ==="
+            for bin in \
+              "$APP_DIR/Runner" \
+              "$APP_DIR/Frameworks/Mpv.framework/Mpv" \
+              "$APP_DIR/Frameworks/SherpaOnnxC.framework/SherpaOnnxC"; do
+              if [ -f "$bin" ]; then
+                lipo -info "$bin" || true
+              else
+                echo "MISSING: $bin"
+              fi
+            done
+            echo "=== all embedded Frameworks/dylibs ==="
+            find "$APP_DIR/Frameworks" -maxdepth 2 -type f \( -name "*.dylib" -o -perm -111 \) 2>/dev/null | sort | while read -r f; do
+              lipo -info "$f" 2>/dev/null || true
+            done
+          } 2>&1 | tee -a "$OUT_DIR/arch_slices.log"
+          for req in \
+            "$APP_DIR/Runner" \
+            "$APP_DIR/Frameworks/Mpv.framework/Mpv" \
+            "$APP_DIR/Frameworks/SherpaOnnxC.framework/SherpaOnnxC"; do
+            if [ ! -f "$req" ]; then
+              echo "STATUS=BLOCKED reason=missing_binary path=$req" | tee -a "$OUT_DIR/arch_slices.log"
+              echo "::error::BLOCKED: missing expected binary $req" >&2
+              exit 1
+            fi
+            ARCHS="$(lipo -archs "$req" 2>/dev/null || echo "")"
+            case " $ARCHS " in
+              *" $EXPECTED_ARCH "*)
+                echo "OK slice $EXPECTED_ARCH in $req ($ARCHS)" | tee -a "$OUT_DIR/arch_slices.log"
+                ;;
+              *)
+                echo "STATUS=BLOCKED reason=missing_arch_slice expected=$EXPECTED_ARCH actual=$ARCHS path=$req" | tee -a "$OUT_DIR/arch_slices.log"
+                echo "::error::BLOCKED: $req lacks $EXPECTED_ARCH slice (found: $ARCHS)" >&2
+                exit 1
+                ;;
+            esac
+          done
+      - name: Phase 2 & 3 - Boot/Install Simulator and drive #263 E2E (600s business budget)
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue263_ios_logs"
+          STATE_DIR="$RUNNER_TEMP/issue263_sim_state"
+          mkdir -p "$OUT_DIR"
+          SIM_UDID=$(python3 tool/ci/select_ios_sim.py)
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_run_bounded 60 10 "simctl_boot" -- xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 360 10 "simctl_bootstatus" -- xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          ci_e2e_run_bounded 300 10 "simctl_install" -- xcrun simctl install "$SIM_UDID" "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" >"$OUT_DIR/install.log" 2>&1
+
+          HOST_PORT=18963
+          python3 "$GITHUB_WORKSPACE/tool/ci/issue263_range_server.py" serve \
+            --fix-dir "$FIX_DIR" \
+            --host 127.0.0.1 \
+            --port "$HOST_PORT" \
+            --rtt-ms 15 \
+            --log "$OUT_DIR/range_server.log" &
+          SRV_PID=$!
+          echo "$SRV_PID" > "$STATE_DIR/host_srv.pid"
+          cleanup_srv() {
+            if [ -f "$STATE_DIR/host_srv.pid" ]; then
+              kill "$(cat "$STATE_DIR/host_srv.pid")" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_srv EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if ! kill -0 "$SRV_PID" 2>/dev/null; then
+              echo "::error::Range server process exited early" >&2
+              exit 1
+            fi
+            if curl -sf "http://127.0.0.1:${HOST_PORT}/__health" >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "::error::Range server did not become ready on port ${HOST_PORT}" >&2
+            exit 1
+          fi
+
+          cd "$GITHUB_WORKSPACE/apps/echo_app"
+          python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_drive.py" \
+            --udid "$SIM_UDID" \
+            --app-path "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" \
+            --target "integration_test/issue263_long_sparse_e2e_test.dart" \
+            --driver-exe "$GITHUB_WORKSPACE/apps/echo_app/build/ios_e2e_driver" \
+            --skip-install \
+            --launch-timeout 150 \
+            --total-budget 600 \
+            --drive-timeout 540 \
+            --max-attempts 1 \
+            --summary-json "$OUT_DIR/drive_summary.json" \
+            2>&1 | tee "$OUT_DIR/test.log"
+      - name: Upload issue #263 iOS Simulator logs (${{ matrix.arch_label }})
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-issue263-ios-logs-${{ matrix.arch_label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/issue263_ios_logs/
+          if-no-files-found: ignore
+          retention-days: 7

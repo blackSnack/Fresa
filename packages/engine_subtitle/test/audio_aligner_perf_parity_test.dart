@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:engine_subtitle/engine_subtitle.dart';
 import 'package:test/test.dart';
 
@@ -278,5 +280,102 @@ void main() {
       expect(negRes.isReliable, isTrue, reason: 'z=${negRes.confidence}');
       expect((negRes.globalOffsetMs - (-3600)).abs(), lessThanOrEqualTo(200));
     });
+
+    test(
+      'recovers offset on non-overlapping short-utterance SRT with heavy +2s reading hold while rejecting distinct-rhythm wrong speech track (#263)',
+      () {
+        final rng = Random(42);
+        final spans = <AudioSpeechSpan>[];
+        final cuesWithHold = <ParsedSubtitleCue>[];
+        const lines = <String>[
+          'Wait.',
+          'Come on.',
+          'No way!',
+          'Are you sure?',
+          'Let us go.',
+          'Hold on.',
+          'Really?',
+          'Look out!',
+          'Not now.',
+          'Got it.',
+          'Watch this.',
+          'Too late.',
+          'Stay here.',
+          'Why not?',
+          'Over there.',
+          'Stop!',
+          'Listen.',
+          'I know.',
+          'Trust me.',
+          'Hurrying.',
+        ];
+        var t = 2500;
+        for (var i = 0; i < lines.length; i++) {
+          final speechDur = 650 + (i % 4) * 140;
+          const vadOnsetLag = 90;
+          spans.add(
+            AudioSpeechSpan(startMs: t + vadOnsetLag, endMs: t + speechDur),
+          );
+          final holdDur = 2600 + (i % 3) * 350;
+          final gap = 1200 + rng.nextInt(3800);
+          final nextT =
+              t + max<int>(speechDur + 1500, holdDur + 150) + (gap ~/ 2);
+          final cueEndHold = min<int>(t + holdDur, nextT - 100);
+          cuesWithHold.add(
+            ParsedSubtitleCue(
+              index: i + 1,
+              startMs: t + 2400,
+              endMs: cueEndHold + 2400,
+              text: lines[i],
+            ),
+          );
+          t = nextT;
+        }
+        final env = AudioSpeechEnvelope.fromSpeechSpans(
+          spans,
+          durationMs: t + 8000,
+          frameMs: 100,
+          isNeuralVad: true,
+        );
+        final res = AudioSubtitleAligner.alignTimeline(
+          envelope: env,
+          cues: cuesWithHold,
+        );
+        expect(res.isReliable, isTrue, reason: res.diagnosticSummary);
+        expect((res.globalOffsetMs - (-2400)).abs(), lessThanOrEqualTo(200));
+
+        // Negative control: genuinely distinct speech rhythm on a short clip
+        // must remain fail-closed even with the reading-hold fallback.
+        final wrongTrackSpans = <AudioSpeechSpan>[
+          const AudioSpeechSpan(startMs: 400, endMs: 3800),
+          const AudioSpeechSpan(startMs: 4200, endMs: 7400),
+          const AudioSpeechSpan(startMs: 7900, endMs: 11200),
+          const AudioSpeechSpan(startMs: 24500, endMs: 28100),
+          const AudioSpeechSpan(startMs: 28500, endMs: 31900),
+          const AudioSpeechSpan(startMs: 32400, endMs: 35800),
+          const AudioSpeechSpan(startMs: 36300, endMs: 39600),
+        ];
+        final shortCues = <ParsedSubtitleCue>[
+          const ParsedSubtitleCue(index: 1, startMs: 4600, endMs: 7900, text: 'The morning train arrived four minutes ahead of schedule.'),
+          const ParsedSubtitleCue(index: 2, startMs: 9800, endMs: 13200, text: 'Please remember to turn off the porch light before locking.'),
+          const ParsedSubtitleCue(index: 3, startMs: 14500, endMs: 17900, text: 'She carefully folded the map and slipped it inside.'),
+          const ParsedSubtitleCue(index: 4, startMs: 21000, endMs: 24300, text: 'Heavy clouds drifted across the harbor while gulls circled.'),
+          const ParsedSubtitleCue(index: 5, startMs: 25600, endMs: 29100, text: 'If the projector refuses to connect try switching the cable.'),
+          const ParsedSubtitleCue(index: 6, startMs: 32200, endMs: 35700, text: 'We counted seventeen wooden benches along the shaded path.'),
+          const ParsedSubtitleCue(index: 7, startMs: 37500, endMs: 41600, text: 'His notebook was filled with rough diagrams of gears.'),
+        ];
+        final wrongEnv = AudioSpeechEnvelope.fromSpeechSpans(
+          wrongTrackSpans,
+          durationMs: 42000,
+          frameMs: 100,
+          isNeuralVad: true,
+        );
+        final wrongRes = AudioSubtitleAligner.alignTimeline(
+          envelope: wrongEnv,
+          cues: shortCues,
+        );
+        expect(wrongRes.isReliable, isFalse, reason: wrongRes.diagnosticSummary);
+      },
+    );
   });
 }

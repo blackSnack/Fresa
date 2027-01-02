@@ -462,5 +462,96 @@ void main() {
         expect(res.diagnosticSummary, contains('perWin='));
       },
     );
+
+    test(
+      'rejects single-cue-per-window coincidental wrong-episode match while accepting sparse legitimate multi-cue windows (#263)',
+      () {
+        // Deterministic counterexample mirroring 1h wrong_ep in task-1189:
+        // 3 windows, each containing only 1 isolated short cue coincidentally
+        // matching a speech burst at the same lag (+49625ms).
+        final negWindows = <AudioSpeechWindow>[
+          const AudioSpeechWindow(
+            startMs: 50000,
+            durationMs: 40000,
+            speechSpans: <AudioSpeechSpan>[
+              AudioSpeechSpan(startMs: 65700, endMs: 68200),
+            ],
+          ),
+          const AudioSpeechWindow(
+            startMs: 550000,
+            durationMs: 40000,
+            speechSpans: <AudioSpeechSpan>[
+              AudioSpeechSpan(startMs: 565700, endMs: 568400),
+            ],
+          ),
+          const AudioSpeechWindow(
+            startMs: 1200000,
+            durationMs: 40000,
+            speechSpans: <AudioSpeechSpan>[
+              AudioSpeechSpan(startMs: 1215700, endMs: 1218300),
+            ],
+          ),
+        ];
+        final singleCuePerWin = <ParsedSubtitleCue>[
+          const ParsedSubtitleCue(index: 1, startMs: 16075, endMs: 18575, text: 'A'),
+          const ParsedSubtitleCue(index: 2, startMs: 516075, endMs: 518775, text: 'B'),
+          const ParsedSubtitleCue(index: 3, startMs: 1166075, endMs: 1168675, text: 'C'),
+        ];
+        final negRes = AudioSubtitleAligner.alignTimeline(
+          envelope: AudioSpeechEnvelope.fromProbeWindows(negWindows),
+          cues: singleCuePerWin,
+        );
+        expect(negRes.isReliable, isFalse, reason: negRes.diagnosticSummary);
+
+        // Legitimate sparse positive: 1 silent/music window + 2 sparse dialogue
+        // windows each carrying 3 varied sentences shifted by -5200ms.
+        const shiftMs = -5200;
+        final posSpans = <AudioSpeechSpan>[
+          const AudioSpeechSpan(startMs: 505000, endMs: 508200),
+          const AudioSpeechSpan(startMs: 513100, endMs: 515900),
+          const AudioSpeechSpan(startMs: 521800, endMs: 525400),
+          const AudioSpeechSpan(startMs: 1806000, endMs: 1809000),
+          const AudioSpeechSpan(startMs: 1814900, endMs: 1817600),
+          const AudioSpeechSpan(startMs: 1824200, endMs: 1827500),
+        ];
+        final posWindows = <AudioSpeechWindow>[
+          AudioSpeechWindow(
+            startMs: 500000,
+            durationMs: 40000,
+            speechSpans: posSpans.sublist(0, 3),
+          ),
+          const AudioSpeechWindow(
+            startMs: 1150000,
+            durationMs: 40000,
+            speechSpans: <AudioSpeechSpan>[],
+          ),
+          AudioSpeechWindow(
+            startMs: 1800000,
+            durationMs: 40000,
+            speechSpans: posSpans.sublist(3, 6),
+          ),
+        ];
+        final posCues = <ParsedSubtitleCue>[
+          for (var i = 0; i < posSpans.length; i++)
+            ParsedSubtitleCue(
+              index: i + 1,
+              startMs: posSpans[i].startMs - shiftMs,
+              endMs: posSpans[i].endMs - shiftMs,
+              text: 'Sparse legitimate spoken line number ${i + 1}.',
+            ),
+        ];
+        final posRes = AudioSubtitleAligner.alignTimeline(
+          envelope: AudioSpeechEnvelope.fromProbeWindows(posWindows),
+          cues: posCues,
+        );
+        expect(posRes.isReliable, isTrue, reason: posRes.diagnosticSummary);
+        expect(
+          (posRes.globalOffsetMs - shiftMs).abs(),
+          lessThanOrEqualTo(250),
+          reason: posRes.diagnosticSummary,
+        );
+        expect(posRes.diagnosticSummary, contains('mcWins=2'));
+      },
+    );
   });
 }
