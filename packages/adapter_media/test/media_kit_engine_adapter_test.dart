@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:adapter_media/adapter_media.dart';
 import 'package:core_foundation/core_foundation.dart';
 import 'package:engine_playback/engine_playback.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -24,16 +25,22 @@ final class _FakeNativePlatform extends Fake implements PlatformPlayer {
 final class _FakePlayerStream extends Fake implements PlayerStream {
   _FakePlayerStream({
     required this.playing,
+    required this.completed,
     required this.duration,
     required this.rate,
     required this.tracks,
     required this.position,
     required this.videoParams,
     required this.log,
+    required this.width,
+    required this.height,
   });
 
   @override
   final Stream<bool> playing;
+
+  @override
+  final Stream<bool> completed;
 
   @override
   final Stream<Duration> duration;
@@ -52,33 +59,46 @@ final class _FakePlayerStream extends Fake implements PlayerStream {
 
   @override
   final Stream<PlayerLog> log;
+
+  @override
+  final Stream<int?> width;
+
+  @override
+  final Stream<int?> height;
 }
 
 final class _FakePlayer extends Fake implements Player {
   _FakePlayer()
       : _playing = StreamController<bool>.broadcast(),
+        _completed = StreamController<bool>.broadcast(),
         _duration = StreamController<Duration>.broadcast(),
         _rate = StreamController<double>.broadcast(),
         _tracks = StreamController<Tracks>.broadcast(),
         _position = StreamController<Duration>.broadcast(),
         _videoParams = StreamController<VideoParams>.broadcast(),
-        _log = StreamController<PlayerLog>.broadcast() {
+        _log = StreamController<PlayerLog>.broadcast(),
+        _width = StreamController<int?>.broadcast(),
+        _height = StreamController<int?>.broadcast() {
     _platform = _FakeNativePlatform(events);
   }
 
   final List<String> events = <String>[];
   late final _FakeNativePlatform _platform;
   final StreamController<bool> _playing;
+  final StreamController<bool> _completed;
   final StreamController<Duration> _duration;
   final StreamController<double> _rate;
   final StreamController<Tracks> _tracks;
   final StreamController<Duration> _position;
   final StreamController<VideoParams> _videoParams;
   final StreamController<PlayerLog> _log;
+  final StreamController<int?> _width;
+  final StreamController<int?> _height;
 
   PlayerState _state = const PlayerState();
   Completer<void>? nextOpenGate;
   bool throwOnNextOpen = false;
+  bool silentPlayNext = false;
   final List<Completer<void>> openGates = <Completer<void>>[];
   final List<String> openedUris = <String>[];
 
@@ -93,13 +113,29 @@ final class _FakePlayer extends Fake implements Player {
   @override
   PlayerStream get stream => _FakePlayerStream(
         playing: _playing.stream,
+        completed: _completed.stream,
         duration: _duration.stream,
         rate: _rate.stream,
         tracks: _tracks.stream,
         position: _position.stream,
         videoParams: _videoParams.stream,
         log: _log.stream,
+        width: _width.stream,
+        height: _height.stream,
       );
+
+  void emitCompleted(bool completed) {
+    _state = _state.copyWith(completed: completed);
+    _completed.add(completed);
+  }
+
+  void setStateSilent({bool? playing, Duration? position, Duration? duration}) {
+    _state = _state.copyWith(
+      playing: playing ?? _state.playing,
+      position: position ?? _state.position,
+      duration: duration ?? _state.duration,
+    );
+  }
 
   void emitVideoParams(VideoParams params) {
     _state = _state.copyWith(videoParams: params);
@@ -172,7 +208,23 @@ final class _FakePlayer extends Fake implements Player {
   }
 
   @override
+  Future<void> play() async {
+    _state = _state.copyWith(playing: true);
+    if (silentPlayNext) {
+      silentPlayNext = false;
+      return;
+    }
+    _playing.add(true);
+  }
+
+  @override
   Future<void> pause() async {
+    _state = _state.copyWith(playing: false);
+    _playing.add(false);
+  }
+
+  @override
+  Future<void> stop() async {
     _state = _state.copyWith(playing: false);
     _playing.add(false);
   }
@@ -180,18 +232,35 @@ final class _FakePlayer extends Fake implements Player {
   @override
   Future<void> dispose() async {
     await _playing.close();
+    await _completed.close();
     await _duration.close();
     await _rate.close();
     await _tracks.close();
     await _position.close();
     await _videoParams.close();
     await _log.close();
+    await _width.close();
+    await _height.close();
   }
 }
 
 final class _FakeVideoController extends Fake implements VideoController {
+  _FakeVideoController([this._player]);
+
+  final Player? _player;
+
+  @override
+  Player get player => _player!;
+
+  @override
+  final ValueNotifier<PlatformVideoController?> notifier =
+      ValueNotifier<PlatformVideoController?>(null);
+
   @override
   final ValueNotifier<Rect?> rect = ValueNotifier<Rect?>(null);
+
+  @override
+  final ValueNotifier<int?> id = ValueNotifier<int?>(null);
 }
 
 final class _SpyThumbPort extends Fake implements FrameThumbnailPort {
@@ -795,6 +864,266 @@ void main() {
         );
         await openFuture;
         expect(adapter.currentState.videoAspectRatio, closeTo(9 / 16, 0.001));
+      },
+    );
+  });
+
+  group('Issue #353 transport & surface lifecycle sync', () {
+    test(
+      'play(), position ticks, and completed stream reconcile diverged native playing state',
+      () async {
+        final player = _FakePlayer();
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(player),
+          thumbnailPort: _SpyThumbPort(),
+          throttleInterval: Duration.zero,
+          setNativeOutputSizeOverride: (_, __) async {},
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///sync.mp4'),
+        );
+        player.emitDuration(const Duration(seconds: 60));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.isPlaying, isFalse);
+
+        // Even if native stream.playing misses an event during play(), adapter
+        // reconciles against _player.state.playing immediately.
+        player.silentPlayNext = true;
+        final playRes = await adapter.play();
+        expect(playRes.isOk, isTrue);
+        expect(adapter.currentState.isPlaying, isTrue);
+
+        // If native player flips back to paused silently, next position tick reconciles.
+        player.setStateSilent(playing: false);
+        player.emitPosition(const Duration(seconds: 5));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.isPlaying, isFalse);
+        expect(adapter.currentState.position, const Duration(seconds: 5));
+
+        // If native player flips to playing silently, next position tick reconciles immediately.
+        player.setStateSilent(playing: true);
+        player.emitPosition(const Duration(seconds: 6));
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.isPlaying, isTrue);
+
+        // Completed stream transitions playing -> false cleanly.
+        player.emitCompleted(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(adapter.currentState.isPlaying, isFalse);
+      },
+    );
+
+    testWidgets(
+      'MediaKitVideoSurfaceWidget disables Video background auto-pause, reconciles native state on resumed, and updates fullscreen overlay across updates and remounts',
+      timeout: const Timeout(Duration(seconds: 20)),
+      (tester) async {
+        const videoCh = MethodChannel('com.alexmercerind/media_kit_video');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (_) async => null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(videoCh, (_) async => null);
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(videoCh, null);
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        final player = _FakePlayer();
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(player),
+          thumbnailPort: _SpyThumbPort(),
+          throttleInterval: Duration.zero,
+          setNativeOutputSizeOverride: (_, __) async {},
+        );
+        addTearDown(adapter.dispose);
+
+        await adapter.open(
+          MediaSourceHandle(scheme: MediaSourceScheme.local, uri: 'file:///fs.mp4'),
+        );
+        await adapter.play();
+
+        var overlayLabel = 'Session-A';
+        const surfaceKey = ValueKey<String>('surface_1');
+
+        Widget buildHost() {
+          return Directionality(
+            textDirection: TextDirection.ltr,
+            child: Navigator(
+              onGenerateRoute: (_) => PageRouteBuilder<void>(
+                pageBuilder: (_, __, ___) => MediaKitVideoSurfaceWidget(
+                  key: surfaceKey,
+                  surface: adapter.renderSurface,
+                  fullscreenOverlayBuilder: (_, onExit) => GestureDetector(
+                    key: const ValueKey<String>('test_fs_exit'),
+                    onTap: onExit,
+                    child: Text(overlayLabel),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildHost());
+        await tester.pump();
+
+        final videoWidget = tester.widget<Video>(find.byType(Video));
+        expect(videoWidget.pauseUponEnteringBackgroundMode, isFalse);
+        expect(videoWidget.resumeUponEnteringForegroundMode, isFalse);
+
+        // Enter fullscreen.
+        unawaited(adapter.renderSurface.toggleFullscreen());
+        await tester.pump();
+        await tester.pump();
+        expect(adapter.renderSurface.isFullscreen, isTrue);
+        expect(find.text('Session-A'), findsOneWidget);
+
+        // Background + silent native drift + foreground resume reconciles adapter
+        // state without MediaKitVideoSurfaceWidget pausing the player.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await tester.pump();
+        expect(player.state.playing, isTrue);
+
+        player.setStateSilent(
+          playing: true,
+          position: const Duration(seconds: 19),
+          duration: const Duration(seconds: 60),
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pump();
+        expect(adapter.currentState.position, const Duration(seconds: 19));
+        expect(adapter.currentState.isPlaying, isTrue);
+
+        // In-place update (`didUpdateWidget`) must live-update fullscreen overlay
+        // without disposing VideoState or VideoControlsThemeDataInjector's context.
+        overlayLabel = 'Session-B';
+        await tester.pumpWidget(buildHost());
+        await tester.pump();
+        expect(find.text('Session-B'), findsOneWidget);
+        expect(find.text('Session-A'), findsNothing);
+        expect(adapter.renderSurface.isFullscreen, isTrue);
+
+        // Second in-place update (`Session-C`) + clean exitFullscreen().
+        overlayLabel = 'Session-C';
+        await tester.pumpWidget(buildHost());
+        await tester.pump();
+        expect(find.text('Session-C'), findsOneWidget);
+        expect(adapter.renderSurface.isFullscreen, isTrue);
+
+        final exitRes = await adapter.renderSurface.exitFullscreen();
+        expect(exitRes.isOk, isTrue);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('Session-C'), findsNothing);
+        expect(adapter.renderSurface.isFullscreen, isFalse);
+
+        // Re-enter fullscreen and unmount host cleanly: post-frame cleanup must
+        // close the orphaned fullscreen route without throwing.
+        unawaited(adapter.renderSurface.toggleFullscreen());
+        await tester.pump();
+        await tester.pump();
+        expect(adapter.renderSurface.isFullscreen, isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await tester.pump();
+        expect(adapter.renderSurface.isFullscreen, isFalse);
+      },
+    );
+
+    test(
+      'treats exact ffmpeg/video videotoolbox_vld hwaccel fallback at duration=0 as recoverable without cancelling watchdog or hiding fatal decoder/network/audio errors',
+      () async {
+        final player = _FakePlayer();
+        final recoverableLogs = <PlayerLog>[];
+        final adapter = MediaKitEngineAdapter(
+          player: player,
+          videoController: _FakeVideoController(),
+          thumbnailPort: _SpyThumbPort(),
+          loadWatchdogDelay: const Duration(milliseconds: 120),
+          onRecoverableLog: recoverableLogs.add,
+        );
+        addTearDown(adapter.dispose);
+
+        final streamMedia = MediaSourceHandle(
+          uri: 'http://127.0.0.1:50992/token/1/issue353_ep1.mp4',
+          scheme: MediaSourceScheme.stream,
+        );
+        expect((await adapter.open(streamMedia)).isOk, isTrue);
+
+        // Exact log observed on ARM64 iOS Simulator right after mpv_open_done
+        // while duration == 0 (libmpv immediately falls back to software H.264).
+        const vtFallback = PlayerLog(
+          prefix: 'ffmpeg/video',
+          level: 'error',
+          text:
+              'h264: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.',
+        );
+        player.emitLog(vtFallback);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(
+          adapter.currentState.errorMessage,
+          isNull,
+          reason:
+              'Non-fatal videotoolbox_vld hwaccel fallback must not populate errorMessage at duration=0',
+        );
+        expect(recoverableLogs, hasLength(1));
+        expect(recoverableLogs.single.text, vtFallback.text);
+
+        // Watchdog must stay armed so a genuine stall still times out.
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(adapter.currentState.errorMessage, contains('媒体加载超时'));
+
+        // Negative controls: real fatal decoder, container, network, audio, and
+        // wrong-prefix logs MUST remain non-recoverable and surface errorMessage.
+        const fatalLogs = <PlayerLog>[
+          PlayerLog(
+            prefix: 'ffmpeg/video',
+            level: 'error',
+            text: 'h264: Invalid data found when processing input',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg/video',
+            level: 'error',
+            text: 'hevc: Failed setup for format yuv420p: unsupported codec',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg/demuxer',
+            level: 'error',
+            text:
+                'h264: Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.',
+          ),
+          PlayerLog(
+            prefix: 'cplayer',
+            level: 'error',
+            text: 'Could not open/initialize audio device -> no sound.',
+          ),
+          PlayerLog(
+            prefix: 'ffmpeg',
+            level: 'error',
+            text:
+                'tcp: Connection to tcp://127.0.0.1:50992 failed: Connection refused',
+          ),
+        ];
+        for (final fatal in fatalLogs) {
+          expect(
+            MediaKitEngineAdapter.isRecoverableMpvErrorLog(fatal),
+            isFalse,
+            reason: 'Fatal log must NOT be classified recoverable: $fatal',
+          );
+          expect((await adapter.open(streamMedia)).isOk, isTrue);
+          player.emitLog(fatal);
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            adapter.currentState.errorMessage,
+            fatal.text,
+            reason: 'Fatal log must surface errorMessage: $fatal',
+          );
+        }
       },
     );
   });

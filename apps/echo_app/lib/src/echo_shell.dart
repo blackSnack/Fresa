@@ -123,6 +123,18 @@ class _EchoShellState extends ConsumerState<EchoShell>
       showEchoToast(context, err.message, isError: true);
     });
     _audioEventSub = coordinator.eventStream.listen((event) {
+      final isInterruptingStop =
+          event.kind == AudioSessionEventKind.interruptionBegan ||
+              (event.kind == AudioSessionEventKind.routeChanged &&
+                  (event.routeReason ==
+                          AudioRouteChangeReason.oldDeviceUnavailable ||
+                      event.routeReason ==
+                          AudioRouteChangeReason.configurationChanged));
+      if (isInterruptingStop) {
+        // Never auto-resume playback on foreground return after an OS audio
+        // interruption or output route loss while backgrounded (#353).
+        _preBackgroundWasPlaying = false;
+      }
       unawaited(
         _logger.info(
           '[SMB_DIAG] audio_session session=$_shellSessionId '
@@ -1596,7 +1608,6 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
   BookmarkAccessHandle? _activePlaybackBookmark;
   Uri? _activeProxyUri;
   int _openGeneration = 0;
-  int _playerRetryNonce = 0;
   bool _handlingPlayerExit = false;
   late final _streamProxy = ref.read(localVfsStreamProxyProvider);
   late final ClipSaveCoordinator? _clipSaveCoordinator =
@@ -1671,9 +1682,6 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         ref.invalidate(intensivePlayerControllerProvider(activeReq));
       }
       setState(() {
-        if (uriUnchanged) {
-          _playerRetryNonce++;
-        }
         _activePlayerRequest = _copyPlayerRequestWithUri(
           liveReq,
           sourceUri: nextUriStr,
@@ -1740,11 +1748,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         .position
         .inMilliseconds;
     final targetPos = posMs > 0 ? posMs : active.initialPositionMs;
-    // Invalidate the existing controller and bump the view nonce so non-proxy
-    // sources (WebDAV/RSS/Stream/Local/Windows UNC) genuinely remount and
-    // re-invoke engine.open() even when sourceUri and initialPositionMs match.
+    // Invalidate the existing controller so non-proxy sources
+    // (WebDAV/RSS/Stream/Local/Windows UNC) cleanly re-invoke engine.open()
+    // without tearing down VideoState or an open fullscreen route (#353).
     ref.invalidate(intensivePlayerControllerProvider(active));
-    setState(() => _playerRetryNonce++);
     unawaited(_openMediaInPlayer(active.mediaId, initialPositionMs: targetPos));
   }
 
@@ -2664,9 +2671,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           name: '/library/player/${_activePlayerRequest!.mediaId}',
           onPop: _handlePlayerBack,
           child: IntensivePlayerView(
-            key: ValueKey<String>(
-              '${_activePlayerRequest!.mediaId}::${_activePlayerRequest!.sourceUri}::$_playerRetryNonce',
-            ),
+            // Keep a stable view identity across SMB loopback proxy rebinds,
+            // retries, and in-fullscreen media switches so VideoState and its
+            // fullscreen route stay mounted and bound to the live session (#353).
+            key: const ValueKey<String>('active_intensive_player_view'),
             request: _activePlayerRequest!,
             onBack: _handlePlayerBack,
             onRetryPlayback: _retryActivePlayback,

@@ -1423,6 +1423,16 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
         engine.currentState.errorMessage == null) {
       await engine.play();
     }
+    if (!_disposed) {
+      final latest = engine.currentState;
+      final sameSource = latest.sourceUri == null ||
+          latest.sourceUri == state.launchRequest.playableUri;
+      if (sameSource &&
+          (latest.isPlaying != state.playback.isPlaying ||
+              latest.position != state.playback.position)) {
+        _onPlaybackState(latest);
+      }
+    }
   }
 
   static final Expando<int> _latestEngineOwnerToken = Expando<int>();
@@ -1901,12 +1911,18 @@ final class IntensivePlayerController extends StateNotifier<PlayerUiState> {
       } else {
         await _playClipPreview();
       }
-      return;
-    }
-    if (state.playback.isPlaying) {
+    } else if (state.playback.isPlaying) {
       await engine.pause();
     } else {
       await engine.play();
+    }
+    if (!_disposed) {
+      final latest = engine.currentState;
+      final sameSource = latest.sourceUri == null ||
+          latest.sourceUri == state.launchRequest.playableUri;
+      if (sameSource && latest.isPlaying != state.playback.isPlaying) {
+        _onPlaybackState(latest);
+      }
     }
   }
 
