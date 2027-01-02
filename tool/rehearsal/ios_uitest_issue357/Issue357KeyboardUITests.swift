@@ -3,18 +3,17 @@ import XCTest
 
 /// Real iOS Simulator software-keyboard XCUITest driver for #357.
 ///
-/// Attaches to the ALREADY-RUNNING Flutter telemetry host via `app.activate()`
-/// (NEVER `app.launch()`, which would kill and restart the Flutter host).
-/// Waits for the atomic ready handshake (`E357_READY_FILE` + matching
-/// `E357_NONCE`) before tapping Start and real visible software-keyboard keys
-/// (`space` / `Space` / `espacio`, `delete` / `Delete`).
+/// Dual-sentence continuity suite (covers P2 review r5119370524):
+///   - Sentence 1 (`ios-kb-s1`, 12 words):
+///       wrong char 'z' + delete, then ALL 12 words including the final word
+///       'phone' across the 720ms `_scheduleAdvance` hold into Sentence 2.
+///   - Sentence 2 (`ios-kb-s2`, 4 words):
+///       types ALL 4 words including final word 'today' with real Space taps.
+///   - Final Summary:
+///       verifies the real keyboard dismisses normally once the session ends.
 ///
-/// NEVER calls `setValue(...)` or `typeText(...)`.
-/// Records actual wall-clock `dtMs` between XPC keyboard-frame samples (never
-/// assuming `usleep` equals the real sampling period).
-/// Strictly fail-closed: `status == "PASS"` ONLY when all assertions pass,
-/// exact 11 words confirmed with zero drops, zero recorded `XCTIssue`s, and
-/// atomic JSON write succeeds.
+/// NEVER calls `setValue(...)`, `typeText(...)`, or `app.launch()`.
+/// Strictly fail-closed on every assertion and atomic JSON write.
 final class Issue357KeyboardUITests: XCTestCase {
     private let echoBundleId = "app.echospeak.echoApp"
     private var activeFailureReason: String?
@@ -98,6 +97,7 @@ final class Issue357KeyboardUITests: XCTestCase {
     private func sampleKeyboardFrame(
         _ app: XCUIApplication,
         phase: String,
+        sentenceIndex: Int,
         wordIndex: Int,
         startTime: CFAbsoluteTime,
         prevSampleTime: inout CFAbsoluteTime,
@@ -125,6 +125,7 @@ final class Issue357KeyboardUITests: XCTestCase {
             "tMs": tMs,
             "dtMs": dtMs,
             "phase": phase,
+            "sentenceIndex": sentenceIndex,
             "wordIndex": wordIndex,
             "kbExists": exists,
             "kbFrame": frameDict as Any,
@@ -171,7 +172,7 @@ final class Issue357KeyboardUITests: XCTestCase {
         return (false, labels.first ?? "", lastReason)
     }
 
-    private func waitForKeyboardVisible(_ app: XCUIApplication, timeoutSec: Double = 10.0) -> CGRect? {
+    private func waitForKeyboardVisible(_ app: XCUIApplication, timeoutSec: Double = 12.0) -> CGRect? {
         let deadline = CFAbsoluteTimeGetCurrent() + timeoutSec
         while CFAbsoluteTimeGetCurrent() < deadline {
             let kb = app.keyboards.firstMatch
@@ -181,6 +182,21 @@ final class Issue357KeyboardUITests: XCTestCase {
             usleep(100_000)
         }
         return nil
+    }
+
+    private func waitForKeyboardHidden(_ app: XCUIApplication, timeoutSec: Double = 8.0) -> Bool {
+        let deadline = CFAbsoluteTimeGetCurrent() + timeoutSec
+        while CFAbsoluteTimeGetCurrent() < deadline {
+            let kb = app.keyboards.firstMatch
+            if !kb.exists {
+                return true
+            }
+            if let snap = try? kb.snapshot(), !isValidRect(snap.frame) || snap.frame.height < 50 {
+                return true
+            }
+            usleep(150_000)
+        }
+        return false
     }
 
     private func dismissQuickPathIntroIfPresent(_ app: XCUIApplication) {
@@ -194,16 +210,85 @@ final class Issue357KeyboardUITests: XCTestCase {
         }
     }
 
-    private func targetWords() -> [String] {
-        let raw = ProcessInfo.processInfo.environment["E357_WORDS"] ?? ""
-        let parsed = raw.split(separator: " ").map(String.init)
-        if parsed.count >= 12 {
-            return parsed
+    private func typeAndConfirmWord(
+        app: XCUIApplication,
+        sentenceIndex: Int,
+        wordIndex: Int,
+        word: String,
+        baseY: Double,
+        startTime: CFAbsoluteTime,
+        prevSampleTime: inout CFAbsoluteTime,
+        pollsAfterSpace: Int,
+        expectStayVisible: Bool,
+        samples: inout [[String: Any]],
+        stepResults: inout [[String: Any]],
+        minKbHeight: inout Double,
+        keyboardDropCount: inout Int
+    ) -> Bool {
+        for ch in word {
+            let s = String(ch)
+            let letterTap = tapVerifiedKey(app, labels: [s, s.uppercased()], kinds: [.key, .button])
+            guard letterTap.ok else {
+                activeFailureReason = "s\(sentenceIndex)_w\(wordIndex)_char_\(s)_failed:\(letterTap.reason)"
+                XCTFail("s\(sentenceIndex) w\(wordIndex) ('\(word)') char '\(s)' failed: \(letterTap.reason)")
+                return false
+            }
+            usleep(45_000)
         }
-        return [
-            "welcome", "everyone", "to", "the", "daily", "english",
-            "listening", "practice", "session", "on", "mobile", "phone",
-        ]
+
+        let stepSampleStart = CFAbsoluteTimeGetCurrent()
+        let preFrame = sampleKeyboardFrame(
+            app, phase: "pre_space", sentenceIndex: sentenceIndex, wordIndex: wordIndex,
+            startTime: startTime, prevSampleTime: &prevSampleTime, into: &samples
+        )
+        let spaceTap = tapVerifiedKey(
+            app, labels: ["space", "Space", "espacio", "Espacio"], kinds: [.key]
+        )
+        guard spaceTap.ok else {
+            activeFailureReason = "s\(sentenceIndex)_w\(wordIndex)_space_failed:\(spaceTap.reason)"
+            XCTFail("s\(sentenceIndex) w\(wordIndex) ('\(word)') Space tap failed: \(spaceTap.reason)")
+            return false
+        }
+
+        var wordMinH = Double.greatestFiniteMagnitude
+        var wordMaxDeltaY = 0.0
+        var wordDrops = 0
+        if expectStayVisible {
+            for poll in 0..<pollsAfterSpace {
+                usleep(25_000)
+                if let kf = sampleKeyboardFrame(
+                    app, phase: "post_space_\(poll)", sentenceIndex: sentenceIndex, wordIndex: wordIndex,
+                    startTime: startTime, prevSampleTime: &prevSampleTime, into: &samples
+                ) {
+                    let h = Double(kf.height)
+                    let dy = abs(Double(kf.origin.y) - baseY)
+                    wordMinH = min(wordMinH, h)
+                    wordMaxDeltaY = max(wordMaxDeltaY, dy)
+                    minKbHeight = min(minKbHeight, h)
+                    if h < 100.0 { wordDrops += 1 }
+                } else {
+                    wordDrops += 1
+                }
+            }
+            keyboardDropCount += wordDrops
+        }
+        let sampleSpanMs = Int(((CFAbsoluteTimeGetCurrent() - stepSampleStart) * 1000.0).rounded())
+        stepResults.append([
+            "sentenceIndex": sentenceIndex,
+            "wordIndex": wordIndex,
+            "word": word,
+            "preSpaceKbH": preFrame.map { Double($0.height) } ?? 0,
+            "minKbH": wordMinH == .greatestFiniteMagnitude ? 0 : wordMinH,
+            "maxDeltaY": wordMaxDeltaY,
+            "drops": wordDrops,
+            "samplePolls": expectStayVisible ? pollsAfterSpace : 0,
+            "sampleSpanMs": sampleSpanMs,
+        ])
+        if expectStayVisible {
+            XCTAssertEqual(wordDrops, 0, "Keyboard dropped on s\(sentenceIndex) w\(wordIndex) ('\(word)')")
+            XCTAssertLessThan(wordMaxDeltaY, 4.0, "Keyboard Y jumped \(wordMaxDeltaY)pt on s\(sentenceIndex) w\(wordIndex)")
+        }
+        return true
     }
 
     func testRealSoftwareKeyboardSpaceContinuity() {
@@ -216,15 +301,25 @@ final class Issue357KeyboardUITests: XCTestCase {
         var keyboardDropCount = 0
         var allAssertionsPassed = false
         var wrongCharAndBackspaceOk = false
+        var crossSentenceHoldOk = false
+        var finalSummaryKeyboardHidden = false
+
+        let s1Words = [
+            "welcome", "everyone", "to", "the", "daily", "english",
+            "listening", "practice", "session", "on", "mobile", "phone",
+        ]
+        let s2Words = ["good", "morning", "everyone", "today"]
 
         defer {
             let finalStatus = (allAssertionsPassed && activeFailureReason == nil) ? "PASS" : "FAIL"
-            let wrote = writeJSONAtomically([
+            _ = writeJSONAtomically([
                 "nonce": expectedNonce,
                 "status": finalStatus,
                 "failureReason": activeFailureReason as Any,
                 "allAssertionsPassed": allAssertionsPassed,
                 "wrongCharAndBackspaceOk": wrongCharAndBackspaceOk,
+                "crossSentenceHoldOk": crossSentenceHoldOk,
+                "finalSummaryKeyboardHidden": finalSummaryKeyboardHidden,
                 "confirmedWordSteps": stepResults.count,
                 "sampleCount": samples.count,
                 "minKbHeight": minKbHeight == 99999 ? 0 : minKbHeight,
@@ -232,96 +327,60 @@ final class Issue357KeyboardUITests: XCTestCase {
                 "steps": stepResults,
                 "samples": samples,
             ], name: "issue357_kb_trace.json")
-            if !wrote {
-                activeFailureReason = "trace_json_write_failed"
-            }
         }
 
         guard waitForReadyHandshake(timeoutSec: 60.0) else {
             activeFailureReason = "ready_handshake_timeout"
-            XCTFail("Timed out waiting for Flutter telemetry host READY handshake (nonce=\(expectedNonce))")
+            XCTFail("Timed out waiting for READY handshake (nonce=\(expectedNonce))")
             return
         }
 
-        // Attach to already-running Flutter telemetry host; NEVER app.launch().
         let app = XCUIApplication(bundleIdentifier: echoBundleId)
         app.activate()
 
-        // Wait for Flutter dictation host's "开始" control (prefer real accessibility
-        // node when platform semantics are active; fall back to the known centered
-        // 112x112pt circle under `IntegrationTestWidgetsFlutterBinding`, which omits
-        // Flutter semantics children in XCUITest).
         let startPred = NSPredicate(format: "label == %@ OR identifier == %@", "开始", "dictation_start_btn")
-        let startDeadline = CFAbsoluteTimeGetCurrent() + 6.0
+        let startDeadline = CFAbsoluteTimeGetCurrent() + 10.0
         var tappedStart = false
         while CFAbsoluteTimeGetCurrent() < startDeadline {
             let st = app.staticTexts.matching(startPred).firstMatch
             if st.exists && st.isHittable {
-                st.tap()
-                tappedStart = true
-                break
+                st.tap(); tappedStart = true; break
             }
             let btn = app.buttons.matching(startPred).firstMatch
             if btn.exists && btn.isHittable {
-                btn.tap()
-                tappedStart = true
-                break
-            }
-            let anyEl = app.descendants(matching: .any).matching(startPred).firstMatch
-            if anyEl.exists && anyEl.isHittable {
-                anyEl.tap()
-                tappedStart = true
-                break
+                btn.tap(); tappedStart = true; break
             }
             usleep(250_000)
         }
         if !tappedStart {
-            // Centered 112x112pt '开始' circle verified in 00_no_start_btn.png (393x852).
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.53)).tap()
-            tappedStart = true
         }
         usleep(900_000)
 
-        let field = app.textFields.firstMatch
-        if field.waitForExistence(timeout: 3.0) && field.isHittable {
-            field.tap()
-        }
-
         guard let baseKb = waitForKeyboardVisible(app, timeoutSec: 12.0) else {
             saveScreenshot("00_no_keyboard.png")
-            try? app.debugDescription.write(
-                to: outDir.appendingPathComponent("00_no_keyboard_hierarchy.txt"),
-                atomically: true,
-                encoding: .utf8
-            )
             activeFailureReason = "keyboard_not_visible"
             XCTFail("Real iOS software keyboard did not become visible")
             return
         }
         dismissQuickPathIntroIfPresent(app)
         saveScreenshot("01_initial_kb.png")
-
-        let baseHeight = Double(baseKb.height)
         let baseY = Double(baseKb.origin.y)
-        let words = targetWords()
-        let requiredConfirmations = 11
 
-        // Step A: Wrong-char ('z') + real Delete/Backspace correction on word 0.
-        let wrongTap = tapVerifiedKey(app, labels: ["z", "Z"], kinds: [.key])
-        guard wrongTap.ok else {
-            activeFailureReason = "wrong_char_tap_failed:\(wrongTap.reason)"
-            XCTFail("Failed to tap wrong char 'z': \(wrongTap.reason)")
+        // Step A: Wrong-char ('z') + real Delete/Backspace correction on s0 w0.
+        guard tapVerifiedKey(app, labels: ["z", "Z"], kinds: [.key]).ok else {
+            activeFailureReason = "wrong_char_tap_failed"
+            XCTFail("Failed to tap wrong char 'z'")
             return
         }
         usleep(120_000)
-        let delTap = tapVerifiedKey(app, labels: ["delete", "Delete"], kinds: [.key, .button])
-        guard delTap.ok else {
-            activeFailureReason = "delete_tap_failed:\(delTap.reason)"
-            XCTFail("Failed to tap backspace/delete: \(delTap.reason)")
+        guard tapVerifiedKey(app, labels: ["delete", "Delete"], kinds: [.key, .button]).ok else {
+            activeFailureReason = "delete_tap_failed"
+            XCTFail("Failed to tap delete")
             return
         }
         if let kf = sampleKeyboardFrame(
-            app, phase: "after_backspace", wordIndex: 0,
+            app, phase: "after_backspace", sentenceIndex: 0, wordIndex: 0,
             startTime: start, prevSampleTime: &prevSampleTime, into: &samples
         ) {
             minKbHeight = min(minKbHeight, Double(kf.height))
@@ -331,88 +390,67 @@ final class Issue357KeyboardUITests: XCTestCase {
         }
         guard wrongCharAndBackspaceOk else {
             activeFailureReason = "keyboard_dropped_after_backspace"
-            XCTFail("Keyboard dropped or missing after wrong-char + backspace")
+            XCTFail("Keyboard dropped after backspace")
             return
         }
 
-        // Step B: Type 11 words via real letter keys and confirm each with real Space/espacio.
-        for i in 0..<requiredConfirmations {
-            let word = words[i]
-            for ch in word {
-                let s = String(ch)
-                let letterTap = tapVerifiedKey(app, labels: [s, s.uppercased()], kinds: [.key, .button])
-                guard letterTap.ok else {
-                    activeFailureReason = "word_\(i)_char_\(s)_failed:\(letterTap.reason)"
-                    XCTFail("Word \(i) ('\(word)') char '\(s)' failed: \(letterTap.reason)")
-                    return
-                }
-                usleep(45_000)
-            }
-
-            let stepSampleStart = CFAbsoluteTimeGetCurrent()
-            let preFrame = sampleKeyboardFrame(
-                app, phase: "pre_space", wordIndex: i,
-                startTime: start, prevSampleTime: &prevSampleTime, into: &samples
+        // Step B: Sentence 1 — ALL 12 words, with extended polling across the
+        // 720ms `_scheduleAdvance` hold after final word 'phone' (index 11).
+        for i in 0..<s1Words.count {
+            let isFinalS1 = (i == s1Words.count - 1)
+            let ok = typeAndConfirmWord(
+                app: app,
+                sentenceIndex: 0,
+                wordIndex: i,
+                word: s1Words[i],
+                baseY: baseY,
+                startTime: start,
+                prevSampleTime: &prevSampleTime,
+                pollsAfterSpace: isFinalS1 ? 24 : 8,
+                expectStayVisible: true,
+                samples: &samples,
+                stepResults: &stepResults,
+                minKbHeight: &minKbHeight,
+                keyboardDropCount: &keyboardDropCount
             )
-            let spaceTap = tapVerifiedKey(
-                app, labels: ["space", "Space", "espacio", "Espacio"], kinds: [.key]
+            if !ok { return }
+            if i == 5 { saveScreenshot("02_mid_words.png") }
+        }
+        saveScreenshot("03_after_s1_transition.png")
+        crossSentenceHoldOk = (keyboardDropCount == 0)
+
+        // Step C: Sentence 2 — words 0..2 MUST keep keyboard steady; final word 3
+        // ('today') ends the session and keyboard MUST dismiss naturally.
+        for i in 0..<s2Words.count {
+            let isFinalS2 = (i == s2Words.count - 1)
+            let ok = typeAndConfirmWord(
+                app: app,
+                sentenceIndex: 1,
+                wordIndex: i,
+                word: s2Words[i],
+                baseY: baseY,
+                startTime: start,
+                prevSampleTime: &prevSampleTime,
+                pollsAfterSpace: isFinalS2 ? 0 : 8,
+                expectStayVisible: !isFinalS2,
+                samples: &samples,
+                stepResults: &stepResults,
+                minKbHeight: &minKbHeight,
+                keyboardDropCount: &keyboardDropCount
             )
-            guard spaceTap.ok else {
-                activeFailureReason = "word_\(i)_space_failed:\(spaceTap.reason)"
-                XCTFail("Word \(i) ('\(word)') Space tap failed: \(spaceTap.reason)")
-                return
-            }
-
-            var wordMinH = Double.greatestFiniteMagnitude
-            var wordMaxDeltaY = 0.0
-            var wordDrops = 0
-            let pollsPerWord = 10
-            for poll in 0..<pollsPerWord {
-                usleep(20_000)
-                if let kf = sampleKeyboardFrame(
-                    app, phase: "post_space_\(poll)", wordIndex: i,
-                    startTime: start, prevSampleTime: &prevSampleTime, into: &samples
-                ) {
-                    let h = Double(kf.height)
-                    let dy = abs(Double(kf.origin.y) - baseY)
-                    wordMinH = min(wordMinH, h)
-                    wordMaxDeltaY = max(wordMaxDeltaY, dy)
-                    minKbHeight = min(minKbHeight, h)
-                    if h < 100.0 {
-                        wordDrops += 1
-                    }
-                } else {
-                    wordDrops += 1
-                }
-            }
-            let sampleSpanMs = Int(((CFAbsoluteTimeGetCurrent() - stepSampleStart) * 1000.0).rounded())
-            keyboardDropCount += wordDrops
-            stepResults.append([
-                "wordIndex": i,
-                "word": word,
-                "preSpaceKbH": preFrame.map { Double($0.height) } ?? 0,
-                "minKbH": wordMinH == .greatestFiniteMagnitude ? 0 : wordMinH,
-                "maxDeltaY": wordMaxDeltaY,
-                "drops": wordDrops,
-                "samplePolls": pollsPerWord,
-                "sampleSpanMs": sampleSpanMs,
-            ])
-
-            if i == 5 {
-                saveScreenshot("02_mid_words.png")
-            }
-            XCTAssertEqual(wordDrops, 0, "Keyboard dropped on word \(i) ('\(word)')")
-            XCTAssertLessThan(wordMaxDeltaY, 4.0, "Keyboard Y jumped \(wordMaxDeltaY)pt on word \(i) ('\(word)')")
+            if !ok { return }
         }
 
-        saveScreenshot("03_final.png")
-        let allStepsClean = stepResults.count == requiredConfirmations &&
+        finalSummaryKeyboardHidden = waitForKeyboardHidden(app, timeoutSec: 8.0)
+        saveScreenshot("04_summary_dismissed.png")
+        XCTAssertTrue(finalSummaryKeyboardHidden, "Keyboard stayed open after final sentence summary")
+
+        let expectedSteps = s1Words.count + s2Words.count
+        let allStepsClean = stepResults.count == expectedSteps &&
             keyboardDropCount == 0 &&
-            stepResults.allSatisfy { (($0["drops"] as? Int) ?? 1) == 0 && (($0["maxDeltaY"] as? Double) ?? 999) < 4.0 }
-        XCTAssertTrue(
-            allStepsClean,
-            "Keyboard continuity check failed: steps=\(stepResults.count) drops=\(keyboardDropCount) baseHeight=\(baseHeight)"
-        )
+            crossSentenceHoldOk &&
+            finalSummaryKeyboardHidden
+        XCTAssertTrue(allStepsClean, "Dual-sentence keyboard continuity failed: steps=\(stepResults.count) drops=\(keyboardDropCount)")
         if allStepsClean && activeFailureReason == nil {
             allAssertionsPassed = true
         }

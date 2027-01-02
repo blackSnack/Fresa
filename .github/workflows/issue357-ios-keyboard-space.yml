@@ -218,15 +218,20 @@ jobs:
           kb = json.loads((out_dir / "issue357_kb_trace.json").read_text(encoding="utf-8"))
           dart = json.loads((out_dir / "issue357_dart_result.json").read_text(encoding="utf-8"))
           assert kb["nonce"] == nonce and kb["status"] == "PASS", kb
-          assert kb["confirmedWordSteps"] == 11 and kb["keyboardDropCount"] == 0, kb
+          assert kb["confirmedWordSteps"] == 16 and kb["keyboardDropCount"] == 0, kb
           assert kb["wrongCharAndBackspaceOk"] is True, kb
+          assert kb["crossSentenceHoldOk"] is True, kb
+          assert kb["finalSummaryKeyboardHidden"] is True, kb
           assert dart["nonce"] == nonce and dart["status"] == "PASS", dart
-          assert dart["confirmedCount"] == 11, dart
+          assert dart["totalConfirmedWords"] == 16, dart
+          assert dart["holdTransitionObserved"] is True, dart
+          assert dart["summaryReached"] is True and dart["finalSummaryDismissedKeyboard"] is True, dart
           assert dart["firstKbOpenMs"] >= 0 and dart["minInsetAfterOpen"] > 100, dart
           assert dart["transientDropCount"] == 0, dart
+          assert dart["maxPillDrift"] < 2.0, dart
           assert dart["sawWrongInput"] is True and dart["sawBackspaceRevert"] is True, dart
           shots = {}
-          for name in ("01_initial_kb.png", "02_mid_words.png", "03_final.png"):
+          for name in ("01_initial_kb.png", "02_mid_words.png", "03_after_s1_transition.png", "04_summary_dismissed.png"):
               p = out_dir / name
               assert p.is_file(), f"missing screenshot {p}"
               raw = p.read_bytes()
