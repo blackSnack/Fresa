@@ -212,7 +212,7 @@ void main() {
       final learningRecords = InMemoryLearningRecordPort();
       await learningRecords.saveDictationItem(
         libId,
-        DictationItemRecord(
+        const DictationItemRecord(
           id: 'cross-s1',
           languageCode: 'en',
           sourceKind: 'intensive',
@@ -222,7 +222,7 @@ void main() {
       );
       await learningRecords.saveDictationItem(
         libId,
-        DictationItemRecord(
+        const DictationItemRecord(
           id: 'cross-s2',
           languageCode: 'en',
           sourceKind: 'intensive',

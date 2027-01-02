@@ -750,8 +750,8 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
     _advancePending = true;
     _pendingAdvanceTimer?.cancel();
     _pendingAdvanceTimer = Timer(const Duration(milliseconds: 720), () {
-      _advancePending = false;
       if (!mounted) return;
+      _advancePending = false;
       unawaited(_completeCurrentSentence(wasCorrect: wasCorrect));
     });
   }
@@ -1436,10 +1436,11 @@ class _DictationTabViewState extends ConsumerState<DictationTabView>
         : _WordSlotStatus.idle;
     final hasNextSentence =
         _sessionController.itemIndex + 1 < _sessionController.batch.length;
-    final holdFieldOnLastSlot = _advancePending &&
-        _slotIndex >= _slots.length &&
-        index == _slots.length - 1 &&
-        hasNextSentence;
+    final holdFieldOnLastSlot =
+        (_advancePending || _sessionController.isCompleting) &&
+            _slotIndex >= _slots.length &&
+            index == _slots.length - 1 &&
+            hasNextSentence;
     final isActive = index == _slotIndex || holdFieldOnLastSlot;
     final draftText = _wordDrafts.length > index ? _wordDrafts[index] : '';
     final statusColor = status == _WordSlotStatus.correct
