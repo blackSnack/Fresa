@@ -566,7 +566,34 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
+    // Reusable per-worker Silero VAD Isolate sessions scoped to this sparse
+    // alignment call (#263). Pre-opening slot 0 overlaps cold sherpa_onnx +
+    // VoiceActivityDetector initialization with libmpv window 0/1 decoding,
+    // eliminates dual cold Ort::Env lock contention, and reuses the ONNX
+    // session via vad.reset() across subsequent windows.
+    final vadSessions =
+        <int, Future<({SileroVadWorkerSession? session, Object? error})>>{};
+
+    Future<({SileroVadWorkerSession? session, Object? error})>
+        ensureVadSession(int workerSlot) {
+      return vadSessions.putIfAbsent(workerSlot, () {
+        return SileroVadWorkerSession.open(
+          modelPath: modelFile!.path,
+          isWindows: Platform.isWindows,
+          sampleRate: 16000,
+          numThreadsOverride: vadNumThreadsOverride,
+        ).then<({SileroVadWorkerSession? session, Object? error})>(
+          (s) => (session: s, error: null),
+          onError: (Object error, StackTrace _) => (
+            session: null,
+            error: error,
+          ),
+        );
+      });
+    }
+
     Future<AudioSpeechWindow> runVadForWindow({
+      required int workerSlot,
       required int windowIndex,
       required int requestedStartMs,
       required File pcmFile,
@@ -590,15 +617,15 @@ final class PlatformAudioEnvelopeExtractor
             cancelToken: effectiveCancel,
           );
         } else {
-          localEnv = await runSileroVadOnPcm16File(
+          final sessionRes = await ensureVadSession(workerSlot);
+          if (sessionRes.error != null || sessionRes.session == null) {
+            throw sessionRes.error ??
+                StateError('Failed to initialize Silero VAD worker session');
+          }
+          localEnv = await sessionRes.session!.runOnPcm16File(
             pcmPath: pcmFile.path,
-            modelPath: modelFile!.path,
-            isWindows: Platform.isWindows,
-            sampleRate: 16000,
             frameMs: frameMs,
             cancelToken: effectiveCancel,
-            maxShards: 1,
-            numThreadsOverride: vadNumThreadsOverride,
             onStageTimings: (t) => vadStages = t,
           );
         }
@@ -648,6 +675,7 @@ final class PlatformAudioEnvelopeExtractor
     // inference failure during another window's native PCM decode can never
     // surface as an uncaught asynchronous Zone error.
     Future<_PipelinedVadOutcome> startPipelinedVad({
+      required int workerSlot,
       required int windowIndex,
       required int requestedStartMs,
       required File pcmFile,
@@ -661,6 +689,7 @@ final class PlatformAudioEnvelopeExtractor
       required CancelToken? effectiveCancel,
     }) {
       return runVadForWindow(
+        workerSlot: workerSlot,
         windowIndex: windowIndex,
         requestedStartMs: requestedStartMs,
         pcmFile: pcmFile,
@@ -731,7 +760,7 @@ final class PlatformAudioEnvelopeExtractor
         }
       }
 
-      Future<void> runWorker() async {
+      Future<void> runWorker(int workerSlot) async {
         Future<_PipelinedVadOutcome>? workerPendingVad;
         int? pendingLocalIdx;
 
@@ -941,6 +970,7 @@ final class PlatformAudioEnvelopeExtractor
             // Pipeline overlap within this worker: run Silero VAD on this
             // window while this worker starts decoding the next queued window.
             workerPendingVad = startPipelinedVad(
+              workerSlot: workerSlot,
               windowIndex: windowIndex,
               requestedStartMs: w.targetStartMs,
               pcmFile: tempPcm,
@@ -968,7 +998,10 @@ final class PlatformAudioEnvelopeExtractor
       try {
         final workerCount = math.min<int>(maxConcurrency, batch.length);
         await Future.wait<void>(
-          List<Future<void>>.generate(workerCount, (_) => runWorker()),
+          List<Future<void>>.generate(
+            workerCount,
+            (slot) => runWorker(slot),
+          ),
         );
       } finally {
         cancelToken?.removeListener(forwardParentCancel);
@@ -998,6 +1031,11 @@ final class PlatformAudioEnvelopeExtractor
             EchoError(code: EchoErrorCode.cancelled, message: '音频对齐已取消'),
           );
         }
+        // Start initializing worker slot 0's Silero VAD Isolate immediately so
+        // cold dyld / ONNX Runtime session creation overlaps with window 0/1
+        // libmpv HTTP Range open + decode instead of sitting on the critical
+        // path (#263).
+        unawaited(ensureVadSession(0));
       }
 
       final pass1Res = await runBatch(primaryWindows, 0);
@@ -1073,6 +1111,12 @@ final class PlatformAudioEnvelopeExtractor
         ),
       );
     } finally {
+      for (final sessionFut in vadSessions.values) {
+        try {
+          final res = await sessionFut;
+          await res.session?.close();
+        } catch (_) {}
+      }
       for (final f in tempFiles) {
         try {
           if (f.existsSync()) f.deleteSync();
