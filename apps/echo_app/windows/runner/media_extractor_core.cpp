@@ -198,8 +198,10 @@ bool LoadLibmpv(const std::wstring& override_path,
     api->module = LoadLibraryW(override_path.c_str());
     api->owns_module = (api->module != nullptr);
   } else {
-    api->module = GetModuleHandleW(L"libmpv-2.dll");
-    if (api->module == nullptr) {
+    if (GetModuleHandleExW(0, L"libmpv-2.dll", &api->module) &&
+        api->module != nullptr) {
+      api->owns_module = true;
+    } else {
       api->module = LoadLibraryW(L"libmpv-2.dll");
       api->owns_module = (api->module != nullptr);
     }
