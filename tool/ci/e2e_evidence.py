@@ -791,16 +791,28 @@ def select_latest_module_evidence(
                 attempt_num = int(m.group(1))
                 if attempt_num > max_attempt:
                     continue
-                slot_src = os.path.join(staging_dir, entry, slot)
-                if os.path.isdir(slot_src):
-                    candidates.append((attempt_num, slot_src))
+                candidates.append((attempt_num, os.path.join(staging_dir, entry)))
         if not candidates:
             errors.append(
                 f"no matching module evidence dir for suite={suite!r} run_id={run_id_str!r} attempt<={max_attempt}"
             )
             continue
         candidates.sort(key=lambda x: x[0])
-        win_attempt, win_src = candidates[-1]
+        win_attempt, win_art_dir = candidates[-1]
+        win_src = os.path.join(win_art_dir, slot)
+        if not os.path.isdir(win_src):
+            errors.append(
+                f"latest attempt dir for suite={suite!r} (attempt={win_attempt}) is missing suite slot dir {slot!r} "
+                "(fail-closed: refusing fallback to older attempt)"
+            )
+            continue
+        win_gate_ev = os.path.join(win_src, "gate_evidence.json")
+        if not os.path.isfile(win_gate_ev):
+            errors.append(
+                f"latest attempt dir for suite={suite!r} (attempt={win_attempt}) is missing gate_evidence.json "
+                "(fail-closed: refusing fallback to older attempt)"
+            )
+            continue
         slot_dst = os.path.join(dest_dir, slot)
         if os.path.exists(slot_dst):
             shutil.rmtree(slot_dst)

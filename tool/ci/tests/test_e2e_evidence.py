@@ -1460,6 +1460,36 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             self.assertEqual(bad["status"], "FAIL")
             self.assertTrue(any("smb_align" in e for e in bad["errors"]))
 
+            # Negative: attempt 2 exists WITHOUT slot dir -> MUST FAIL (no silent fallback to attempt 1 PASS)
+            staging_no_slot = Path(td) / "staging_no_slot"
+            s1 = staging_no_slot / f"echo-ios-module-playback_progress-{run_id}-attempt1" / "playback_progress"
+            s1.mkdir(parents=True)
+            (s1 / "gate_evidence.json").write_text(json.dumps({"attempt": 1, "status": "PASS"}), encoding="utf-8")
+            (staging_no_slot / f"echo-ios-module-playback_progress-{run_id}-attempt2").mkdir(parents=True)
+            bad_no_slot = ev.select_latest_module_evidence(
+                staging_dir=str(staging_no_slot),
+                dest_dir=str(Path(td) / "dest_no_slot"),
+                required_suites=["playback_progress"],
+                expected_run_id=run_id,
+                max_attempt=2,
+            )
+            self.assertEqual(bad_no_slot["status"], "FAIL")
+            self.assertTrue(any("missing suite slot dir" in e for e in bad_no_slot["errors"]))
+
+            # Negative: attempt 2 slot dir exists WITHOUT gate_evidence.json -> MUST FAIL (no fallback to attempt 1 PASS)
+            s2_empty = staging_no_slot / f"echo-ios-module-playback_progress-{run_id}-attempt2" / "playback_progress"
+            s2_empty.mkdir(parents=True)
+            (s2_empty / "test.log").write_text("partial", encoding="utf-8")
+            bad_no_ev = ev.select_latest_module_evidence(
+                staging_dir=str(staging_no_slot),
+                dest_dir=str(Path(td) / "dest_no_ev"),
+                required_suites=["playback_progress"],
+                expected_run_id=run_id,
+                max_attempt=2,
+            )
+            self.assertEqual(bad_no_ev["status"], "FAIL")
+            self.assertTrue(any("missing gate_evidence.json" in e for e in bad_no_ev["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
