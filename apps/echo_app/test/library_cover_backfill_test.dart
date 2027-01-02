@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:adapter_media/adapter_media.dart';
@@ -1520,6 +1521,163 @@ void main() {
           .valueOrNull!;
       expect(updated.durationMs, 91000);
       expect(updated.coverBlobHash, isNotNull);
+    },
+  );
+
+  test(
+    'background cover/duration backfill preserves concurrent playback progress updates for series episodes and standalone items',
+    () async {
+      final container = (await bundle.containerAndGroup.createContainer(
+        StudyLibraryId.en,
+        kind: MediaContainerKind.series,
+        title: 'Concurrent Progress Series',
+      ))
+          .valueOrNull!;
+      final ep1 = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Ep1',
+          containerId: container.id,
+          episodeOrder: 1,
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: '${tempDir.path}/ep1.mkv',
+          durationMs: 40000,
+        ),
+      ))
+          .valueOrNull!;
+      final standalone = (await bundle.mediaLibrary.importMediaItem(
+        StudyLibraryId.en,
+        NewMediaItemRequest(
+          mediaType: 'video',
+          title: 'Standalone Video',
+          sourceScheme: MediaSourceScheme.local,
+          sourceUri: '${tempDir.path}/standalone.mkv',
+          durationMs: 0,
+        ),
+      ))
+          .valueOrNull!;
+
+      final fakeJpeg = Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xD9]);
+      final epProbeStarted = Completer<void>();
+      final releaseEpProbe = Completer<void>();
+      final epProbe = _FakeProbe((_, __) async {
+        if (!epProbeStarted.isCompleted) epProbeStarted.complete();
+        await releaseEpProbe.future;
+        return Ok<MediaMetadata, EchoError>(
+          MediaMetadata(durationMs: 40000, firstFrameJpeg: fakeJpeg),
+        );
+      });
+
+      final epBackfillFuture = backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: epProbe,
+        entry: LibraryEntry(
+          id: container.id,
+          isContainer: true,
+          mediaType: 'series',
+          title: container.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 40000,
+          lastPositionMs: 0,
+          updatedAt: container.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          episodeCount: 1,
+          sourceUri: ep1.sourceUri,
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+      );
+
+      await epProbeStarted.future;
+      // Simulate playback saving Ep1 position while cover backfill probe is in flight.
+      final saveEpPos = await bundle.mediaLibrary.updatePlaybackPosition(
+        StudyLibraryId.en,
+        ep1.id,
+        5400,
+      );
+      expect(saveEpPos.isOk, isTrue);
+      releaseEpProbe.complete();
+      expect(await epBackfillFuture, isTrue);
+
+      final ep1After = (await bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        ep1.id,
+      ))
+          .valueOrNull!;
+      expect(ep1After.coverBlobHash, isNotNull);
+      expect(ep1After.lastPositionMs, 5400);
+
+      // Same race check for standalone item whose duration AND cover are backfilled.
+      final singleProbeStarted = Completer<void>();
+      final releaseSingleProbe = Completer<void>();
+      final singleProbe = _FakeProbe((_, __) async {
+        if (!singleProbeStarted.isCompleted) singleProbeStarted.complete();
+        await releaseSingleProbe.future;
+        return Ok<MediaMetadata, EchoError>(
+          MediaMetadata(durationMs: 40021, firstFrameJpeg: fakeJpeg),
+        );
+      });
+
+      final singleBackfillFuture = backfillSplitDbLibraryEntryMetadata(
+        libraryId: StudyLibraryId.en,
+        mediaLibrary: bundle.mediaLibrary,
+        containerAndGroup: bundle.containerAndGroup,
+        assetLedger: bundle.assetLedger,
+        serviceProviderStore: bundle.serviceProviderStore,
+        probe: singleProbe,
+        entry: LibraryEntry(
+          id: standalone.id,
+          isContainer: false,
+          mediaType: 'video',
+          title: standalone.title,
+          sourceScheme: 'local',
+          sourceLabel: '本地',
+          durationMs: 0,
+          lastPositionMs: 0,
+          updatedAt: standalone.updatedAt,
+          sourceStatus: MediaSourceStatus.available,
+          sourceUri: standalone.sourceUri,
+        ),
+        bookmarkService: const LocalPathBookmarkService(),
+        scraper: scraper,
+        scraperSettings: const CoverScraperSettings(
+          enabled: false,
+          autoScrapeOnImport: false,
+        ),
+        contentRegistry: registry,
+        logger: logger,
+      );
+
+      await singleProbeStarted.future;
+      final saveSinglePos = await bundle.mediaLibrary.updatePlaybackPosition(
+        StudyLibraryId.en,
+        standalone.id,
+        11200,
+      );
+      expect(saveSinglePos.isOk, isTrue);
+      releaseSingleProbe.complete();
+      expect(await singleBackfillFuture, isTrue);
+
+      final singleAfter = (await bundle.mediaLibrary.getMediaItem(
+        StudyLibraryId.en,
+        standalone.id,
+      ))
+          .valueOrNull!;
+      expect(singleAfter.coverBlobHash, isNotNull);
+      expect(singleAfter.durationMs, 40021);
+      expect(singleAfter.lastPositionMs, 11200);
     },
   );
 }
