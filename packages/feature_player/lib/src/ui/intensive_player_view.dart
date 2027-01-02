@@ -18,6 +18,7 @@ import 'blind_gloss_hint.dart';
 import 'echo_audio_wave_widgets.dart';
 import 'fullscreen_player_overlay.dart';
 import 'magnetic_clipper_panel.dart';
+import 'player_episode_selector.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
 import 'track_manager_shell.dart';
@@ -66,6 +67,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     this.onTapWord,
     this.customWordLookupBuilder,
     this.onAdvanceToNextEpisode,
+    this.onSelectEpisode,
   });
 
   final PlayerLaunchRequest request;
@@ -80,6 +82,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
     PlayerCueItem? cue,
   )? customWordLookupBuilder;
   final VoidCallback? onAdvanceToNextEpisode;
+  final ValueChanged<String>? onSelectEpisode;
 
   @override
   ConsumerState<IntensivePlayerView> createState() =>
@@ -89,7 +92,7 @@ class IntensivePlayerView extends ConsumerStatefulWidget {
 class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'player_focus');
   final GlobalKey _clipperHostKey = GlobalKey(debugLabel: 'clipper_panel_host');
-  late final _ClipperPanelHost _clipperPanelHost;
+  late _ClipperPanelHost _clipperPanelHost;
   int _snapshotLoadGeneration = 0;
 
   @override
@@ -102,6 +105,21 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       key: _clipperHostKey,
       request: widget.request,
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant IntensivePlayerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.request.mediaId != widget.request.mediaId ||
+        oldWidget.request.sourceUri != widget.request.sourceUri) {
+      ++_snapshotLoadGeneration;
+    }
+    if (oldWidget.request != widget.request) {
+      _clipperPanelHost = _ClipperPanelHost(
+        key: _clipperHostKey,
+        request: widget.request,
+      );
+    }
   }
 
   @override
@@ -214,6 +232,8 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
           nextEpisodeId: latestRequest.nextEpisodeId,
           autoAdvanceFromPreviousOutro:
               latestRequest.autoAdvanceFromPreviousOutro,
+          seriesTitle: latestRequest.seriesTitle,
+          seriesEpisodes: latestRequest.seriesEpisodes,
           cues: snap.cues
               .map(
                 (c) => PlayerCueItem(
@@ -264,6 +284,8 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
         skipOutroMs: latestRequest.skipOutroMs,
         nextEpisodeId: latestRequest.nextEpisodeId,
         autoAdvanceFromPreviousOutro: latestRequest.autoAdvanceFromPreviousOutro,
+        seriesTitle: latestRequest.seriesTitle,
+        seriesEpisodes: latestRequest.seriesEpisodes,
         cues: res.cues,
       ),
     );
@@ -352,6 +374,34 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
       onApplyToSeries: uiState.launchRequest.isSeriesEpisode
           ? controller.applySkipConfigToSeries
           : null,
+    );
+  }
+
+  Future<void> _openEpisodeSelectorModal(PlayerUiState uiState) async {
+    if (!uiState.launchRequest.canSelectEpisodes) return;
+    if (uiState.shadowingState.isRecording) return;
+    final deviceClass = EchoDeviceClassScope.of(context);
+    final isPhone = deviceClass.formFactor == DeviceFormFactor.phone;
+    await showEchoModal<void>(
+      context: context,
+      maxWidth: 440,
+      maxHeightFactor: isPhone ? 0.74 : 0.82,
+      builder: (modalContext) => SizedBox(
+        height:
+            MediaQuery.sizeOf(modalContext).height * (isPhone ? 0.68 : 0.72),
+        child: PlayerEpisodeSelectorPanel(
+          key: const ValueKey<String>('normal_player_episode_selector'),
+          seriesTitle: uiState.launchRequest.seriesTitle ?? '选集',
+          episodes: uiState.launchRequest.seriesEpisodes,
+          currentMediaId: uiState.launchRequest.mediaId,
+          isPlaying: uiState.playback.isPlaying,
+          showGrabHandle: false,
+          onClose: () => Navigator.of(modalContext).pop(),
+          onSelectEpisode: (episodeId) {
+            widget.onSelectEpisode?.call(episodeId);
+          },
+        ),
+      ),
     );
   }
 
@@ -456,6 +506,12 @@ class _IntensivePlayerViewState extends ConsumerState<IntensivePlayerView> {
                 onOpenSkipIntroOutro: () =>
                     _openSkipIntroOutroDialog(controller, uiState),
                 onBack: widget.onBack,
+                episodeCountLabel: uiState.launchRequest.canSelectEpisodes
+                    ? '${uiState.launchRequest.currentEpisodeIndex1Based}/${uiState.launchRequest.seriesEpisodes.length}'
+                    : null,
+                onOpenEpisodes: uiState.launchRequest.canSelectEpisodes
+                    ? () => unawaited(_openEpisodeSelectorModal(uiState))
+                    : null,
               ),
               if (uiState.launchRequest.isPrimaryLanguageMismatch)
                 const _LanguageMismatchBanner(
@@ -565,16 +621,21 @@ class _PlayerHeader extends StatelessWidget {
     required this.onBack,
     required this.skipConfig,
     required this.onOpenSkipIntroOutro,
+    this.episodeCountLabel,
+    this.onOpenEpisodes,
   });
 
   final String title;
   final VoidCallback onBack;
   final SkipIntroOutroConfig skipConfig;
   final VoidCallback onOpenSkipIntroOutro;
+  final String? episodeCountLabel;
+  final VoidCallback? onOpenEpisodes;
 
   @override
   Widget build(BuildContext context) {
     final tokens = EchoStyleTokens.of(context);
+    final hasEpisodes = episodeCountLabel != null && onOpenEpisodes != null;
     return SizedBox(
       height: 48,
       child: DecoratedBox(
@@ -588,7 +649,10 @@ class _PlayerHeader extends StatelessWidget {
             Positioned.fill(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 56),
+                  padding: EdgeInsets.only(
+                    left: 56,
+                    right: hasEpisodes ? 148 : 56,
+                  ),
                   child: Text(
                     title,
                     maxLines: 1,
@@ -614,9 +678,64 @@ class _PlayerHeader extends StatelessWidget {
             Positioned(
               right: 16,
               top: 7,
-              child: PlayerMoreMenuButton(
-                skipConfig: skipConfig,
-                onOpenSkipIntroOutro: onOpenSkipIntroOutro,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (hasEpisodes) ...<Widget>[
+                    InkWell(
+                      key: const ValueKey<String>('player_header_episodes_btn'),
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                      onTap: onOpenEpisodes,
+                      child: Container(
+                        height: 30,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: tokens.bgElevated,
+                          borderRadius:
+                              BorderRadius.circular(tokens.pillRadius),
+                          border:
+                              Border.fromBorderSide(tokens.subtleBorderSide),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            EchoV6Icon(
+                              EchoV6IconKind.episodes,
+                              size: 13,
+                              color: tokens.textPrimary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              '选集',
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              episodeCountLabel!,
+                              style: TextStyle(
+                                color: tokens.textSecondary,
+                                fontFamily: tokens.monoFontFamily,
+                                fontFamilyFallback:
+                                    tokens.monoFontFamilyFallback,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  PlayerMoreMenuButton(
+                    skipConfig: skipConfig,
+                    onOpenSkipIntroOutro: onOpenSkipIntroOutro,
+                  ),
+                ],
               ),
             ),
           ],
@@ -700,6 +819,7 @@ class _DesktopPlayerLayout extends StatelessWidget {
               uiState: uiState,
               controllerRequest: player.request,
               onTrackUpdated: player.onTrackUpdated,
+              onSelectEpisode: player.onSelectEpisode,
               onRetryPlayback: player.onRetryPlayback,
               desktop: desktop,
               onTogglePlay: controller.togglePlayPause,
@@ -793,6 +913,7 @@ class _TabletPortraitLayout extends StatelessWidget {
       uiState: uiState,
       controllerRequest: player.request,
       onTrackUpdated: player.onTrackUpdated,
+      onSelectEpisode: player.onSelectEpisode,
       onRetryPlayback: player.onRetryPlayback,
       desktop: desktop,
       onTogglePlay: controller.togglePlayPause,
@@ -1049,6 +1170,7 @@ class _PhonePortraitLayout extends StatelessWidget {
           uiState: uiState,
           controllerRequest: player.request,
           onTrackUpdated: player.onTrackUpdated,
+          onSelectEpisode: player.onSelectEpisode,
           onRetryPlayback: player.onRetryPlayback,
           fillHeight: canPinBottom || isLandscapeCompact,
           mediaAspectRatio: isLandscapeCompact ? aspectRatio : null,
@@ -1193,12 +1315,14 @@ class _FullscreenPlayerControls extends ConsumerWidget {
     required this.request,
     required this.desktop,
     this.onTrackUpdated,
+    this.onSelectEpisode,
   });
 
   final VoidCallback onExitFullscreen;
   final PlayerLaunchRequest request;
   final bool desktop;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final ValueChanged<String>? onSelectEpisode;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1221,6 +1345,7 @@ class _FullscreenPlayerControls extends ConsumerWidget {
       desktop: desktop,
       onExitFullscreen: onExitFullscreen,
       onTrackUpdated: onTrackUpdated,
+      onSelectEpisode: onSelectEpisode,
     );
   }
 }
@@ -1483,6 +1608,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
     required this.onSeek,
     this.controllerRequest,
     this.onTrackUpdated,
+    this.onSelectEpisode,
     this.onRetryPlayback,
     this.onRateSelected,
     this.fillHeight = false,
@@ -1493,6 +1619,7 @@ class _LockedVideoStage extends ConsumerStatefulWidget {
   final PlayerUiState uiState;
   final PlayerLaunchRequest? controllerRequest;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final ValueChanged<String>? onSelectEpisode;
   final VoidCallback? onRetryPlayback;
   final Future<void> Function() onTogglePlay;
   final ValueChanged<Duration> onSeek;
@@ -1515,10 +1642,23 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
   Timer? _hideTimer;
   bool _controlsVisible = false;
   String? _dismissedErrorMessage;
+  late final ValueNotifier<PlayerLaunchRequest> _liveRequestNotifier;
+
+  @override
+  void initState() {
+    super.initState();
+    _liveRequestNotifier = ValueNotifier<PlayerLaunchRequest>(
+      widget.controllerRequest ?? widget.uiState.launchRequest,
+    );
+  }
 
   @override
   void didUpdateWidget(covariant _LockedVideoStage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final nextReq = widget.controllerRequest ?? widget.uiState.launchRequest;
+    if (_liveRequestNotifier.value != nextReq) {
+      _liveRequestNotifier.value = nextReq;
+    }
     final nextErr = widget.uiState.playback.errorMessage;
     if (nextErr != oldWidget.uiState.playback.errorMessage) {
       _dismissedErrorMessage = null;
@@ -1528,6 +1668,7 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _liveRequestNotifier.dispose();
     super.dispose();
   }
 
@@ -1575,11 +1716,16 @@ class _LockedVideoStageState extends ConsumerState<_LockedVideoStage> {
         ? surfaceBuilder(
             context,
             renderSurface,
-            (context, onExitFullscreen) => _FullscreenPlayerControls(
-              onExitFullscreen: onExitFullscreen,
-              request: widget.controllerRequest ?? uiState.launchRequest,
-              desktop: desktop,
-              onTrackUpdated: widget.onTrackUpdated,
+            (context, onExitFullscreen) =>
+                ValueListenableBuilder<PlayerLaunchRequest>(
+              valueListenable: _liveRequestNotifier,
+              builder: (context, liveRequest, _) => _FullscreenPlayerControls(
+                onExitFullscreen: onExitFullscreen,
+                request: liveRequest,
+                desktop: desktop,
+                onTrackUpdated: widget.onTrackUpdated,
+                onSelectEpisode: widget.onSelectEpisode,
+              ),
             ),
           )
         : Center(

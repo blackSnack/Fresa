@@ -5,6 +5,7 @@ import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
 import 'package:engine_audio_shadow/engine_audio_shadow.dart';
 import 'package:engine_language/engine_language.dart';
+import 'package:engine_library/engine_library.dart' show MediaSourceStatus;
 import 'package:engine_media/engine_media.dart';
 import 'package:engine_vfs/engine_vfs.dart';
 import 'package:feature_dictation/feature_dictation.dart';
@@ -1586,6 +1587,8 @@ PlayerLaunchRequest _copyPlayerRequestWithUri(
     nextEpisodeId: request.nextEpisodeId,
     autoAdvanceFromPreviousOutro: request.autoAdvanceFromPreviousOutro,
     autoPlayOnOpen: autoPlayOnOpen,
+    seriesTitle: request.seriesTitle,
+    seriesEpisodes: request.seriesEpisodes,
   );
 }
 
@@ -2156,8 +2159,10 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     int initialPositionMs = 0,
     bool autoAdvanceFromPreviousOutro = false,
     bool autoPlayOnOpen = false,
+    int? reservedOpenGen,
   }) async {
-    final openGen = ++_openGeneration;
+    final openGen = reservedOpenGen ?? ++_openGeneration;
+    if (openGen != _openGeneration) return;
     final isWindowsHost = ref.read(smbEnableWindowsUncProvider);
     final detailRes = await ref.read(mediaDetailProvider(mediaId).future);
     if (!mounted || openGen != _openGeneration) return;
@@ -2171,6 +2176,14 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       showEchoToast(
         context,
         '来源不可用：关联的全局连接已移除，请重新关联',
+        isError: true,
+      );
+      return;
+    }
+    if (detail.sourceStatus == LibrarySourceStatusVm.offline) {
+      showEchoToast(
+        context,
+        '${detail.title} 离线，已保持当前播放',
         isError: true,
       );
       return;
@@ -2440,6 +2453,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     int skipIntroMs = 0;
     int skipOutroMs = 0;
     String? nextEpisodeId;
+    String? seriesTitle;
+    List<PlayerEpisodeSummary> seriesEpisodes = const <PlayerEpisodeSummary>[];
     final trackPersistence = ref.read(playerTrackAndSkipPersistenceProvider);
     if (trackPersistence != null) {
       final ctxRes = await trackPersistence.loadEpisodeLaunchContext(detail.id);
@@ -2450,6 +2465,31 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
         skipIntroMs = launchCtx.skipConfig.introDurationMs;
         skipOutroMs = launchCtx.skipConfig.outroDurationMs;
         nextEpisodeId = launchCtx.nextEpisodeId;
+      }
+    }
+    if (containerId != null && containerId.isNotEmpty) {
+      final seriesRes = await ref
+          .read(libraryRepositoryProvider)
+          .loadSeriesDetail(containerId);
+      if (!mounted || openGen != _openGeneration) return;
+      final seriesDetail = seriesRes.valueOrNull;
+      if (seriesDetail != null && seriesDetail.episodes.isNotEmpty) {
+        seriesTitle = seriesDetail.title;
+        seriesEpisodes = seriesDetail.episodes
+            .map(
+              (ep) => PlayerEpisodeSummary(
+                id: ep.id,
+                episodeOrder: ep.episodeOrder,
+                title: ep.title,
+                durationMs: ep.durationMs,
+                lastPositionMs: ep.lastPositionMs,
+                sourceLabel: ep.sourceLabel,
+                isOffline: ep.sourceStatus == MediaSourceStatus.offline ||
+                    ep.sourceStatus == MediaSourceStatus.sourceUnavailable ||
+                    ep.sourceStatus == MediaSourceStatus.missing,
+              ),
+            )
+            .toList(growable: false);
       }
     }
 
@@ -2494,6 +2534,8 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
       nextEpisodeId: nextEpisodeId,
       autoAdvanceFromPreviousOutro: autoAdvanceFromPreviousOutro,
       autoPlayOnOpen: autoPlayOnOpen,
+      seriesTitle: seriesTitle,
+      seriesEpisodes: seriesEpisodes,
       cues: playerCues,
     );
     // Ensure immediate re-entry of an identical PlayerLaunchRequest never
@@ -2505,6 +2547,78 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
     });
     } finally {
       releasePendingHandles();
+    }
+  }
+
+  /// Atomic in-player episode switch (ADR-0012 / #354):
+  /// 1. Flushes current episode's `last_position_ms`;
+  /// 2. Restarts completed targets (`>= 95%`) from `00:00`, else resumes at
+  ///    persisted `last_position_ms`;
+  /// 3. Increments `_openGeneration` inside `_openMediaInPlayer` to prevent
+  ///    stale rapid-switch overwrites and auto-plays on switch;
+  /// 4. On offline/invalid target source, shows error toast and keeps the
+  ///    current episode playing transactionally without deleting learning data.
+  Future<void> _switchEpisodeInPlayer(String targetMediaId) async {
+    final currentRequest = _activePlayerRequest;
+    if (currentRequest == null || currentRequest.mediaId == targetMediaId) {
+      return;
+    }
+    PlayerEpisodeSummary? summary;
+    for (final ep in currentRequest.seriesEpisodes) {
+      if (ep.id == targetMediaId) {
+        summary = ep;
+        break;
+      }
+    }
+    if (summary != null && summary.isOffline) {
+      final epNum = summary.episodeOrder > 0 ? summary.episodeOrder : 1;
+      showEchoToast(
+        context,
+        'Ep$epNum 离线，已保持当前播放',
+        isError: true,
+      );
+      return;
+    }
+
+    // Reserve a monotonic generation BEFORE awaiting flush so rapid episode
+    // taps immediately supersede and cancel earlier in-flight switches.
+    final switchGen = ++_openGeneration;
+
+    // Flush old episode progress before loading target episode.
+    final prevController = ref.read(
+      intensivePlayerControllerProvider(currentRequest).notifier,
+    );
+    await prevController.flushPlaybackPositionNow();
+    if (!mounted || switchGen != _openGeneration) return;
+
+    var targetResumeMs = summary?.resumePositionMs ?? 0;
+    if (summary == null) {
+      final detailRes = await ref.read(mediaDetailProvider(targetMediaId).future);
+      if (!mounted || switchGen != _openGeneration) return;
+      final detail = detailRes.valueOrNull;
+      if (detail != null) {
+        targetResumeMs = PlayerEpisodeSummary(
+          id: detail.id,
+          episodeOrder: 0,
+          title: detail.title,
+          durationMs: detail.durationMs,
+          lastPositionMs: detail.lastPositionMs,
+          sourceLabel: detail.sourceLabel,
+          isOffline: detail.sourceStatus == LibrarySourceStatusVm.offline ||
+              detail.sourceStatus == LibrarySourceStatusVm.sourceUnavailable ||
+              detail.sourceStatus == LibrarySourceStatusVm.missing,
+        ).resumePositionMs;
+      }
+    }
+
+    await _openMediaInPlayer(
+      targetMediaId,
+      initialPositionMs: targetResumeMs,
+      autoPlayOnOpen: true,
+      reservedOpenGen: switchGen,
+    );
+    if (mounted && switchGen == _openGeneration) {
+      ref.read(libraryRefreshTickProvider.notifier).state++;
     }
   }
 
@@ -2665,13 +2779,15 @@ class _LibraryTabHostState extends ConsumerState<_LibraryTabHost> {
           onPop: _handlePlayerBack,
           child: IntensivePlayerView(
             key: ValueKey<String>(
-              '${_activePlayerRequest!.mediaId}::${_activePlayerRequest!.sourceUri}::$_playerRetryNonce',
+              'active_intensive_player_view_$_playerRetryNonce',
             ),
             request: _activePlayerRequest!,
             onBack: _handlePlayerBack,
             onRetryPlayback: _retryActivePlayback,
             onTrackUpdated: (_) =>
                 ref.read(libraryRefreshTickProvider.notifier).state++,
+            onSelectEpisode: (episodeId) =>
+                unawaited(_switchEpisodeInPlayer(episodeId)),
             onAdvanceToNextEpisode: _activePlayerRequest!.hasNextEpisode
                 ? () => unawaited(
                       _openMediaInPlayer(

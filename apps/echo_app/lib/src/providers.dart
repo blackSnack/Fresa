@@ -42,6 +42,7 @@ import 'dictation_sfx_player.dart';
 import 'platform_audio_extractor.dart';
 import 'platform_audio_session.dart';
 import 'platform_bookmarks.dart';
+import 'platform_device_media_control.dart';
 import 'platform_file_pickers.dart';
 import 'platform_pronunciation_speaker.dart';
 import 'platform_shadow_recorder.dart';
@@ -1038,6 +1039,7 @@ List<Override> buildRootProviderOverrides({
   PlaybackTransportPort? playbackTransport,
   FrameThumbnailPort? frameThumbnailPort,
   AudioExtractionPort? audioExtractionPort,
+  DeviceMediaControlPort? deviceMediaControlPort,
   ClipTimelineStrategy? clipTimelineStrategy,
   MediaMetadataProbe? mediaMetadataProbe,
   LocalSubtitlePicker? localSubtitlePicker,
@@ -1258,6 +1260,12 @@ List<Override> buildRootProviderOverrides({
       if (mediaEngine != null && playbackTransport == null) return null;
       return ref.watch(playbackTransportPortProvider);
     }),
+    deviceMediaControlPortProvider.overrideWithValue(
+      deviceMediaControlPort ?? MethodChannelDeviceMediaControlPort(),
+    ),
+    playerDeviceMediaControlPortProvider.overrideWith(
+      (ref) => ref.watch(deviceMediaControlPortProvider),
+    ),
     if (storageBundle != null)
       playerTrackAndSkipPersistenceProvider.overrideWith(
         (ref) => LibraryTrackAndSkipPersistenceAdapter(

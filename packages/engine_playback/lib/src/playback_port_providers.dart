@@ -26,3 +26,11 @@ final audioExtractionPortProvider = Provider<AudioExtractionPort>(
     moduleName: 'engine_playback',
   ),
 );
+
+/// Fail-fast composition-root placeholder for [DeviceMediaControlPort].
+final deviceMediaControlPortProvider = Provider<DeviceMediaControlPort>(
+  (ref) => requirePortOverride(
+    'deviceMediaControlPort',
+    moduleName: 'engine_playback',
+  ),
+);

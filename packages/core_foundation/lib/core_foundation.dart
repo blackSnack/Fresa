@@ -14,6 +14,7 @@ export 'src/media_source_handle.dart';
 export 'src/media_title_parser.dart';
 export 'src/outbound_url_policy.dart';
 export 'src/playback_config.dart';
+export 'src/player_episode_summary.dart';
 export 'src/port_placeholder.dart';
 export 'src/result.dart';
 export 'src/secret_store.dart';

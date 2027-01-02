@@ -3,18 +3,23 @@ import 'dart:math' as math;
 
 import 'package:core_foundation/core_foundation.dart';
 import 'package:core_style/core_style.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../application/blind_gloss_view_model.dart';
+import '../application/fullscreen_gesture_state_machine.dart';
 import '../application/player_models.dart';
 import '../application/player_providers.dart';
 import '../application/player_subtitle_facades.dart';
 import '../application/player_subtitle_ops.dart';
+import '../application/swipe_seek_calculator.dart';
 import 'anchored_word_popover.dart';
 import 'blind_gloss_hint.dart';
 import 'echo_audio_wave_widgets.dart';
+import 'fullscreen_gesture_huds.dart';
+import 'player_episode_selector.dart';
 import 'sentence_study_sheet.dart';
 import 'skip_intro_outro_dialog.dart';
 import 'track_manager_shell.dart';
@@ -25,6 +30,7 @@ enum FullscreenOverlayPanel {
   speed,
   subtitleSettings,
   shortcuts,
+  episodes,
 }
 
 /// Per-form-factor fullscreen geometry spec (#133).
@@ -213,6 +219,7 @@ class FullscreenPlayerOverlay extends ConsumerStatefulWidget {
     required this.desktop,
     required this.onExitFullscreen,
     this.onTrackUpdated,
+    this.onSelectEpisode,
     this.enableHardwareKeyboard = true,
   });
 
@@ -220,6 +227,7 @@ class FullscreenPlayerOverlay extends ConsumerStatefulWidget {
   final bool desktop;
   final VoidCallback onExitFullscreen;
   final ValueChanged<AlignedSubtitleTrack>? onTrackUpdated;
+  final ValueChanged<String>? onSelectEpisode;
   final bool enableHardwareKeyboard;
 
   @override
@@ -228,7 +236,8 @@ class FullscreenPlayerOverlay extends ConsumerStatefulWidget {
 }
 
 class _FullscreenPlayerOverlayState
-    extends ConsumerState<FullscreenPlayerOverlay> {
+    extends ConsumerState<FullscreenPlayerOverlay>
+    with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode(debugLabel: 'fullscreen_overlay');
   final GlobalKey _bottomControlsKey = GlobalKey(
     debugLabel: 'fullscreen_bottom_controls',
@@ -261,6 +270,12 @@ class _FullscreenPlayerOverlayState
   bool _isTempSlowActive = false;
   int _snapshotLoadGeneration = 0;
 
+  final FullscreenGestureStateMachine _gestureMachine =
+      FullscreenGestureStateMachine();
+  Timer? _longPressTimer;
+  int? _activeTouchPointerId;
+  bool _suppressBackdropTap = false;
+
   static const List<double> _speedPresets = <double>[
     0.5,
     0.75,
@@ -268,11 +283,13 @@ class _FullscreenPlayerOverlayState
     1.25,
     1.5,
     2.0,
+    3.0,
   ];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.enableHardwareKeyboard) {
       HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     }
@@ -284,15 +301,226 @@ class _FullscreenPlayerOverlayState
   }
 
   @override
+  void didUpdateWidget(covariant FullscreenPlayerOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.request.mediaId != widget.request.mediaId ||
+        oldWidget.request.sourceUri != widget.request.sourceUri) {
+      ++_snapshotLoadGeneration;
+      _cancelActiveTouchGesture();
+      _activePanel = FullscreenOverlayPanel.none;
+      _isTempSlowActive = false;
+      _wordAnchorRect = null;
+      _activeTokenIndex = null;
+      _activeTokenCueIndex = null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _cancelActiveTouchGesture();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (widget.enableHardwareKeyboard) {
       HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     }
+    _longPressTimer?.cancel();
     _hideTimer?.cancel();
     _recordTickTimer?.cancel();
     _exitResetTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  void _cancelActiveTouchGesture() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _activeTouchPointerId = null;
+    final effects = _gestureMachine.cancelActiveGesture();
+    if (effects.isNotEmpty && mounted) {
+      final controller =
+          ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+      _applyGestureEffects(effects, controller);
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _applyGestureEffects(
+    List<FullscreenGestureEffect> effects,
+    IntensivePlayerController controller,
+  ) {
+    final mediaControls = ref.read(playerDeviceMediaControlFacadeProvider);
+    for (final effect in effects) {
+      switch (effect) {
+        case ScheduleLongPressTimer(:final generation, :final durationMs):
+          _longPressTimer?.cancel();
+          _longPressTimer = Timer(Duration(milliseconds: durationMs), () {
+            if (!mounted) return;
+            final fired = _gestureMachine.onLongPressTimerFired(generation);
+            if (fired.isEmpty) return;
+            _suppressBackdropTap = true;
+            _hideTimer?.cancel();
+            _applyGestureEffects(fired, controller);
+            setState(() {});
+          });
+        case CancelLongPressTimer():
+          _longPressTimer?.cancel();
+          _longPressTimer = null;
+        case TriggerHapticTick():
+          HapticFeedback.selectionClick();
+        case CommitSeek(:final targetPositionMs):
+          unawaited(
+            controller.seekToPosition(Duration(milliseconds: targetPositionMs)),
+          );
+        case SeekCancelled():
+          break;
+        case ApplyVolume(:final level):
+          unawaited(mediaControls.setVolume(level));
+        case ApplyBrightness(:final level):
+          unawaited(mediaControls.setBrightness(level));
+        case ApplyPlaybackRate(:final rate, :final persistent):
+          unawaited(controller.setSpeed(rate));
+          if (persistent && _controlsVisible) {
+            _controlsVisible = false;
+          }
+        case NotifyEdgeGuardHit():
+          break;
+      }
+    }
+  }
+
+  void _handleBackdropPointerDown({
+    required PointerDownEvent event,
+    required PlayerUiState uiState,
+    required IntensivePlayerController controller,
+    required Size stageSize,
+    required EdgeInsets safePadding,
+    required double bottomControlsHeight,
+  }) {
+    if (event.kind != PointerDeviceKind.touch) return;
+    if (_activeTouchPointerId != null) return;
+    final mediaControls = ref.read(playerDeviceMediaControlFacadeProvider);
+    final bottomReserved = _controlsVisible
+        ? bottomControlsHeight
+        : math.max(24.0, safePadding.bottom + 12.0);
+    final effects = _gestureMachine.onPointerDown(
+      x: event.localPosition.dx,
+      y: event.localPosition.dy,
+      context: FullscreenGestureContext(
+        stageWidth: stageSize.width,
+        stageHeight: stageSize.height,
+        safeLeft: safePadding.left,
+        safeRight: safePadding.right,
+        safeTop: safePadding.top,
+        bottomReservedHeight: bottomReserved,
+        currentPositionMs: uiState.playback.position.inMilliseconds,
+        durationMs: uiState.playback.duration.inMilliseconds,
+        currentRate: uiState.playback.rate,
+        isTouchPointer: true,
+        isRecording: uiState.shadowingState.isRecording,
+        hasL3Popover: uiState.popoverWord != null,
+        hasL4Panel: _activePanel != FullscreenOverlayPanel.none,
+        supportsVolumeControl: mediaControls.supportsVolumeControl,
+        supportsBrightnessControl: mediaControls.supportsBrightnessControl,
+        initialVolume: _gestureMachine.state.volumeLevel,
+        initialBrightness: _gestureMachine.state.brightnessLevel,
+      ),
+    );
+    if (_gestureMachine.state.mode == FullscreenGestureMode.pending) {
+      _activeTouchPointerId = event.pointer;
+      _suppressBackdropTap = false;
+      final downGen = _gestureMachine.generation;
+      if (mediaControls.supportsVolumeControl) {
+        unawaited(
+          mediaControls.getVolume().then((res) {
+            if (!mounted || _gestureMachine.generation != downGen) return;
+            final val = res.valueOrNull;
+            if (val != null) {
+              _gestureMachine.updateBaselineMediaLevels(volume: val);
+            }
+          }),
+        );
+      }
+      if (mediaControls.supportsBrightnessControl) {
+        unawaited(
+          mediaControls.getBrightness().then((res) {
+            if (!mounted || _gestureMachine.generation != downGen) return;
+            final val = res.valueOrNull;
+            if (val != null) {
+              _gestureMachine.updateBaselineMediaLevels(brightness: val);
+            }
+          }),
+        );
+      }
+    }
+    if (effects.isNotEmpty) {
+      _applyGestureEffects(effects, controller);
+    }
+  }
+
+  void _handleBackdropPointerMove({
+    required PointerMoveEvent event,
+    required IntensivePlayerController controller,
+  }) {
+    if (_activeTouchPointerId != event.pointer) return;
+    final prevState = _gestureMachine.state;
+    final effects = _gestureMachine.onPointerMove(
+      x: event.localPosition.dx,
+      y: event.localPosition.dy,
+    );
+    if (_gestureMachine.state.isDraggingOverlay) {
+      _suppressBackdropTap = true;
+      _hideTimer?.cancel();
+    }
+    if (effects.isNotEmpty) {
+      _applyGestureEffects(effects, controller);
+    }
+    if (!identical(prevState, _gestureMachine.state)) {
+      setState(() {});
+    }
+  }
+
+  void _handleBackdropPointerUp({
+    required PointerUpEvent event,
+    required IntensivePlayerController controller,
+  }) {
+    if (_activeTouchPointerId != event.pointer) return;
+    _activeTouchPointerId = null;
+    final wasDragging = _gestureMachine.state.isDraggingOverlay;
+    final effects = _gestureMachine.onPointerUp();
+    if (wasDragging) {
+      _suppressBackdropTap = true;
+      scheduleMicrotask(() {
+        _suppressBackdropTap = false;
+      });
+    }
+    if (effects.isNotEmpty) {
+      _applyGestureEffects(effects, controller);
+    }
+    setState(() {});
+    if (wasDragging && _controlsVisible) {
+      _restartHideTimer();
+    }
+  }
+
+  void _handleBackdropPointerCancel({
+    required PointerCancelEvent event,
+    required IntensivePlayerController controller,
+  }) {
+    if (_activeTouchPointerId != event.pointer) return;
+    _activeTouchPointerId = null;
+    final effects = _gestureMachine.cancelActiveGesture();
+    _suppressBackdropTap = false;
+    if (effects.isNotEmpty) {
+      _applyGestureEffects(effects, controller);
+    }
+    setState(() {});
   }
 
   bool get _hasFrozenOverlay {
@@ -366,8 +594,14 @@ class _FullscreenPlayerOverlayState
   }
 
   void _togglePanel(FullscreenOverlayPanel panel) {
+    final uiState = ref.read(intensivePlayerControllerProvider(widget.request));
+    if (panel == FullscreenOverlayPanel.episodes &&
+        uiState.shadowingState.isRecording) {
+      return;
+    }
     final controller =
         ref.read(intensivePlayerControllerProvider(widget.request).notifier);
+    _cancelActiveTouchGesture();
     setState(() {
       if (_activePanel == panel) {
         _activePanel = FullscreenOverlayPanel.none;
@@ -392,6 +626,7 @@ class _FullscreenPlayerOverlayState
   }
 
   void _requestExit() {
+    _cancelActiveTouchGesture();
     _hideTimer?.cancel();
     if (_activePanel != FullscreenOverlayPanel.none ||
         _showRecordingExitConfirm) {
@@ -504,16 +739,16 @@ class _FullscreenPlayerOverlayState
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.bracketLeft) {
-      unawaited(
-        controller.setSpeed((uiState.playback.rate - 0.1).clamp(0.5, 2.0)),
-      );
+      final nextRate = (uiState.playback.rate - 0.1).clamp(0.5, 3.0);
+      _gestureMachine.syncExternalRate(nextRate);
+      unawaited(controller.setSpeed(nextRate));
       _revealControls();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.bracketRight) {
-      unawaited(
-        controller.setSpeed((uiState.playback.rate + 0.1).clamp(0.5, 2.0)),
-      );
+      final nextRate = (uiState.playback.rate + 0.1).clamp(0.5, 3.0);
+      _gestureMachine.syncExternalRate(nextRate);
+      unawaited(controller.setSpeed(nextRate));
       _revealControls();
       return KeyEventResult.handled;
     }
@@ -687,6 +922,8 @@ class _FullscreenPlayerOverlayState
           nextEpisodeId: latestRequest.nextEpisodeId,
           autoAdvanceFromPreviousOutro:
               latestRequest.autoAdvanceFromPreviousOutro,
+          seriesTitle: latestRequest.seriesTitle,
+          seriesEpisodes: latestRequest.seriesEpisodes,
           cues: snap.cues
               .map(
                 (c) => PlayerCueItem(
@@ -737,6 +974,8 @@ class _FullscreenPlayerOverlayState
         skipOutroMs: latestRequest.skipOutroMs,
         nextEpisodeId: latestRequest.nextEpisodeId,
         autoAdvanceFromPreviousOutro: latestRequest.autoAdvanceFromPreviousOutro,
+        seriesTitle: latestRequest.seriesTitle,
+        seriesEpisodes: latestRequest.seriesEpisodes,
         cues: res.cues,
       ),
     );
@@ -804,6 +1043,26 @@ class _FullscreenPlayerOverlayState
         ? (bottomControlsHeight + layoutSpec.micGapVisible)
         : layoutSpec.micHiddenBottom;
 
+    final gestureState = _gestureMachine.state;
+    final isSpeedGestureActive =
+        gestureState.mode == FullscreenGestureMode.speed;
+    final topBarVisible = _controlsVisible && !isSpeedGestureActive;
+    final seekPreview = gestureState.mode == FullscreenGestureMode.seeking
+        ? gestureState.seekPreview
+        : null;
+    final canShowSeekCuePreview = hasCues &&
+        !uiState.isSubtitleHidden &&
+        uiState.displayMode != PlayerSubtitleDisplayMode.blind;
+    final String? seekCuePreviewText =
+        (seekPreview != null && !seekPreview.isCancelled && canShowSeekCuePreview)
+            ? uiState.launchRequest
+                .cues[resolvePlayerCueIndexAtPosition(
+                  uiState.launchRequest.cues,
+                  seekPreview.targetPositionMs,
+                )]
+                .text
+            : null;
+
     return Material(
       type: MaterialType.transparency,
       child: Focus(
@@ -824,44 +1083,72 @@ class _FullscreenPlayerOverlayState
             key: _overlayStackKey,
             fit: StackFit.expand,
             children: <Widget>[
-              // Base tap/double-tap video backdrop (disabled play/pause while recording)
+              // Base tap/double-tap video backdrop + ADR-0011/0013 touch gesture layer
               Positioned(
                 left: 0,
                 top: 0,
                 bottom: 0,
                 right: rightDrawerWidth,
-                child: GestureDetector(
-                  key: const ValueKey<String>('fullscreen_video_backdrop'),
+                child: Listener(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (uiState.popoverWord != null) {
-                      controller.clearWordPopover();
-                      _restartHideTimer();
-                      return;
-                    }
-                    if (_activePanel != FullscreenOverlayPanel.none &&
-                        !dockRightDrawer) {
-                      _closeAllPanels();
-                      return;
-                    }
-                    if (widget.desktop) {
-                      if (!isRecording) {
-                        unawaited(controller.togglePlayPause());
+                  onPointerDown: (event) => _handleBackdropPointerDown(
+                    event: event,
+                    uiState: uiState,
+                    controller: controller,
+                    stageSize: Size(
+                      math.max(1.0, size.width - rightDrawerWidth),
+                      size.height,
+                    ),
+                    safePadding: safePadding,
+                    bottomControlsHeight: bottomControlsHeight,
+                  ),
+                  onPointerMove: (event) => _handleBackdropPointerMove(
+                    event: event,
+                    controller: controller,
+                  ),
+                  onPointerUp: (event) => _handleBackdropPointerUp(
+                    event: event,
+                    controller: controller,
+                  ),
+                  onPointerCancel: (event) => _handleBackdropPointerCancel(
+                    event: event,
+                    controller: controller,
+                  ),
+                  child: GestureDetector(
+                    key: const ValueKey<String>('fullscreen_video_backdrop'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (_suppressBackdropTap) return;
+                      if (uiState.popoverWord != null) {
+                        controller.clearWordPopover();
+                        _restartHideTimer();
+                        return;
                       }
-                      _revealControls();
-                    } else {
-                      setState(() => _controlsVisible = !_controlsVisible);
-                      if (_controlsVisible) _restartHideTimer();
-                    }
-                  },
-                  onDoubleTap: widget.desktop
-                      ? null
-                      : () {
-                          if (!isRecording) {
-                            unawaited(controller.togglePlayPause());
-                          }
-                          _revealControls();
-                        },
+                      if (_activePanel != FullscreenOverlayPanel.none &&
+                          !dockRightDrawer) {
+                        _closeAllPanels();
+                        return;
+                      }
+                      if (widget.desktop) {
+                        if (!isRecording) {
+                          unawaited(controller.togglePlayPause());
+                        }
+                        _revealControls();
+                      } else {
+                        setState(() => _controlsVisible = !_controlsVisible);
+                        if (_controlsVisible) _restartHideTimer();
+                      }
+                    },
+                    onDoubleTap: widget.desktop
+                        ? null
+                        : () {
+                            if (_suppressBackdropTap) return;
+                            if (!isRecording) {
+                              unawaited(controller.togglePlayPause());
+                            }
+                            _revealControls();
+                          },
+                  ),
                 ),
               ),
 
@@ -1044,20 +1331,90 @@ class _FullscreenPlayerOverlayState
                   ),
                 ),
 
-              // L1: Top Chrome Bar
+              // L1: Top Chrome Bar (auto-hides while Scheme C speed bar is active)
               Positioned(
                 top: 0,
                 left: 0,
                 right: rightDrawerWidth,
                 child: IgnorePointer(
-                  ignoring: !_controlsVisible,
+                  ignoring: !topBarVisible,
                   child: AnimatedOpacity(
-                    opacity: _controlsVisible ? 1 : 0,
+                    opacity: topBarVisible ? 1 : 0,
                     duration: const Duration(milliseconds: 160),
-                    child: _buildTopBar(tokens, uiState),
+                    child: _buildTopBar(
+                      tokens,
+                      uiState,
+                      isPhonePortrait: isPhonePortrait,
+                    ),
                   ),
                 ),
               ),
+
+              // Scheme C Fixed-Grid Zero-Shift Speed Bar (top safe area, ADR-0013)
+              if (isSpeedGestureActive)
+                Positioned(
+                  top: isPhonePortrait
+                      ? math.max(safePadding.top, 42.0)
+                      : math.max(safePadding.top + 8.0, 12.0),
+                  left: 0,
+                  right: rightDrawerWidth,
+                  child: Center(
+                    child: FullscreenSchemeCSpeedBar(
+                      activeRate: gestureState.activeSpeedRate,
+                      lockPhase: gestureState.speedLockPhase,
+                      isPhonePortrait: isPhonePortrait,
+                    ),
+                  ),
+                ),
+
+              // Whisper Passive Locked Speed Indicator (ADR-0013: non-1x locked & chrome hidden)
+              if (gestureState.showWhisperBadge && !_controlsVisible)
+                Positioned(
+                  top: isPhonePortrait
+                      ? math.max(safePadding.top, 44.0)
+                      : math.max(safePadding.top + 8.0, 12.0),
+                  left: 0,
+                  right: rightDrawerWidth,
+                  child: Center(
+                    child: FullscreenSpeedWhisperBadge(
+                      rate: gestureState.persistentRate,
+                    ),
+                  ),
+                ),
+
+              // Fixed-Width Zero-Jitter Swipe-Seek HUD (ADR-0011)
+              if (seekPreview != null)
+                Positioned(
+                  top: size.height * (isPhonePortrait ? 0.24 : 0.18),
+                  left: 0,
+                  right: rightDrawerWidth,
+                  child: Center(
+                    child: FullscreenSeekHud(
+                      preview: seekPreview,
+                      isPhonePortrait: isPhonePortrait,
+                      cuePreviewText: seekCuePreviewText,
+                    ),
+                  ),
+                ),
+
+              // Compact Volume / Brightness HUD (ADR-0013)
+              if (gestureState.mode == FullscreenGestureMode.volume ||
+                  gestureState.mode == FullscreenGestureMode.brightness)
+                Positioned(
+                  top: size.height * (isPhonePortrait ? 0.24 : 0.18),
+                  left: 0,
+                  right: rightDrawerWidth,
+                  child: Center(
+                    child: FullscreenMeterHud(
+                      isBrightness:
+                          gestureState.mode == FullscreenGestureMode.brightness,
+                      level:
+                          gestureState.mode == FullscreenGestureMode.brightness
+                              ? gestureState.brightnessLevel
+                              : gestureState.volumeLevel,
+                    ),
+                  ),
+                ),
 
               if ((uiState.playback.errorMessage ?? '').isNotEmpty &&
                   uiState.playback.errorMessage != _dismissedErrorMessage)
@@ -1172,6 +1529,7 @@ class _FullscreenPlayerOverlayState
                       isPhonePortrait: isPhonePortrait,
                       dockRightDrawer: dockRightDrawer,
                       layoutSpec: layoutSpec,
+                      seekPreview: seekPreview,
                     ),
                   ),
                 ),
@@ -1234,6 +1592,16 @@ class _FullscreenPlayerOverlayState
                   docked: dockRightDrawer,
                   isPhonePortrait: isPhonePortrait,
                 ),
+
+              // L4: Pure-Overlay Episode Selector (ADR-0012: NEVER pushes layout!)
+              if (_activePanel == FullscreenOverlayPanel.episodes &&
+                  uiState.launchRequest.canSelectEpisodes)
+                ..._buildEpisodesOverlay(
+                  tokens: tokens,
+                  uiState: uiState,
+                  size: size,
+                  isPhonePortrait: isPhonePortrait,
+                ),
             ],
           ),
         ),
@@ -1241,11 +1609,17 @@ class _FullscreenPlayerOverlayState
     );
   }
 
-  Widget _buildTopBar(EchoStyleTokens tokens, PlayerUiState uiState) {
+  Widget _buildTopBar(
+    EchoStyleTokens tokens,
+    PlayerUiState uiState, {
+    required bool isPhonePortrait,
+  }) {
     final activeLevel = ref.watch(activeCefrLevelProvider);
     final langCode = _topBarLanguageLabel(
       uiState.launchRequest.primaryLanguageCode,
     );
+    final showPortraitEpisodes =
+        isPhonePortrait && uiState.launchRequest.canSelectEpisodes;
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -1322,6 +1696,63 @@ class _FullscreenPlayerOverlayState
                     ),
                   ),
                 ),
+              if (showPortraitEpisodes) ...<Widget>[
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const ValueKey<String>('fullscreen_episodes_btn'),
+                  borderRadius: BorderRadius.circular(tokens.pillRadius),
+                  onTap: () => _togglePanel(FullscreenOverlayPanel.episodes),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _activePanel == FullscreenOverlayPanel.episodes
+                          ? tokens.accentPrimary
+                          : tokens.overlayScrim.withValues(alpha: 0.44),
+                      borderRadius: BorderRadius.circular(tokens.pillRadius),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        EchoV6Icon(
+                          EchoV6IconKind.episodes,
+                          size: 14,
+                          color: _activePanel == FullscreenOverlayPanel.episodes
+                              ? tokens.onAccentPrimary
+                              : tokens.mediaOverlayForeground,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '选集',
+                          style: TextStyle(
+                            color: _activePanel ==
+                                    FullscreenOverlayPanel.episodes
+                                ? tokens.onAccentPrimary
+                                : tokens.mediaOverlayForeground,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${uiState.launchRequest.currentEpisodeIndex1Based}/${uiState.launchRequest.seriesEpisodes.length}',
+                          style: TextStyle(
+                            color: (_activePanel ==
+                                        FullscreenOverlayPanel.episodes
+                                    ? tokens.onAccentPrimary
+                                    : tokens.mediaOverlayForeground)
+                                .withValues(alpha: 0.85),
+                            fontFamily: tokens.monoFontFamily,
+                            fontFamilyFallback: tokens.monoFontFamilyFallback,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 6),
               PlayerMoreMenuButton(
                 skipConfig: uiState.skipConfig,
@@ -1919,11 +2350,16 @@ class _FullscreenPlayerOverlayState
     required bool isPhonePortrait,
     required bool dockRightDrawer,
     required _FullscreenLayoutSpec layoutSpec,
+    SwipeSeekPreview? seekPreview,
   }) {
     final durMs = math.max(1, uiState.playback.duration.inMilliseconds);
     final posMs = uiState.playback.position.inMilliseconds.clamp(0, durMs);
+    final showPreview = seekPreview != null && !seekPreview.isCancelled;
+    final displayPosMs = showPreview ? seekPreview.targetPositionMs : posMs;
     final rate = uiState.playback.rate;
     final rateHighlighted = (rate - 1.0).abs() > 0.01;
+    final showTrailingEpisodes =
+        !isPhonePortrait && uiState.launchRequest.canSelectEpisodes;
     final modeLabel = switch (uiState.displayMode) {
       PlayerSubtitleDisplayMode.bilingual => '双语',
       PlayerSubtitleDisplayMode.targetOnly => '仅学习语',
@@ -1947,7 +2383,7 @@ class _FullscreenPlayerOverlayState
       child: Row(
         children: <Widget>[
           Text(
-            _fmtDuration(uiState.playback.position),
+            _fmtDuration(Duration(milliseconds: displayPosMs)),
             style: TextStyle(
               color: tokens.mediaOverlayForeground,
               fontFamily: tokens.monoFontFamily,
@@ -1956,29 +2392,70 @@ class _FullscreenPlayerOverlayState
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                overlayShape: RoundSliderOverlayShape(
-                  overlayRadius: layoutSpec.scrubberHeight / 2,
-                ),
-                activeTrackColor: tokens.accentPrimary,
-                inactiveTrackColor: tokens.mediaOverlayTrack,
-                thumbColor: tokens.mediaOverlayForeground,
-              ),
-              child: Slider(
-                key: const ValueKey<String>('fullscreen_scrubber_slider'),
-                value: posMs / durMs,
-                onChanged: (fraction) {
-                  _revealControls();
-                  unawaited(
-                    controller.seekToPosition(
-                      Duration(milliseconds: (fraction * durMs).round()),
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                if (showPreview)
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final trackW = math.max(0.0, constraints.maxWidth - 12.0);
+                      final startFrac = seekPreview.startFraction;
+                      final targetFrac = seekPreview.targetFraction;
+                      final lo = math.min(startFrac, targetFrac);
+                      final span = (targetFrac - startFrac).abs();
+                      return IgnorePointer(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Transform.translate(
+                              offset: Offset(trackW * lo, 0),
+                              child: Container(
+                                key: const ValueKey<String>(
+                                  'fullscreen_scrubber_preview_span',
+                                ),
+                                width: math.max(0.0, trackW * span),
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: tokens.accentAcoustic
+                                      .withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.pillRadius,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: RoundSliderOverlayShape(
+                      overlayRadius: layoutSpec.scrubberHeight / 2,
                     ),
-                  );
-                },
-              ),
+                    activeTrackColor: tokens.accentPrimary,
+                    inactiveTrackColor: tokens.mediaOverlayTrack,
+                    thumbColor: tokens.mediaOverlayForeground,
+                  ),
+                  child: Slider(
+                    key: const ValueKey<String>('fullscreen_scrubber_slider'),
+                    value: (displayPosMs / durMs).clamp(0.0, 1.0),
+                    onChanged: (fraction) {
+                      _revealControls();
+                      unawaited(
+                        controller.seekToPosition(
+                          Duration(milliseconds: (fraction * durMs).round()),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
@@ -2014,6 +2491,44 @@ class _FullscreenPlayerOverlayState
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
           ),
+        ),
+      ),
+    );
+
+    final episodesButton = InkWell(
+      key: const ValueKey<String>('fullscreen_episodes_btn'),
+      borderRadius: BorderRadius.circular(tokens.pillRadius),
+      onTap: () => _togglePanel(FullscreenOverlayPanel.episodes),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: _activePanel == FullscreenOverlayPanel.episodes
+              ? tokens.accentPrimary
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(tokens.pillRadius),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            EchoV6Icon(
+              EchoV6IconKind.episodes,
+              size: 14,
+              color: _activePanel == FullscreenOverlayPanel.episodes
+                  ? tokens.onAccentPrimary
+                  : tokens.mediaOverlayForeground,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '选集',
+              style: TextStyle(
+                color: _activePanel == FullscreenOverlayPanel.episodes
+                    ? tokens.onAccentPrimary
+                    : tokens.mediaOverlayForeground,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -2320,6 +2835,10 @@ class _FullscreenPlayerOverlayState
                             ],
                           ];
                           final trailing = <Widget>[
+                            if (showTrailingEpisodes) ...<Widget>[
+                              episodesButton,
+                              const SizedBox(width: 4),
+                            ],
                             ccButton,
                             const SizedBox(width: 4),
                             speedButton,
@@ -2695,7 +3214,10 @@ class _FullscreenPlayerOverlayState
               EchoPillButton(
                 label: '重置 1.0x',
                 compact: true,
-                onTap: () => unawaited(controller.setSpeed(1.0)),
+                onTap: () {
+                  _gestureMachine.syncExternalRate(1.0);
+                  unawaited(controller.setSpeed(1.0));
+                },
               ),
               const SizedBox(width: 6),
               EchoNavButton.close(
@@ -2715,19 +3237,23 @@ class _FullscreenPlayerOverlayState
                   label: '${preset}x',
                   compact: true,
                   primary: (rate - preset).abs() < 0.01,
-                  onTap: () => unawaited(controller.setSpeed(preset)),
+                  onTap: () {
+                    _gestureMachine.syncExternalRate(preset);
+                    unawaited(controller.setSpeed(preset));
+                  },
                 ),
             ],
           ),
           const SizedBox(height: 10),
           Slider(
-            value: rate.clamp(0.5, 2.0),
+            value: rate.clamp(0.5, 3.0),
             min: 0.5,
-            max: 2.0,
-            divisions: 30,
+            max: 3.0,
+            divisions: 50,
             onChanged: (next) {
-              final snapped = (next / 0.05).round() * 0.05;
-              unawaited(controller.setSpeed(snapped.clamp(0.5, 2.0)));
+              final snapped = ((next / 0.05).round() * 0.05).clamp(0.5, 3.0);
+              _gestureMachine.syncExternalRate(snapped);
+              unawaited(controller.setSpeed(snapped));
             },
           ),
           Text(
@@ -3145,6 +3671,82 @@ class _FullscreenPlayerOverlayState
         child: SafeArea(left: false, child: body),
       ),
     );
+  }
+
+  /// Pure-overlay episode selector (ADR-0012):
+  /// - Desktop, iPad landscape, iPhone landscape -> right overlay drawer
+  ///   (`min(332px, width * 0.48)`) + light scrim, NEVER pushes player layout.
+  /// - iPhone portrait -> bottom rounded sheet (`66%` height) + grab handle.
+  List<Widget> _buildEpisodesOverlay({
+    required EchoStyleTokens tokens,
+    required PlayerUiState uiState,
+    required Size size,
+    required bool isPhonePortrait,
+  }) {
+    final selector = PlayerEpisodeSelectorPanel(
+      seriesTitle: uiState.launchRequest.seriesTitle ?? '选集',
+      episodes: uiState.launchRequest.seriesEpisodes,
+      currentMediaId: uiState.launchRequest.mediaId,
+      isPlaying: uiState.playback.isPlaying,
+      showGrabHandle: isPhonePortrait,
+      onClose: _closeAllPanels,
+      onSelectEpisode: (episodeId) {
+        widget.onSelectEpisode?.call(episodeId);
+      },
+    );
+
+    final scrim = Positioned.fill(
+      child: GestureDetector(
+        key: const ValueKey<String>('fullscreen_episodes_scrim'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _closeAllPanels,
+        child: ColoredBox(
+          color: tokens.overlayScrim.withValues(alpha: 0.34),
+        ),
+      ),
+    );
+
+    if (isPhonePortrait) {
+      return <Widget>[
+        scrim,
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: size.height * 0.66,
+          child: Material(
+            key: const ValueKey<String>('fullscreen_episodes_sheet'),
+            color: tokens.bgSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(tokens.sheetRadius),
+              ),
+              side: tokens.subtleBorderSide,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SafeArea(top: false, child: selector),
+          ),
+        ),
+      ];
+    }
+
+    final drawerWidth = math.min(332.0, math.max(220.0, size.width * 0.48));
+    return <Widget>[
+      scrim,
+      Positioned(
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: drawerWidth,
+        child: Material(
+          key: const ValueKey<String>('fullscreen_episodes_drawer'),
+          color: tokens.bgSurface,
+          shape: Border(left: tokens.subtleBorderSide),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(left: false, child: selector),
+        ),
+      ),
+    ];
   }
 
   static String _fmtDuration(Duration d) {

@@ -578,3 +578,113 @@ final class InMemoryAudioExtractionPort implements AudioExtractionPort {
     );
   }
 }
+
+/// Deterministic in-memory fake for [DeviceMediaControlPort] used in tests.
+final class InMemoryDeviceMediaControlFake implements DeviceMediaControlPort {
+  InMemoryDeviceMediaControlFake({
+    this.supportsVolumeControl = true,
+    this.supportsBrightnessControl = true,
+    double initialVolume = 0.68,
+    double initialBrightness = 0.80,
+  })  : _volume = initialVolume.clamp(
+          DeviceMediaControlPort.minVolume,
+          DeviceMediaControlPort.maxVolume,
+        ),
+        _brightness = initialBrightness.clamp(
+          DeviceMediaControlPort.minBrightness,
+          DeviceMediaControlPort.maxBrightness,
+        );
+
+  @override
+  final bool supportsVolumeControl;
+
+  @override
+  final bool supportsBrightnessControl;
+
+  double _volume;
+  double _brightness;
+
+  final List<double> setVolumeCalls = <double>[];
+  final List<double> setBrightnessCalls = <double>[];
+
+  double get currentVolume => _volume;
+  double get currentBrightness => _brightness;
+
+  @override
+  Future<Result<double, EchoError>> getVolume() async {
+    if (!supportsVolumeControl) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前平台暂不支持系统音量调节',
+        ),
+      );
+    }
+    return Ok<double, EchoError>(_volume);
+  }
+
+  @override
+  Future<Result<double, EchoError>> setVolume(double volume) async {
+    if (!supportsVolumeControl) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前平台暂不支持系统音量调节',
+        ),
+      );
+    }
+    if (!volume.isFinite) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'Volume must be a finite number',
+        ),
+      );
+    }
+    _volume = volume.clamp(
+      DeviceMediaControlPort.minVolume,
+      DeviceMediaControlPort.maxVolume,
+    );
+    setVolumeCalls.add(_volume);
+    return Ok<double, EchoError>(_volume);
+  }
+
+  @override
+  Future<Result<double, EchoError>> getBrightness() async {
+    if (!supportsBrightnessControl) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前平台暂不支持屏幕亮度调节',
+        ),
+      );
+    }
+    return Ok<double, EchoError>(_brightness);
+  }
+
+  @override
+  Future<Result<double, EchoError>> setBrightness(double brightness) async {
+    if (!supportsBrightnessControl) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.resourceUnavailable,
+          message: '当前平台暂不支持屏幕亮度调节',
+        ),
+      );
+    }
+    if (!brightness.isFinite) {
+      return const Err<double, EchoError>(
+        EchoError(
+          code: EchoErrorCode.invalidInput,
+          message: 'Brightness must be a finite number',
+        ),
+      );
+    }
+    _brightness = brightness.clamp(
+      DeviceMediaControlPort.minBrightness,
+      DeviceMediaControlPort.maxBrightness,
+    );
+    setBrightnessCalls.add(_brightness);
+    return Ok<double, EchoError>(_brightness);
+  }
+}

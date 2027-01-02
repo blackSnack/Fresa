@@ -78,6 +78,7 @@ final List<ProviderBase<Object?>> requiredCompositionRootPorts =
   playbackTransportPortProvider,
   frameThumbnailPortProvider,
   audioExtractionPortProvider,
+  deviceMediaControlPortProvider,
   backgroundTaskCenterProvider,
 ]);
 
