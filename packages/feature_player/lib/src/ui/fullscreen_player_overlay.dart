@@ -284,6 +284,23 @@ class _FullscreenPlayerOverlayState
   }
 
   @override
+  void didUpdateWidget(covariant FullscreenPlayerOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.request != widget.request) {
+      _dismissedErrorMessage = null;
+      if (oldWidget.request.mediaId != widget.request.mediaId) {
+        _snapshotLoadGeneration++;
+        _activePanel = FullscreenOverlayPanel.none;
+        _showRecordingExitConfirm = false;
+        _activeTokenIndex = null;
+        _activeTokenCueIndex = null;
+        _wordAnchorRect = null;
+        _isTempSlowActive = false;
+      }
+    }
+  }
+
+  @override
   void dispose() {
     if (widget.enableHardwareKeyboard) {
       HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
