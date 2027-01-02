@@ -53,6 +53,34 @@
       "ci_executed": false,
       "owner_module": "apps/echo_app",
       "reason": "Frozen pre-registry Stage 2.57 manual Windows QA harness on master (no new files may use legacy_manual_qa)."
+    },
+    "apps/echo_app/integration_test/issue263_long_sparse_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue263-long-sparse-ios.yml",
+      "job": "ios-long-sparse-263",
+      "owner_module": "engine_subtitle,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue263_playback_sync_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+      "job": "issue263-windows-playback-sync-e2e",
+      "owner_module": "engine_subtitle,feature_player,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue353_fullscreen_lifecycle_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue353-fullscreen-lifecycle-ios.yml",
+      "owner_module": "feature_player,adapter_media,apps/echo_app"
+    },
+    "apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+      "job": "issue356-windows-native-e2e",
+      "owner_module": "feature_player,feature_dictation"
+    },
+    "apps/echo_app/integration_test/issue357_ios_keyboard_space_e2e_test.dart": {
+      "kind": "dedicated_workflow",
+      "workflow": ".github/workflows/issue357-ios-keyboard-space.yml",
+      "owner_module": "feature_dictation"
     }
   },
   "tool_python_scripts": {
@@ -96,6 +124,59 @@
       "invoked_by": {
         "workflow": ".github/workflows/ci-integration-rehearsal.yml",
         "script": "tool/rehearsal/run_rehearsal.sh"
+      }
+    },
+    "tool/fixtures/build_long_sparse_fixture.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-long-sparse-ios.yml",
+        "job": "build-fixtures"
+      }
+    },
+    "tool/fixtures/build_issue263_playback_sync_fixture.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle,feature_player",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+        "job": "issue263-windows-playback-sync-e2e"
+      }
+    },
+    "tool/fixtures/verify_issue263_playback_sync_result.py": {
+      "kind": "workflow_tool",
+      "owner_module": "engine_subtitle,feature_player",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue263-windows-playback-sync-e2e.yml",
+        "job": "issue263-windows-playback-sync-e2e"
+      }
+    },
+    "tool/fixtures/generate_issue356_marker_mkv.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_player,feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+        "job": "issue356-windows-native-e2e"
+      }
+    },
+    "tool/fixtures/verify_issue356_oracle.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_player,feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue356-windows-native-e2e.yml",
+        "job": "issue356-windows-native-e2e"
+      }
+    },
+    "tool/rehearsal/ios_uitest_issue357/build_issue357_uitest_proj.py": {
+      "kind": "workflow_tool",
+      "owner_module": "feature_dictation",
+      "compile_check": true,
+      "invoked_by": {
+        "workflow": ".github/workflows/issue357-ios-keyboard-space.yml"
       }
     }
   }
