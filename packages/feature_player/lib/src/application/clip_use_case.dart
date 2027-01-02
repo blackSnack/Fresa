@@ -338,7 +338,7 @@ final class ClipUseCase {
             sourceKind: 'intensive',
             mediaId: trimmedMediaId,
             clipId: resolvedClipId,
-            sentenceText: transcript.isNotEmpty ? transcript : trimmedTitle,
+            sentenceText: transcript,
             translationText: translation,
             audioBlobHash: '',
             updatedAt: timestamp,

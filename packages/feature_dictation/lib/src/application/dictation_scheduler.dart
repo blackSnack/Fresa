@@ -183,9 +183,13 @@ final class DictationScheduler {
             continue;
           }
           if (!isIncludedMedia(card.mediaId)) continue;
-          final sentence = card.contextSentence?.trim().isNotEmpty == true
-              ? card.contextSentence!.trim()
-              : card.frontText.trim();
+          // Auto-generated `clip` cards store clip title in `frontText` and
+          // real transcript in `contextSentence`; never masquerade a clip title
+          // as a dictation sentence when `contextSentence` is empty (#356).
+          final context = card.contextSentence?.trim() ?? '';
+          final sentence = card.cardType == 'clip'
+              ? context
+              : (context.isNotEmpty ? context : card.frontText.trim());
           if (sentence.isEmpty) continue;
           candidates.add(
             DictationQueueItem(
@@ -278,8 +282,9 @@ final class DictationScheduler {
         }
       }
 
+      final eligible = await _filterOutTitleOnlyClipFallbacks(libId, candidates);
       return Ok<List<DictationQueueItem>, EchoError>(
-        _finalizeBatch(candidates, config.batchSize),
+        _finalizeBatch(eligible, config.batchSize),
       );
     } catch (e) {
       return Err<List<DictationQueueItem>, EchoError>(
@@ -290,6 +295,88 @@ final class DictationScheduler {
         ),
       );
     }
+  }
+
+  /// Strictly returns `true` ONLY when [transcriptJson] is valid JSON
+  /// representing an object with explicitly empty `text` and no non-empty
+  /// `segments` (never treating malformed/corrupt/missing JSON as empty).
+  static bool _isStrictlyEmptyClipTranscriptJson(String? transcriptJson) {
+    if (transcriptJson == null || transcriptJson.trim().isEmpty) return false;
+    try {
+      final decoded = jsonDecode(transcriptJson);
+      if (decoded is! Map) return false;
+      final rawText = decoded['text'];
+      if (rawText != null) {
+        if (rawText is! String || rawText.trim().isNotEmpty) return false;
+      } else {
+        return false;
+      }
+      final rawSegments = decoded['segments'];
+      if (rawSegments != null) {
+        if (rawSegments is! List) return false;
+        if (rawSegments.isNotEmpty) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Excludes auto-scheduled `intensiveCue` items matching a clip whose
+  /// `transcriptJson` strictly parses as empty `text` with no `segments` AND
+  /// whose `sentenceText == clip.title` (legacy no-subtitle title fallback).
+  ///
+  /// Uses a single batched [LearningRecordPort.listClips] query ONLY when at
+  /// least one `intensiveCue` candidate carries a `clipId` (no N+1, no cap).
+  /// Fails open on lookup error/exception and never alters stored rows or
+  /// touches `clipOrFavorite`, `mistakePool`, corrupt JSON, or `#132` partial
+  /// clips.
+  Future<List<DictationQueueItem>> _filterOutTitleOnlyClipFallbacks(
+    StudyLibraryId libId,
+    List<DictationQueueItem> candidates,
+  ) async {
+    final hasIntensiveClipCandidate = candidates.any(
+      (item) =>
+          item.sourceKind == DictationSourceKind.intensiveCue &&
+          item.clipId != null &&
+          item.clipId!.isNotEmpty,
+    );
+    if (!hasIntensiveClipCandidate) return candidates;
+
+    Map<String, ClipRecord> clipsById;
+    try {
+      final res = await learningRecords.listClips(libId);
+      if (res.isErr) return candidates;
+      clipsById = <String, ClipRecord>{
+        for (final clip in res.valueOrNull!) clip.id: clip,
+      };
+    } catch (_) {
+      // Legacy or test fakes without listClips must never drop items.
+      return candidates;
+    }
+
+    final out = <DictationQueueItem>[];
+    for (final item in candidates) {
+      if (item.sourceKind != DictationSourceKind.intensiveCue) {
+        out.add(item);
+        continue;
+      }
+      final clipId = item.clipId;
+      final clip = (clipId == null || clipId.isEmpty) ? null : clipsById[clipId];
+      if (clip == null) {
+        out.add(item);
+        continue;
+      }
+      if (_isStrictlyEmptyClipTranscriptJson(clip.transcriptJson) &&
+          clip.title.trim().isNotEmpty &&
+          item.sentenceText.trim() == clip.title.trim()) {
+        // Note: empty transcriptJson + matching title is a conservative legacy
+        // fallback match; stored clip/flashcard/dictation rows remain intact.
+        continue;
+      }
+      out.add(item);
+    }
+    return out;
   }
 
   List<DictationQueueItem> _finalizeBatch(
