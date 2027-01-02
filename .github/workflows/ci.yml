@@ -1102,7 +1102,7 @@ jobs:
           ci_e2e_stage "simctl_boot_${SUITE_NAME}" "udid=$SIM_UDID"
           T0=$(date +%s)
           ci_e2e_run_bounded 60 10 "simctl_boot_${SUITE_NAME}" -- xcrun simctl boot "$SIM_UDID" || true
-          if [ "$SUITE_NAME" = "smb_modal_keyboard" ] || [ "$SUITE_NAME" = "subtitle_layout" ]; then
+          if [ "$SUITE_NAME" = "smb_modal_keyboard" ] || [ "$SUITE_NAME" = "subtitle_layout" ] || [ "$SUITE_NAME" = "playback_progress" ]; then
             open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
           fi
           ci_e2e_run_bounded 420 10 "simctl_bootstatus_${SUITE_NAME}" -- \
