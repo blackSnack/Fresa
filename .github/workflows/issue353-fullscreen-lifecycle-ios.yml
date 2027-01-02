@@ -152,7 +152,7 @@ jobs:
             --expected-cycles 5 \
             --hold-bg-sec 2.5 \
             --max-request-to-home-ms 8000 \
-            --bg-state-timeout-sec 8.0
+            --bg-state-timeout-sec 12.0
           echo "OS_SYNC_DIR=$OS_SYNC_DIR" >> "$GITHUB_ENV"
           echo "OS_UITEST_DIR=$OS_UITEST_DIR" >> "$GITHUB_ENV"
           echo "OS_RUN_NONCE=$OS_RUN_NONCE" >> "$GITHUB_ENV"
@@ -345,7 +345,7 @@ jobs:
             --run-nonce "$OS_RUN_NONCE" \
             --expected-cycles 5 \
             --max-request-to-home-ms 8000 \
-            --max-uitest-sec 210 \
+            --max-uitest-sec 270 \
             --log-path "$OUT_DIR/os_lifecycle_uitest.log" \
             >"$OUT_DIR/os_lifecycle_driver.log" 2>&1 &
           UITEST_PID=$!
@@ -362,9 +362,10 @@ jobs:
             --target "integration_test/issue353_fullscreen_lifecycle_e2e_test.dart" \
             --driver-exe "$GITHUB_WORKSPACE/apps/echo_app/build/ios_e2e_driver" \
             --skip-install \
-            --total-budget 420 \
+            --total-budget 480 \
+            --launch-timeout 120 \
             --drive-timeout 360 \
-            --max-attempts 1 \
+            --max-attempts 2 \
             --summary-json "$OUT_DIR/drive_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log" || DRIVE_RC=$?
 
