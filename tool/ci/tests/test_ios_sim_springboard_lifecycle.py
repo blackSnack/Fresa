@@ -108,12 +108,18 @@ class TestIosSimSpringBoardLifecycle(unittest.TestCase):
             self.assertIn("uitest_ready.json", swift)
             self.assertIn("uitest_failed.json", swift)
             self.assertIn("defer {", swift)
+            self.assertIn("emitFailFastAndRecover()", swift)
+            self.assertLess(
+                swift.index("emitFailFastAndRecover()\n      XCTFail"),
+                swift.index("XCTFail(\"[OS_353_UITEST]"),
+            )
             self.assertIn("app.wait(for: .runningBackgroundSuspended, timeout:", swift)
             self.assertIn("app.wait(for: .runningBackground, timeout:", swift)
+            self.assertIn("let freshApp = XCUIApplication(bundleIdentifier: bundleId)", swift)
             self.assertNotIn("while appStateInBg != 2", swift)
             self.assertIn("appStateInBg != 2 && appStateInBg != 3", swift)
             self.assertIn("XCUIDevice.shared.press(.home)", swift)
-            self.assertIn("app.activate()", swift)
+            self.assertIn(".activate()", swift)
 
     def test_verify_positive_control_accepts_real_bg_states_2_and_3(self) -> None:
         for state_raw in (2, 3):
