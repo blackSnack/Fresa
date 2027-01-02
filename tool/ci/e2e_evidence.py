@@ -385,8 +385,10 @@ def write_suite_evidence(
     drive_sec: Optional[int],
     fixture_prep_sec: Optional[int] = None,
     fixture_cache_hit: str = "",
+    job_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     spec = SUITE_SPECS[suite]
+    effective_job = (job_name or "").strip() or spec["job"]
     os.makedirs(out_dir, exist_ok=True)
     not_run_marker = os.path.join(out_dir, "GROUP2_NOT_RUN.txt")
     verify_path = os.path.join(out_dir, "evidence_verify.json")
@@ -441,7 +443,7 @@ def write_suite_evidence(
 
     payload: Dict[str, Any] = {
         "schema_version": 1,
-        "job": spec["job"],
+        "job": effective_job,
         "suite": suite,
         "slot": spec["slot"],
         "runner_os": "macos-15-intel",
@@ -522,6 +524,7 @@ def aggregate_ios(
     required_suites: Optional[List[str]] = None,
     require_sim_build_job: bool = False,
     require_producer_artifact_ids: bool = False,
+    per_module_ios_job: str = "",
 ) -> Dict[str, Any]:
     needs = json.loads(needs_json) if needs_json.strip() else {}
     failures: List[str] = []
@@ -535,15 +538,21 @@ def aggregate_ios(
         if unknown:
             failures.append(f"unknown required suite(s): {unknown}")
 
+    matrix_job = per_module_ios_job.strip()
+
     # 1. Verify upstream job needs results for every required macOS job.
     required_jobs: List[str] = []
     if require_ios_release:
         required_jobs.append(release_job_name)
     if require_sim_build_job and active_suites:
         required_jobs.append("ios-sim-build")
-    for group_job, g_suites in GROUP_SUITES.items():
-        if any(s in active_suites for s in g_suites):
-            required_jobs.append(group_job)
+    if matrix_job:
+        if active_suites:
+            required_jobs.append(matrix_job)
+    else:
+        for group_job, g_suites in GROUP_SUITES.items():
+            if any(s in active_suites for s in g_suites):
+                required_jobs.append(group_job)
 
     if not required_jobs and not failures:
         failures.append("aggregate-ios invoked with zero required iOS gates (fail-closed)")
@@ -564,6 +573,7 @@ def aggregate_ios(
                 "bundle_artifact_id" if job_name == "ios-sim-build" else "evidence_artifact_id",
             )
             for job_name in required_jobs
+            if not (matrix_job and job_name == matrix_job)
         ]
         producer_artifact_ids, art_id_errors = resolve_producer_artifact_ids(
             needs, producer_specs
@@ -611,10 +621,10 @@ def aggregate_ios(
             failures.append(f"{release_job_name}: {'; '.join(br_entry['errors'])}")
         gates_out[release_job_name] = br_entry
 
-    # 3. Verify every required E2E suite across Group A and Group B.
+    # 3. Verify every required E2E suite (per-module matrix job or legacy Group A/B).
     for suite in active_suites:
         spec = SUITE_SPECS[suite]
-        job_name = spec["job"]
+        job_name = matrix_job if matrix_job else spec["job"]
         slot = spec["slot"]
         ev_path = os.path.join(base_dir, slot, "gate_evidence.json")
         entry: Dict[str, Any] = {
@@ -779,6 +789,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_write.add_argument("--drive-sec", default="")
     p_write.add_argument("--fixture-prep-sec", default="")
     p_write.add_argument("--fixture-cache-hit", default="")
+    p_write.add_argument("--job-name", default="")
 
     p_agg = sub.add_parser("aggregate-ios")
     p_agg.add_argument("--needs-json", required=True)
@@ -795,6 +806,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_agg.add_argument("--required-suites", default="")
     p_agg.add_argument("--require-sim-build-job", action="store_true")
     p_agg.add_argument("--require-producer-artifact-ids", action="store_true")
+    p_agg.add_argument("--per-module-ios-job", default="")
     p_agg.add_argument("--summary-out", default="dist/e2e/ios_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -841,6 +853,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             drive_sec=_opt_int(args.drive_sec),
             fixture_prep_sec=_opt_int(args.fixture_prep_sec),
             fixture_cache_hit=args.fixture_cache_hit,
+            job_name=args.job_name or None,
         )
         print(json.dumps(payload, indent=2))
         return 0
@@ -870,6 +883,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             required_suites=req_suites,
             require_sim_build_job=args.require_sim_build_job,
             require_producer_artifact_ids=args.require_producer_artifact_ids,
+            per_module_ios_job=args.per_module_ios_job,
         )
         print(json.dumps(summary, indent=2))
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")

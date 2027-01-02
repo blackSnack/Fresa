@@ -822,11 +822,13 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "name: echo-ios-gate-build-release-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}",
             "name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}",
-            "name: echo-ios-e2e-group-a-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}",
-            "name: echo-ios-e2e-group-b-${{ env.SHORT_SHA || github.run_id }}-attempt${{ github.run_attempt }}",
+            "name: echo-ios-module-${{ matrix.module }}-${{ github.run_id }}-attempt${{ github.run_attempt }}",
+            "pattern: echo-ios-module-*-${{ github.run_id }}-attempt${{ github.run_attempt }}",
+            "--per-module-ios-job ios-e2e-module-test",
+            "name: echo-windows-libmpv-${{ github.run_id }}-attempt${{ github.run_attempt }}",
+            "artifact-ids: ${{ needs.windows-build-test.outputs.libmpv_artifact_id }}",
+            "--windows-module-job windows-module-test",
             "artifact-ids: ${{ needs.ios-build-release.outputs.evidence_artifact_id }}",
-            "artifact-ids: ${{ needs.ios-e2e-group-a.outputs.evidence_artifact_id }}",
-            "artifact-ids: ${{ needs.ios-e2e-group-b.outputs.evidence_artifact_id }}",
             "--require-producer-artifact-ids",
             "--require-artifact-id",
             # Preserved external preview/visual artifact names
@@ -835,6 +837,10 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "name: echo-speak-issue296-ios-sim-evidence",
         ):
             self.assertIn(token, ci_text, f"ci.yml missing expected token: {token}")
+
+        # ci.yml must NOT contain legacy Group A / Group B job names
+        self.assertNotIn("ios-e2e-group-a", ci_text)
+        self.assertNotIn("ios-e2e-group-b", ci_text)
 
         # release.yml exact artifact-id handoffs + immutable attempt names + no blanket download-all
         for token in (
@@ -1288,6 +1294,104 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
         self.assertIn("19000444", summary_text)
         self.assertIn("download_failure", summary_text)
         self.assertIn("unavailable_no_artifact_id", summary_text)
+
+    def test_per_module_ios_matrix_aggregation_pass_and_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "per_mod_ios"
+            sha = "a" * 40
+            tree = "b" * 40
+            run_id = "555001"
+            slot_dir = base / "group1_smb_align"
+            slot_dir.mkdir(parents=True)
+            (slot_dir / "evidence_verify.json").write_text(
+                json.dumps({"status": "PASS", "errors": []}),
+                encoding="utf-8",
+            )
+            ev.write_suite_evidence(
+                suite="smb_align",
+                out_dir=str(slot_dir),
+                sha=sha,
+                tree_sha=tree,
+                run_id=run_id,
+                run_url="https://example.invalid/run/555001",
+                event="pull_request",
+                ref="feat/test",
+                pr_head_sha=sha,
+                job_status="success",
+                build_outcome="success",
+                bootstatus_outcome="success",
+                drive_outcome="success",
+                verify_outcome="success",
+                build_sec=10,
+                bootstatus_sec=10,
+                drive_sec=10,
+                job_name="ios-e2e-module-test",
+            )
+            needs_ok = json.dumps(
+                {
+                    "ios-sim-build": {"result": "success", "outputs": {"bundle_artifact_id": "12345"}},
+                    "ios-e2e-module-test": {"result": "success"},
+                }
+            )
+            ok_summary = ev.aggregate_ios(
+                needs_json=needs_ok,
+                expected_sha=sha,
+                expected_tree=tree,
+                expected_run_id=run_id,
+                run_url="https://example.invalid/run/555001",
+                pr_head_sha=sha,
+                base_dir=str(base),
+                group2_file_present=True,
+                summary_out=str(base / "ok.json"),
+                require_ios_release=False,
+                required_suites=["smb_align"],
+                require_sim_build_job=True,
+                require_producer_artifact_ids=True,
+                per_module_ios_job="ios-e2e-module-test",
+            )
+            self.assertEqual(ok_summary["status"], "PASS", ok_summary["failures"])
+
+            needs_fail = json.dumps(
+                {
+                    "ios-sim-build": {"result": "success", "outputs": {"bundle_artifact_id": "12345"}},
+                    "ios-e2e-module-test": {"result": "failure"},
+                }
+            )
+            fail_summary = ev.aggregate_ios(
+                needs_json=needs_fail,
+                expected_sha=sha,
+                expected_tree=tree,
+                expected_run_id=run_id,
+                run_url="https://example.invalid/run/555001",
+                pr_head_sha=sha,
+                base_dir=str(base),
+                group2_file_present=True,
+                summary_out=str(base / "fail.json"),
+                require_ios_release=False,
+                required_suites=["smb_align"],
+                require_sim_build_job=True,
+                require_producer_artifact_ids=True,
+                per_module_ios_job="ios-e2e-module-test",
+            )
+            self.assertEqual(fail_summary["status"], "FAIL")
+
+            wrong_job_summary = ev.aggregate_ios(
+                needs_json=needs_ok,
+                expected_sha=sha,
+                expected_tree=tree,
+                expected_run_id=run_id,
+                run_url="https://example.invalid/run/555001",
+                pr_head_sha=sha,
+                base_dir=str(base),
+                group2_file_present=True,
+                summary_out=str(base / "wrong_job.json"),
+                require_ios_release=False,
+                required_suites=["smb_align"],
+                require_sim_build_job=True,
+                require_producer_artifact_ids=True,
+                per_module_ios_job="other-job-name",
+            )
+            self.assertEqual(wrong_job_summary["status"], "FAIL")
 
 
 if __name__ == "__main__":
