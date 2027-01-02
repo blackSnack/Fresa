@@ -880,7 +880,7 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.scope.outputs.ios_module_matrix_json) }}
     runs-on: macos-15-intel
-    timeout-minutes: 28
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
       - name: Restore imageio-ffmpeg cache
@@ -1103,16 +1103,29 @@ jobs:
           ci_e2e_run_bounded 300 10 "simctl_install_${SUITE_NAME}" -- \
             xcrun simctl install "$SIM_UDID" "$IOS_MOD_APP_PATH" >"$OUT_DIR/install.log" 2>&1
           echo "Installed Runner.app in $(( $(date +%s) - T1 ))s"
-          if [ "$SUITE_NAME" = "playback_progress" ]; then
-            ci_e2e_stage "simctl_photos_seed_and_auth_${SUITE_NAME}" "udid=$SIM_UDID"
-            ci_e2e_run_bounded 360 15 "simctl_photos_seed_and_auth_${SUITE_NAME}" -- \
-              python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
-                seed-and-authorize \
-                --udid "$SIM_UDID" \
-                --bundle-id app.echospeak.echoApp \
-                --app-path "$IOS_MOD_APP_PATH" \
-                --fixtures-dir "$MOD_FIXTURE_DIR/photos334"
-          fi
+      - name: Seed & authorize Photos fixtures (playback_progress)
+        id: photos_seed_and_auth
+        if: ${{ success() && matrix.module == 'playback_progress' && env.SIM_UDID != '' }}
+        timeout-minutes: 8
+        working-directory: apps/echo_app
+        shell: bash
+        env:
+          SUITE_NAME: ${{ matrix.module }}
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/e2e/${SUITE_SLOT}"
+          mkdir -p "$OUT_DIR"
+          STATE_DIR="$RUNNER_TEMP/echo_mod_photos_state"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_stage "simctl_photos_seed_and_auth_${SUITE_NAME}" "udid=$SIM_UDID"
+          ci_e2e_run_bounded 360 15 "simctl_photos_seed_and_auth_${SUITE_NAME}" -- \
+            python3 "$GITHUB_WORKSPACE/tool/ci/ios_sim_photos_fixture_and_auth.py" \
+              seed-and-authorize \
+              --udid "$SIM_UDID" \
+              --bundle-id app.echospeak.echoApp \
+              --app-path "$IOS_MOD_APP_PATH" \
+              --fixtures-dir "$MOD_FIXTURE_DIR/photos334"
       - name: Run isolated iOS E2E module (${{ matrix.module }})
         id: e2e_module_run
         if: ${{ success() && env.SIM_UDID != '' }}
