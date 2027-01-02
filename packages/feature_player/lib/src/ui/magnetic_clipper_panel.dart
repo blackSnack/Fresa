@@ -1503,10 +1503,7 @@ class _MagneticClipperPanelState extends ConsumerState<MagneticClipperPanel> {
                   pendingPreviewPlayhead != null) {
                 final settledNearTarget =
                     (livePlayheadMs - pendingPreviewPlayhead).abs() <= 250;
-                final settledInsideSelection =
-                    livePlayheadMs >= _selection.startMs &&
-                        livePlayheadMs <= _selection.endMs;
-                if (isPlaying || settledNearTarget || settledInsideSelection) {
+                if (isPlaying || settledNearTarget) {
                   _playheadSettleTimer?.cancel();
                   _playheadSettleTimer = null;
                   _dragPreviewPlayheadMs = null;
