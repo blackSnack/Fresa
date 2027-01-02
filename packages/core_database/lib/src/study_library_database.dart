@@ -458,7 +458,7 @@ class StudySyncOps extends Table {
 }
 
 /// Physical per-language `study_<lang>.sqlite` schema for Stage 2.95
-/// (ADR-0005, ADR-0008, D25).
+/// (ADR-0006, ADR-0008, D25).
 ///
 /// Intentionally starts fresh at `schemaVersion = 1` with zero legacy v4
 /// migration logic.

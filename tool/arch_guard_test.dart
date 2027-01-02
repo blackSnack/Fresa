@@ -39,6 +39,7 @@ const Set<String> _expectedEnabledRuleIds = <String>{
   'feature-ui-no-direct-snackbar',
   'no-hardcoded-managed-local-ref-literal',
   'gesture-detector-empty-callback-semantics',
+  'adr-id-unique-and-consistent',
   'engine-dep-direction',
   'engine-no-ui-or-feature-import',
   'feature-no-sibling-dep',
@@ -53,7 +54,7 @@ void main() {
 
       final catalogIds =
           architectureRuleRegistry.map((r) => r.catalogId).toSet();
-      for (var i = 1; i <= 21; i++) {
+      for (var i = 1; i <= 22; i++) {
         expect(catalogIds, contains('#$i'), reason: 'Missing rule #$i');
       }
       expect(catalogIds, containsAll(<String>['T1', 'T2', 'T3', 'T4', 'T5', 'F2-01', 'F2-01A', 'F2-01B', 'F2-01C', 'F1-08', 'F1-09', 'F1-10']));
@@ -68,7 +69,7 @@ void main() {
       );
     });
 
-    test('enables all 37 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
+    test('enables all 38 AST rules with zero pending ratchet rules and requires evaluators on every rule', () {
       final enabledIds = architectureRuleRegistry
           .where((r) => r.status == ArchRuleStatus.enabled)
           .map((r) => r.id)
@@ -2659,6 +2660,111 @@ Object buildBar() {
       expect(
         err.toString(),
         contains('[gesture-detector-empty-callback-semantics]'),
+      );
+    });
+  });
+
+  group('Issue #318 ADR uniqueness & index guard fixtures (#22)', () {
+    late Directory tempRoot;
+    const guard = AstArchitectureGuard();
+
+    setUp(() {
+      tempRoot = Directory.systemTemp.createTempSync('echo_adr_guard_318_');
+    });
+
+    tearDown(() {
+      if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+    });
+
+    test('rule #22 positive allows unique four-digit ADR prefixes, matching H1 headings, and valid INDEX.md links', () {
+      _writeFile(
+        tempRoot,
+        'docs/adr/0005-device-identity.md',
+        '# ADR-0005: Device Identity\n\nBody.\n',
+      );
+      _writeFile(
+        tempRoot,
+        'docs/adr/0006-study-library-ownership.md',
+        '# ADR-0006: Study Library Ownership\n\nBody.\n',
+      );
+      _writeFile(
+        tempRoot,
+        'docs/adr/INDEX.md',
+        '# ADR Index\n'
+        '- [ADR-0005](0005-device-identity.md)\n'
+        '- [ADR-0006](0006-study-library-ownership.md)\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'adr-id-unique-and-consistent')
+          .toList();
+      expect(violations, isEmpty);
+      expect(runArchitectureGuardCli(<String>[tempRoot.path]), 0);
+    });
+
+    test('rule #22 negative catches duplicate 0005-*.md ADR files with deterministic non-zero exit', () {
+      _writeFile(
+        tempRoot,
+        'docs/adr/0005-device-identity.md',
+        '# ADR-0005: Device Identity\n',
+      );
+      _writeFile(
+        tempRoot,
+        'docs/adr/0005-study-library-ownership.md',
+        '# ADR-0005: Study Library Ownership\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'adr-id-unique-and-consistent')
+          .toList();
+      expect(violations, hasLength(2));
+      expect(
+        violations.every((v) => v.detail.contains('Duplicate ADR ID "0005"')),
+        isTrue,
+      );
+      final err = StringBuffer();
+      expect(runArchitectureGuardCli(<String>[tempRoot.path], err: err), 1);
+      expect(err.toString(), contains('[adr-id-unique-and-consistent]'));
+    });
+
+    test('rule #22 negative catches heading mismatch, broken INDEX.md link, and unindexed ADR file', () {
+      _writeFile(
+        tempRoot,
+        'docs/adr/0006-study-library-ownership.md',
+        '# ADR-0005: Wrong Heading Number\n',
+      );
+      _writeFile(
+        tempRoot,
+        'docs/adr/0007-unindexed.md',
+        '# ADR-0007: Unindexed\n',
+      );
+      _writeFile(
+        tempRoot,
+        'docs/adr/INDEX.md',
+        '# ADR Index\n'
+        '- [ADR-0006](0006-study-library-ownership.md)\n'
+        '- [Broken](9999-missing.md)\n',
+      );
+
+      final violations = guard
+          .check(tempRoot)
+          .where((v) => v.ruleId == 'adr-id-unique-and-consistent')
+          .toList();
+      expect(
+        violations.any((v) => v.detail.contains('does not match H1 heading')),
+        isTrue,
+      );
+      expect(
+        violations.any((v) => v.detail.contains('Broken relative link')),
+        isTrue,
+      );
+      expect(
+        violations.any(
+          (v) => v.detail.contains('0007-unindexed.md') && v.detail.contains('missing from docs/adr/INDEX.md'),
+        ),
+        isTrue,
       );
     });
   });

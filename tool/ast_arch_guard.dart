@@ -195,11 +195,13 @@ final class ParsedDartFile {
 /// Pre-parsed repository snapshot shared across all AST rules.
 final class RepoSnapshot {
   const RepoSnapshot({
+    required this.repoRoot,
     required this.dartFiles,
     required this.pubspecs,
     required this.workspacePackages,
   });
 
+  final Directory repoRoot;
   final List<ParsedDartFile> dartFiles;
   final List<ParsedPubspec> pubspecs;
   final Set<String> workspacePackages;
@@ -528,6 +530,15 @@ const List<ArchRuleSpec> architectureRuleRegistry = <ArchRuleSpec>[
     evaluator: _checkGestureDetectorEmptyCallbackSemantics,
   ),
   ArchRuleSpec(
+    catalogId: '#22',
+    id: 'adr-id-unique-and-consistent',
+    status: ArchRuleStatus.enabled,
+    targetTicket: '#318',
+    description:
+        'docs/adr/ must enforce strictly unique four-digit ADR prefixes, matching H1 "# ADR-NNNN:" headings, and valid relative links in docs/adr/INDEX.md (#318).',
+    evaluator: _checkAdrIdUniqueAndConsistent,
+  ),
+  ArchRuleSpec(
     catalogId: 'legacy-engine-dep',
     id: 'engine-dep-direction',
     status: ArchRuleStatus.enabled,
@@ -699,6 +710,7 @@ RepoSnapshot _buildSnapshot(Directory repoRoot) {
   }
 
   return RepoSnapshot(
+    repoRoot: repoRoot,
     dartFiles: dartFiles,
     pubspecs: pubspecs,
     workspacePackages: workspacePackages,
@@ -5808,4 +5820,155 @@ final class _InteractiveChildScanner extends RecursiveAstVisitor<void> {
     }
     super.visitMethodInvocation(node);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Rule #22: adr-id-unique-and-consistent (#318)
+// ---------------------------------------------------------------------------
+
+final RegExp _adrFilePrefixPattern = RegExp(r'^(\d{4})-[^/\\]+\.md$');
+final RegExp _adrHeadingPattern = RegExp(r'^#\s+ADR-(\d{4})\b');
+final RegExp _markdownLinkPattern =
+    RegExp(r'\]\(([^)\s#]+?\.md)(?:#[^)\s]*)?\)');
+
+List<ArchViolation> _checkAdrIdUniqueAndConsistent(RepoSnapshot snapshot) {
+  const ruleId = 'adr-id-unique-and-consistent';
+  final adrDir = Directory(p.join(snapshot.repoRoot.path, 'docs', 'adr'));
+  if (!adrDir.existsSync()) return const <ArchViolation>[];
+
+  final violations = <ArchViolation>[];
+  final entries = adrDir
+      .listSync(followLinks: false)
+      .whereType<File>()
+      .where((f) => p.extension(f.path).toLowerCase() == '.md')
+      .toList()
+    ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+
+  final filesByPrefix = <String, List<String>>{};
+  final numberedFileNames = <String>[];
+  File? indexFile;
+
+  for (final file in entries) {
+    final name = p.basename(file.path);
+    final relPath =
+        p.relative(file.path, from: snapshot.repoRoot.path).replaceAll('\\', '/');
+    if (name == 'INDEX.md') {
+      indexFile = file;
+      continue;
+    }
+    if (name == 'README.md') continue;
+
+    final match = _adrFilePrefixPattern.firstMatch(name);
+    if (match == null) {
+      violations.add(
+        ArchViolation(
+          ruleId: ruleId,
+          path: relPath,
+          line: 1,
+          detail:
+              'ADR file "$name" must use a four-digit prefix "NNNN-<slug>.md" (#318).',
+        ),
+      );
+      continue;
+    }
+
+    final prefix = match.group(1)!;
+    numberedFileNames.add(name);
+    filesByPrefix.putIfAbsent(prefix, () => <String>[]).add(name);
+
+    final lines = file.readAsLinesSync();
+    int? headingLine;
+    String? headingId;
+    for (var i = 0; i < lines.length; i++) {
+      final trimmed = lines[i].trimLeft();
+      if (trimmed.startsWith('# ')) {
+        headingLine = i + 1;
+        headingId = _adrHeadingPattern.firstMatch(trimmed)?.group(1);
+        break;
+      }
+    }
+    if (headingId == null) {
+      violations.add(
+        ArchViolation(
+          ruleId: ruleId,
+          path: relPath,
+          line: headingLine ?? 1,
+          detail:
+              'ADR "$name" must declare an H1 heading starting with "# ADR-$prefix:" (#318).',
+        ),
+      );
+    } else if (headingId != prefix) {
+      violations.add(
+        ArchViolation(
+          ruleId: ruleId,
+          path: relPath,
+          line: headingLine ?? 1,
+          detail:
+              'ADR filename prefix "$prefix" does not match H1 heading "ADR-$headingId" (#318).',
+        ),
+      );
+    }
+  }
+
+  for (final entry in filesByPrefix.entries) {
+    if (entry.value.length <= 1) continue;
+    final joined = entry.value.join(', ');
+    for (final fileName in entry.value) {
+      violations.add(
+        ArchViolation(
+          ruleId: ruleId,
+          path: 'docs/adr/$fileName',
+          line: 1,
+          detail:
+              'Duplicate ADR ID "${entry.key}" used by ${entry.value.length} files: $joined (#318).',
+        ),
+      );
+    }
+  }
+
+  if (indexFile != null) {
+    final indexRelPath = p
+        .relative(indexFile.path, from: snapshot.repoRoot.path)
+        .replaceAll('\\', '/');
+    final lines = indexFile.readAsLinesSync();
+    final linkedNames = <String>{};
+    for (var i = 0; i < lines.length; i++) {
+      for (final m in _markdownLinkPattern.allMatches(lines[i])) {
+        final rawTarget = m.group(1)!.trim();
+        if (rawTarget.startsWith('http://') ||
+            rawTarget.startsWith('https://')) {
+          continue;
+        }
+        final resolved = File(p.normalize(p.join(adrDir.path, rawTarget)));
+        if (!resolved.existsSync()) {
+          violations.add(
+            ArchViolation(
+              ruleId: ruleId,
+              path: indexRelPath,
+              line: i + 1,
+              detail:
+                  'Broken relative link "$rawTarget" in docs/adr/INDEX.md (#318).',
+            ),
+          );
+        } else if (p.equals(resolved.parent.path, adrDir.path)) {
+          linkedNames.add(p.basename(resolved.path));
+        }
+      }
+    }
+    for (final name in numberedFileNames) {
+      if (!linkedNames.contains(name)) {
+        violations.add(
+          ArchViolation(
+            ruleId: ruleId,
+            path: indexRelPath,
+            line: 1,
+            detail:
+                'ADR file "$name" is missing from docs/adr/INDEX.md (#318).',
+          ),
+        );
+      }
+    }
+  }
+
+  return violations;
 }

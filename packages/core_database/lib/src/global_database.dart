@@ -20,7 +20,7 @@ class GlobalAppSettings extends Table {
   Set<Column<Object>> get primaryKey => {key};
 }
 
-/// Display mirror of each study language's level badge (ADR-0005).
+/// Display mirror of each study language's level badge (ADR-0006).
 ///
 /// Authoritative profiles live inside each `study_<lang>.sqlite`.
 @DataClassName('LanguageLevelMirrorRow')
@@ -91,7 +91,7 @@ class GlobalServiceSecrets extends Table {
   Set<Column<Object>> get primaryKey => {secretRef};
 }
 
-/// Full remote downloads shared across study libraries (ADR-0005, D20/D21).
+/// Full remote downloads shared across study libraries (ADR-0006, D20/D21).
 @DataClassName('SharedDownloadRow')
 class SharedDownloads extends Table {
   @override
@@ -130,7 +130,7 @@ class SharedDownloadRefs extends Table {
   Set<Column<Object>> get primaryKey => {downloadId, libraryId, ownerId};
 }
 
-/// Physical `global.sqlite` schema for Stage 2.95 (ADR-0005, ADR-0008, D25).
+/// Physical `global.sqlite` schema for Stage 2.95 (ADR-0006, ADR-0008, D25).
 ///
 /// Intentionally starts fresh at `schemaVersion = 1` with zero legacy v4
 /// migration logic.

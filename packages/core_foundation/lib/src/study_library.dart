@@ -3,7 +3,7 @@ import 'package:meta/meta.dart';
 import 'result.dart';
 import 'subtitle_vocabulary.dart';
 
-/// Canonical identifier for a physical Study Library (ADR-0005, ADR-0007).
+/// Canonical identifier for a physical Study Library (ADR-0006, ADR-0007).
 ///
 /// Storage ports accept [StudyLibraryId] explicitly instead of reading a global
 /// current library. Undetermined tags (`und`), empty strings, and path-like
