@@ -116,6 +116,8 @@ class TestIosSimSpringBoardLifecycle(unittest.TestCase):
             self.assertIn("app.wait(for: .runningBackgroundSuspended, timeout:", swift)
             self.assertIn("app.wait(for: .runningBackground, timeout:", swift)
             self.assertIn("let freshApp = XCUIApplication(bundleIdentifier: bundleId)", swift)
+            self.assertIn('let bgShotPath = "\\(syncDir)/os_bg_cycle_\\(cycle).png"', swift)
+            self.assertIn("XCUIScreen.main.screenshot().pngRepresentation", swift)
             self.assertNotIn("while appStateInBg != 2", swift)
             self.assertIn("appStateInBg != 2 && appStateInBg != 3", swift)
             self.assertIn("XCUIDevice.shared.press(.home)", swift)
