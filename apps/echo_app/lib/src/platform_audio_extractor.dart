@@ -716,15 +716,18 @@ final class PlatformAudioEnvelopeExtractor
 
     // Keep managed SMB loopback proxies at concurrency=1 so a single SMB TCP
     // session never contends or races on forceRebind, while allowing bounded
-    // 2-way parallel window extraction + VAD on local files and HTTP/WebDAV
-    // Range servers across multi-core hosts (#263).
+    // parallel window extraction + VAD (2-way on 2-3 cores, 3-way on 4+ cores
+    // leaving 1 core free for UI/system) on local files and HTTP/WebDAV Range
+    // servers (#263).
     final isManagedSmbLoopback =
         isHttp && _isLoopbackHttpUri(effectivePath) && _loopbackUriRefresher != null;
-    final defaultConcurrency =
-        (isManagedSmbLoopback || Platform.numberOfProcessors < 2) ? 1 : 2;
+    final cpuCount = Platform.numberOfProcessors;
+    final defaultConcurrency = (isManagedSmbLoopback || cpuCount < 2)
+        ? 1
+        : (cpuCount >= 4 ? 3 : 2);
     final maxConcurrency = math.max<int>(
       1,
-      math.min<int>(2, sparseMaxConcurrencyOverride ?? defaultConcurrency),
+      math.min<int>(3, sparseMaxConcurrencyOverride ?? defaultConcurrency),
     );
 
     Future<Result<List<AudioSpeechWindow>, EchoError>> runBatch(
@@ -1023,6 +1026,7 @@ final class PlatformAudioEnvelopeExtractor
       );
     }
 
+    var sparseExtractExited = false;
     try {
       if (customVad == null) {
         modelFile = await _vadModelLoader(modelCacheDir: cacheDir);
@@ -1032,10 +1036,26 @@ final class PlatformAudioEnvelopeExtractor
           );
         }
         // Start initializing worker slot 0's Silero VAD Isolate immediately so
-        // cold dyld / ONNX Runtime session creation overlaps with window 0/1
-        // libmpv HTTP Range open + decode instead of sitting on the critical
-        // path (#263).
-        unawaited(ensureVadSession(0));
+        // cold dyld / ONNX Runtime session creation overlaps with libmpv HTTP
+        // Range open + decode; once slot 0 warms the runtime, pre-warm sibling
+        // slots while libmpv is still decoding (#263).
+        final initialSlotCount = math.min<int>(
+          maxConcurrency,
+          primaryWindows.length,
+        );
+        unawaited(
+          ensureVadSession(0).then((res) {
+            if (sparseExtractExited ||
+                (cancelToken?.isCancelled ?? false) ||
+                res.error != null ||
+                res.session == null) {
+              return;
+            }
+            for (var slot = 1; slot < initialSlotCount; slot++) {
+              unawaited(ensureVadSession(slot));
+            }
+          }),
+        );
       }
 
       final pass1Res = await runBatch(primaryWindows, 0);
@@ -1111,7 +1131,8 @@ final class PlatformAudioEnvelopeExtractor
         ),
       );
     } finally {
-      for (final sessionFut in vadSessions.values) {
+      sparseExtractExited = true;
+      for (final sessionFut in vadSessions.values.toList(growable: false)) {
         try {
           final res = await sessionFut;
           await res.session?.close();

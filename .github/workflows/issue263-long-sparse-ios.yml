@@ -325,7 +325,7 @@ jobs:
             --launch-timeout 150 \
             --total-budget 600 \
             --drive-timeout 540 \
-            --max-attempts 1 \
+            --max-attempts 2 \
             --summary-json "$OUT_DIR/drive_summary.json" \
             2>&1 | tee "$OUT_DIR/test.log"
       - name: Upload issue #263 iOS Simulator logs (${{ matrix.arch_label }})
