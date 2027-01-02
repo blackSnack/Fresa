@@ -645,7 +645,7 @@ jobs:
   ios-build-release:
     needs: [scope]
     if: ${{ needs.scope.outputs.run_ios_release == 'true' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 25
     outputs:
       evidence_artifact_id: ${{ steps.upload_ios_gate_build_release.outputs.artifact-id }}
@@ -762,7 +762,7 @@ jobs:
               "schema_version": 1,
               "job": "ios-build-release",
               "suite": "build_release",
-              "runner_os": "macos-15-intel",
+              "runner_os": "macos-15",
               "sha": sha,
               "short_sha": short_sha,
               "tree_sha": tree_sha,
@@ -795,7 +795,7 @@ jobs:
   ios-sim-build:
     needs: [scope]
     if: ${{ needs.scope.outputs.run_ios_sim_build == 'true' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 22
     outputs:
       bundle_artifact_id: ${{ steps.upload_ios_sim_bundle.outputs.artifact-id }}
@@ -879,7 +879,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJson(needs.scope.outputs.ios_module_matrix_json) }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
@@ -890,14 +890,14 @@ jobs:
           path: |
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
-          key: macos-15-intel-imageio-ffmpeg-v1
+          key: macos-15-imageio-ffmpeg-v1
       - name: Restore #131 32-min MKV fixture cache
         id: restore_clip131_fixture
         if: ${{ matrix.module == 'clip_save' }}
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
-          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+          key: macos-15-clip131-mkv-1900s-160x90-r1-aac32k-v1
       - name: Resolve SHA & select iOS Simulator
         shell: bash
         env:
@@ -1070,13 +1070,13 @@ jobs:
           path: |
             ~/Library/Caches/pip
             ~/.cache/echo-ffmpeg-venv
-          key: macos-15-intel-imageio-ffmpeg-v1
+          key: macos-15-imageio-ffmpeg-v1
       - name: Save #131 32-min MKV fixture cache
         if: success() && matrix.module == 'clip_save' && steps.restore_clip131_fixture.outputs.cache-hit != 'true' && env.FIXTURE_CACHE_HIT == 'false'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/echo-fixtures/echo_ios_131_32min.mkv
-          key: macos-15-intel-clip131-mkv-1900s-160x90-r1-aac32k-v1
+          key: macos-15-clip131-mkv-1900s-160x90-r1-aac32k-v1
       - name: Boot iOS Simulator & Install Runner.app
         id: boot_install
         timeout-minutes: 12
@@ -1162,7 +1162,7 @@ jobs:
             fi
             rm -rf "$TMP_WORK"
             python3 "$GITHUB_WORKSPACE/tool/ci/e2e_evidence.py" write-suite-evidence \
-              --suite "$SUITE_NAME" --job-name "ios-e2e-module-test" --out-dir "$OUT_DIR" \
+              --suite "$SUITE_NAME" --job-name "ios-e2e-module-test" --runner-os "macos-15" --out-dir "$OUT_DIR" \
               --sha "$CHECKOUT_SHA" --tree-sha "$TREE_SHA" \
               --run-id "${GITHUB_RUN_ID:-}" \
               --run-url "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}" \

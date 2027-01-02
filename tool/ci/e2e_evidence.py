@@ -386,6 +386,7 @@ def write_suite_evidence(
     fixture_prep_sec: Optional[int] = None,
     fixture_cache_hit: str = "",
     job_name: Optional[str] = None,
+    runner_os: str = "macos-15-intel",
 ) -> Dict[str, Any]:
     spec = SUITE_SPECS[suite]
     effective_job = (job_name or "").strip() or spec["job"]
@@ -446,7 +447,7 @@ def write_suite_evidence(
         "job": effective_job,
         "suite": suite,
         "slot": spec["slot"],
-        "runner_os": "macos-15-intel",
+        "runner_os": (runner_os or "").strip() or "macos-15-intel",
         "sha": sha,
         "short_sha": sha[:7] if len(sha) >= 7 else "",
         "tree_sha": tree_sha,
@@ -790,6 +791,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_write.add_argument("--fixture-prep-sec", default="")
     p_write.add_argument("--fixture-cache-hit", default="")
     p_write.add_argument("--job-name", default="")
+    p_write.add_argument("--runner-os", default="macos-15-intel")
 
     p_agg = sub.add_parser("aggregate-ios")
     p_agg.add_argument("--needs-json", required=True)
@@ -854,6 +856,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             fixture_prep_sec=_opt_int(args.fixture_prep_sec),
             fixture_cache_hit=args.fixture_cache_hit,
             job_name=args.job_name or None,
+            runner_os=args.runner_os,
         )
         print(json.dumps(payload, indent=2))
         return 0
