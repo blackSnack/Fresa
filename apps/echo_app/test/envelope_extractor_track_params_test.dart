@@ -1068,6 +1068,7 @@ void main() {
         AudioProbeWindow(targetStartMs: 700000, durationMs: 25000),
         AudioProbeWindow(targetStartMs: 1800000, durationMs: 25000),
         AudioProbeWindow(targetStartMs: 2900000, durationMs: 25000),
+        AudioProbeWindow(targetStartMs: 3600000, durationMs: 25000),
       ];
 
       final okRes = await extractor.extractSpeechEnvelope(
@@ -1080,20 +1081,25 @@ void main() {
       expect(env.isSparse, isTrue);
       // Once MissingPluginException is observed by an active worker, remaining
       // queued windows skip the missing native channel and go directly to
-      // window-aware ffmpeg fallback (at most maxConcurrency=2 probes for 3
+      // window-aware ffmpeg fallback (at most maxConcurrency=3 probes for 4
       // windows).
-      expect(channelCalls, inInclusiveRange(1, 2));
+      expect(channelCalls, inInclusiveRange(1, 3));
       expect(channelCalls, lessThan(primary.length));
-      expect(fallbackRequests, hasLength(3));
+      expect(fallbackRequests, hasLength(4));
       expect(
         fallbackRequests.map((r) => (r.startMs, r.maxDurationMs)).toList(),
         unorderedEquals(
-          <(int, int)>[(700000, 25000), (1800000, 25000), (2900000, 25000)],
+          <(int, int)>[
+            (700000, 25000),
+            (1800000, 25000),
+            (2900000, 25000),
+            (3600000, 25000),
+          ],
         ),
       );
       expect(
         env.probeWindows.map((w) => w.startMs).toList(),
-        <int>[700000, 1800000, 2900000],
+        <int>[700000, 1800000, 2900000, 3600000],
       );
       expect(env.speechSpans.first.startMs, 701000);
 
@@ -1623,8 +1629,8 @@ void main() {
       expect(smbRes.isOk, isTrue);
       expect(maxInFlight, 1);
 
-      // 2. Direct HTTP/WebDAV Range server uses bounded 2-way concurrency on
-      // multi-core hosts.
+      // 2. Direct HTTP/WebDAV Range server uses bounded concurrency (2-way on
+      // 2-3 cores, 3-way on 4+ cores).
       inFlight = 0;
       maxInFlight = 0;
       final httpExtractor = PlatformAudioEnvelopeExtractor(
@@ -1637,7 +1643,10 @@ void main() {
         probeWindows: windows,
       );
       expect(httpRes.isOk, isTrue);
-      expect(maxInFlight, Platform.numberOfProcessors >= 2 ? 2 : 1);
+      final expectedHttpConcurrency = Platform.numberOfProcessors >= 4
+          ? 3
+          : (Platform.numberOfProcessors >= 2 ? 2 : 1);
+      expect(maxInFlight, expectedHttpConcurrency);
     },
   );
 }
