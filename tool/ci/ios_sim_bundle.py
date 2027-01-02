@@ -398,6 +398,8 @@ def aggregate_windows_gate(
     repo_root: Path,
     scope_reason: str = "",
     require_artifact_id: bool = False,
+    windows_module_job: str = "",
+    has_windows_modules: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed aggregator for required status check `build-windows`."""
     needs = json.loads(needs_json) if needs_json.strip() else {}
@@ -441,6 +443,14 @@ def aggregate_windows_gate(
                     errors.append(f"windows evidence tree_sha mismatch")
                 if str(ev.get("run_id")) != str(expected_run_id):
                     errors.append(f"windows evidence run_id mismatch")
+        if windows_module_job.strip():
+            mod_job = windows_module_job.strip()
+            mod_info = needs.get(mod_job) or {}
+            mod_res = mod_info.get("result") if isinstance(mod_info, dict) else None
+            if has_windows_modules and mod_res != "success":
+                errors.append(f"needs.{mod_job}.result={mod_res!r} (expected 'success')")
+            elif not has_windows_modules and mod_res not in ("skipped", "success", None, ""):
+                errors.append(f"unexpected needs.{mod_job}.result={mod_res!r} for empty windows module matrix")
     else:
         for rel in (
             "apps/echo_app/windows/CMakeLists.txt",
@@ -503,6 +513,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_win.add_argument("--repo-root", default=".")
     p_win.add_argument("--scope-reason", default="")
     p_win.add_argument("--require-artifact-id", action="store_true")
+    p_win.add_argument("--windows-module-job", default="")
+    p_win.add_argument("--has-windows-modules", action="store_true")
     p_win.add_argument("--summary-out", default="dist/windows-gate/windows_gate_summary.json")
 
     args = parser.parse_args(argv)
@@ -566,6 +578,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             repo_root=Path(args.repo_root),
             scope_reason=args.scope_reason,
             require_artifact_id=args.require_artifact_id,
+            windows_module_job=args.windows_module_job,
+            has_windows_modules=args.has_windows_modules,
         )
         out_p = Path(args.summary_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)

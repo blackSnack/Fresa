@@ -297,17 +297,52 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         self.assertEqual(plan["affected_packages"], ["feature_new"])
         self.assertTrue(plan["run_unit_tests"])
 
-    def test_unmapped_code_file_never_crashes_and_escalates_fail_closed(self) -> None:
+    def test_unmapped_code_file_fails_closed_without_full_fallback(self) -> None:
         plan = sr.resolve_scope(
             self.root,
             event="pull_request",
             changed_files=["brand_new_top_dir/script.py"],
         )
         self.assertEqual(plan["unmapped_paths"], ["brand_new_top_dir/script.py"])
-        self.assertTrue(plan["full_unit"])
-        self.assertTrue(plan["run_arch_guard"])
-        self.assertIn("feature_new", plan["affected_packages"])
-        self.assertIn("core_x", plan["affected_packages"])
+        self.assertTrue(plan["unmapped_error"])
+        self.assertEqual(plan["mode"], "unmapped_error")
+        self.assertFalse(plan["full_unit"])
+        self.assertFalse(plan["run_unit_tests"])
+        self.assertEqual(plan["module_matrix"], [])
+        self.assertEqual(plan["affected_packages"], [])
+
+        # CLI must exit non-zero (1) directly rather than silently running full suite.
+        import io as _io
+        import contextlib as _ctx
+
+        err_buf = _io.StringIO()
+        with _ctx.redirect_stderr(err_buf):
+            rc = sr.main(
+                [
+                    "--repo-root",
+                    str(self.root),
+                    "--event",
+                    "pull_request",
+                    "--changed-files",
+                    "brand_new_top_dir/script.py",
+                ]
+            )
+        self.assertEqual(rc, 1)
+        self.assertIn("brand_new_top_dir/script.py", err_buf.getvalue())
+        self.assertIn("will NOT silently fall back", err_buf.getvalue())
+
+    def test_module_matrix_contains_only_affected_modules(self) -> None:
+        plan = sr.resolve_scope(
+            self.root,
+            event="pull_request",
+            changed_files=["modules/feature_new/lib/feature_new.dart"],
+        )
+        self.assertFalse(plan["unmapped_error"])
+        mods = [m["module"] for m in plan["module_matrix"]]
+        self.assertEqual(mods, ["feature_new"])
+        self.assertEqual(plan["module_matrix"][0]["platform"], "dart")
+        self.assertEqual(plan["module_matrix"][0]["kind"], "package")
+        self.assertNotIn("core_x", mods)
 
     def test_missing_base_sha_fails_closed_to_full(self) -> None:
         plan = sr.resolve_scope(
@@ -424,7 +459,9 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
         )
         self.assertTrue(plan["run_arch_guard"])
         self.assertTrue(plan["run_registry_gate"])
-        self.assertTrue(plan["run_unit_tests"])
+        self.assertTrue(plan["unmapped_error"])
+        self.assertEqual(plan["mode"], "unmapped_error")
+        self.assertFalse(plan["run_unit_tests"])
         self.assertEqual(len(plan["contract_violations"]), 2)
         # Do NOT masquerade ordinary unit tests or stock windows-build-test as
         # native verification, and do NOT bloat unrelated macOS iOS E2E suites.
@@ -477,7 +514,9 @@ class TestDynamicDiscoveryAndFailClosed(unittest.TestCase):
             ["apps/echo_app/integration_test/brand_new_unregistered_e2e_test.dart"],
         )
         self.assertTrue(plan["run_arch_guard"])
-        self.assertTrue(plan["run_unit_tests"])
+        self.assertTrue(plan["unmapped_error"])
+        self.assertEqual(plan["mode"], "unmapped_error")
+        self.assertFalse(plan["run_unit_tests"])
         self.assertTrue(plan["run_registry_gate"])
         self.assertTrue(plan["contract_violations"])
         self.assertFalse(plan["full_unit"])
@@ -970,16 +1009,19 @@ class TestSelectiveE2EAggregationAndTriage(unittest.TestCase):
     def test_ci_and_release_workflows_enforce_prebuilt_photos_auth_contract_parity(
         self,
     ) -> None:
-        required_tokens = (
+        wf_prebuilt_env = (
+            (".github/workflows/ci.yml", '--prebuilt-uitest-dir "$IOS_MOD_PHOTOS_AUTH_UITEST_DIR"'),
+            (".github/workflows/release.yml", '--prebuilt-uitest-dir "$GROUP_B_PHOTOS_AUTH_UITEST_DIR"'),
+        )
+        shared_tokens = (
             "build-auth-uitest",
             "--photos-auth-uitest-dir",
             "--require-photos-auth-uitest",
             "--require-prebuilt-uitest",
-            '--prebuilt-uitest-dir "$GROUP_B_PHOTOS_AUTH_UITEST_DIR"',
         )
-        for wf_rel in (".github/workflows/ci.yml", ".github/workflows/release.yml"):
+        for wf_rel, dir_tok in wf_prebuilt_env:
             text = (REPO_ROOT / wf_rel).read_text(encoding="utf-8")
-            for tok in required_tokens:
+            for tok in (*shared_tokens, dir_tok):
                 self.assertIn(tok, text, f"{wf_rel} missing prebuilt PhotoKit contract token {tok!r}")
 
     def test_windows_gate_aggregator_selective_and_fail_closed(self) -> None:
