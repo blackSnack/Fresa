@@ -660,6 +660,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_run.add_argument("--flutter-bin", default="flutter")
     p_run.add_argument("--dry-run", action="store_true")
 
+    p_mod = sub.add_parser("run-module")
+    p_mod.add_argument("--repo-root", default=".")
+    p_mod.add_argument("--plan-json", required=True)
+    p_mod.add_argument("--module", required=True)
+    p_mod.add_argument("--kind", required=True, choices=("package", "smb_strict", "python"))
+    p_mod.add_argument("--path", default="")
+    p_mod.add_argument("--out-dir", default="dist/module-test-evidence")
+    p_mod.add_argument("--dart-bin", default="dart")
+    p_mod.add_argument("--flutter-bin", default="flutter")
+    p_mod.add_argument("--dry-run", action="store_true")
+
     p_triage = sub.add_parser("triage")
     p_triage.add_argument("--tag", default="")
     p_triage.add_argument("--sha", default="")
@@ -692,6 +703,66 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"wall={report['total_wall_sec']}s failed={report['failed_modules']}"
         )
         return 0 if report["status"] == "PASS" else 1
+
+    if args.cmd == "run-module":
+        repo_root = Path(args.repo_root).resolve()
+        plan = json.loads(Path(args.plan_json).read_text(encoding="utf-8"))
+        out_dir = Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if args.dry_run:
+            print(
+                json.dumps(
+                    {
+                        "dry_run": True,
+                        "module": args.module,
+                        "kind": args.kind,
+                        "path": args.path,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        if args.kind == "package":
+            graph = sr._discover_repo_graph(repo_root)
+            pkg = graph.packages.get(args.module)
+            if pkg is None:
+                print(f"ERROR: Unknown package module '{args.module}'", file=sys.stderr)
+                return 1
+            targets = plan.get("package_test_targets", {}).get(args.module, "ALL")
+            fl_jobs = 4 if pkg.is_flutter else 1
+            res = _run_one_package(
+                repo_root,
+                pkg,
+                targets,
+                flutter_jobs=fl_jobs,
+                dart_bin=args.dart_bin,
+                flutter_bin=args.flutter_bin,
+            )
+        elif args.kind == "smb_strict":
+            res = _run_smb_strict_signature_tests(repo_root, out_dir, dart_bin=args.dart_bin)
+        elif args.kind == "python":
+            py_path = args.path or (
+                "tool/ci/tests" if args.module == "tool_ci_tests" else "tool/f3_eval/tests"
+            )
+            res = _run_python_unittest_suite(repo_root, py_path, args.module)
+        else:
+            print(f"ERROR: Unsupported module kind '{args.kind}'", file=sys.stderr)
+            return 2
+
+        out_txt = res.pop("output", "")
+        print(
+            f"=== [{res['status']}] {res['package']} ({res['kind']}, {res['target_mode']}) "
+            f"in {res['duration_sec']}s ===",
+            flush=True,
+        )
+        if res["status"] != "PASS":
+            print(out_txt, flush=True)
+        else:
+            for ln in [ln for ln in out_txt.splitlines() if ln.strip()][-3:]:
+                print(f"  {ln}", flush=True)
+        report_path = out_dir / f"module_{args.module}_report.json"
+        report_path.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8", newline="\n")
+        return 0 if res["status"] == "PASS" else 1
 
     if args.cmd == "triage":
         payload = build_release_triage(
