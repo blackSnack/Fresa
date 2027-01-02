@@ -1,0 +1,148 @@
+name: Issue 356 Native Clip Dictation Windows E2E
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'packages/feature_player/**'
+      - 'packages/feature_dictation/**'
+      - 'apps/echo_app/integration_test/issue356_native_clip_dictation_e2e_test.dart'
+      - 'tool/fixtures/generate_issue356_marker_mkv.py'
+      - 'tool/fixtures/verify_issue356_oracle.py'
+      - '.github/workflows/issue356-windows-native-e2e.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue356-win-native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  issue356-windows-native-e2e:
+    name: issue356-windows-native-e2e
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Initialize evidence directory and provenance
+        shell: pwsh
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shortSha = $env:HEAD_SHA.Substring(0, 7)
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "dist/issue356_windows"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $prov = [ordered]@{
+            head_sha    = $env:HEAD_SHA
+            short_sha   = $shortSha
+            merge_sha   = $env:MERGE_SHA
+            run_id      = [int64]$env:RUN_ID
+            run_attempt = [int]$env:RUN_ATTEMPT
+            runner_os   = $env:RUNNER_OS
+            runner_arch = $env:RUNNER_ARCH
+          }
+          $prov | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $outDir "provenance.json") -Encoding utf8
+          "SHORT_SHA=$shortSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Content (Join-Path $outDir "provenance.json")
+
+      - name: Ensure FFmpeg and FFprobe are available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $chocoBin = "C:\ProgramData\chocolatey\bin"
+            $env:PATH = "$env:PATH;$chocoBin"
+            $chocoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+          $ffVer = (& ffmpeg -version | Select-Object -First 1)
+          $fpVer = (& ffprobe -version | Select-Object -First 1)
+          $flVer = (& flutter --version | Select-Object -First 1)
+          @($ffVer, $fpVer, $flVer) | Set-Content -Path (Join-Path $env:OUT_DIR "tool_versions.txt") -Encoding utf8
+          Get-Content (Join-Path $env:OUT_DIR "tool_versions.txt")
+
+      - name: Generate reproducible dual-track marker MKV
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixDir = Join-Path $env:RUNNER_TEMP "issue356_fixtures"
+          $mkv = Join-Path $fixDir "marker_dual_356.mkv"
+          New-Item -ItemType Directory -Force -Path $fixDir | Out-Null
+          $metaPath = Join-Path $env:OUT_DIR "fixture_meta.json"
+          $metaJson = & python tool/fixtures/generate_issue356_marker_mkv.py --output $mkv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $metaJson | Set-Content -Path $metaPath -Encoding utf8
+          $meta = $metaJson | ConvertFrom-Json
+          if (-not (Test-Path $mkv) -or [int64]$meta.bytes -le 0 -or [int]$meta.audio_streams -ne 2 -or [string]::IsNullOrWhiteSpace($meta.sha256)) {
+            throw "Invalid generated fixture metadata"
+          }
+          "ECHO_356_MKV=$mkv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Get-Content $metaPath
+
+      - name: Bootstrap workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run #356 native Windows E2E and validate strict [E356_ORACLE] JSON
+        shell: pwsh
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logPath = Join-Path $env:OUT_DIR "windows_e2e.log"
+          $oraclePath = Join-Path $env:OUT_DIR "oracle_result.json"
+          Push-Location apps/echo_app
+          $testRc = 0
+          try {
+            & flutter test -d windows integration_test/issue356_native_clip_dictation_e2e_test.dart `
+              --dart-define="ECHO_356_MKV=$env:ECHO_356_MKV" `
+              --reporter expanded 2>&1 | Tee-Object -FilePath $logPath
+            $testRc = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          if ($testRc -ne 0) {
+            Write-Host "FAIL: flutter test exited with $testRc"
+            exit $testRc
+          }
+          $provJson = Get-Content (Join-Path $env:OUT_DIR "provenance.json") -Raw
+          & python tool/fixtures/verify_issue356_oracle.py `
+            --log $logPath `
+            --out-json $oraclePath `
+            --provenance $provJson
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload #356 Windows native E2E evidence (immutable attempt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-issue356-win-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: dist/issue356_windows/
+          if-no-files-found: error
+          retention-days: 14
