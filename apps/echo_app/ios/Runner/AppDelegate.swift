@@ -30,6 +30,9 @@ import UIKit
     if let extractorRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "MediaExtractorPlugin") {
       MediaExtractorPlugin.register(with: extractorRegistrar)
     }
+    if let mediaControlRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceMediaControlPlugin") {
+      DeviceMediaControlPlugin.register(with: mediaControlRegistrar)
+    }
     if let deviceRegistrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceIdentityChannel") {
       let channel = FlutterMethodChannel(
         name: "app.echospeak/device_identity",

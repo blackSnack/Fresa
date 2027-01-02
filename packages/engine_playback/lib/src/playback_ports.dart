@@ -23,7 +23,7 @@ abstract interface class VideoRenderSurface {
 /// inside `feature_player` (ADR-0007, #124 §1).
 abstract interface class PlaybackTransportPort {
   static const double minRate = 0.5;
-  static const double maxRate = 2.0;
+  static const double maxRate = 3.0;
 
   /// Opaque video rendering handle coupled to this transport instance.
   VideoRenderSurface get renderSurface;
@@ -100,4 +100,27 @@ abstract interface class AudioExtractionPort {
     CancelToken? cancelToken,
     void Function(TaskProgress)? onProgress,
   });
+}
+
+/// Narrow platform capability port for fullscreen device volume and screen
+/// brightness gestures (ADR-0005, ADR-0007, ADR-0013 / #366).
+///
+/// Platforms without native volume or brightness control MUST declare
+/// `supportsVolumeControl = false` / `supportsBrightnessControl = false` and
+/// return explicit `Err(EchoErrorCode.resourceUnavailable)` instead of fake
+/// success values.
+abstract interface class DeviceMediaControlPort {
+  static const double minVolume = 0.0;
+  static const double maxVolume = 1.0;
+  static const double minBrightness = 0.1;
+  static const double maxBrightness = 1.0;
+
+  bool get supportsVolumeControl;
+  bool get supportsBrightnessControl;
+
+  Future<Result<double, EchoError>> getVolume();
+  Future<Result<double, EchoError>> setVolume(double volume);
+
+  Future<Result<double, EchoError>> getBrightness();
+  Future<Result<double, EchoError>> setBrightness(double brightness);
 }

@@ -357,6 +357,91 @@ final playerActiveAudioTrackConfigProvider =
 final playerPlaybackTransportProvider =
     Provider<PlaybackTransportPort?>((ref) => null);
 
+/// Application-layer facade bridging [DeviceMediaControlPort] into
+/// `feature_player/lib/src/ui/` without importing `engine_playback` from UI
+/// widgets (ADR-0005, ADR-0007, ADR-0013).
+final class PlayerDeviceMediaControlFacade {
+  const PlayerDeviceMediaControlFacade(this._port);
+
+  final DeviceMediaControlPort? _port;
+
+  bool get supportsVolumeControl => _port?.supportsVolumeControl ?? false;
+  bool get supportsBrightnessControl =>
+      _port?.supportsBrightnessControl ?? false;
+
+  Future<Result<double, EchoError>> getVolume() {
+    final port = _port;
+    if (port == null || !port.supportsVolumeControl) {
+      return Future<Result<double, EchoError>>.value(
+        const Err<double, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '当前平台暂不支持系统音量调节',
+          ),
+        ),
+      );
+    }
+    return port.getVolume();
+  }
+
+  Future<Result<double, EchoError>> setVolume(double volume) {
+    final port = _port;
+    if (port == null || !port.supportsVolumeControl) {
+      return Future<Result<double, EchoError>>.value(
+        const Err<double, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '当前平台暂不支持系统音量调节',
+          ),
+        ),
+      );
+    }
+    return port.setVolume(volume);
+  }
+
+  Future<Result<double, EchoError>> getBrightness() {
+    final port = _port;
+    if (port == null || !port.supportsBrightnessControl) {
+      return Future<Result<double, EchoError>>.value(
+        const Err<double, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '当前平台暂不支持屏幕亮度调节',
+          ),
+        ),
+      );
+    }
+    return port.getBrightness();
+  }
+
+  Future<Result<double, EchoError>> setBrightness(double brightness) {
+    final port = _port;
+    if (port == null || !port.supportsBrightnessControl) {
+      return Future<Result<double, EchoError>>.value(
+        const Err<double, EchoError>(
+          EchoError(
+            code: EchoErrorCode.resourceUnavailable,
+            message: '当前平台暂不支持屏幕亮度调节',
+          ),
+        ),
+      );
+    }
+    return port.setBrightness(brightness);
+  }
+}
+
+/// Optional [DeviceMediaControlPort] seam overridden by composition root.
+final playerDeviceMediaControlPortProvider =
+    Provider<DeviceMediaControlPort?>((ref) => null);
+
+/// UI-safe capability facade for fullscreen volume and brightness gestures.
+final playerDeviceMediaControlFacadeProvider =
+    Provider<PlayerDeviceMediaControlFacade>(
+  (ref) => PlayerDeviceMediaControlFacade(
+    ref.watch(playerDeviceMediaControlPortProvider),
+  ),
+);
+
 /// Optional persistence seam for audio track delay/gain and skip intro/outro
 /// settings (D30–D42). Overridden at composition root against SQLite.
 final playerTrackAndSkipPersistenceProvider =

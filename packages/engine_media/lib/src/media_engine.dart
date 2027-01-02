@@ -6,7 +6,7 @@ import 'media_models.dart';
 /// and by [FakeMediaEngine] in automated tests.
 abstract interface class IMediaEngine {
   static const double minRate = 0.5;
-  static const double maxRate = 2.0;
+  static const double maxRate = 3.0;
 
   MediaPlaybackState get currentState;
   Stream<MediaPlaybackState> get stateStream;

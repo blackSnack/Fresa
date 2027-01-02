@@ -39,6 +39,7 @@ enum EchoV6IconKind {
   playStream,
   brandWave,
   autoAlign,
+  episodes,
 }
 
 /// A small, theme-aware V6 vector icon.
@@ -543,6 +544,17 @@ final class _EchoV6IconPainter extends CustomPainter {
         _line(canvas, 14.5, 8.5, 19.5, 8.5, width: 2.1);
         _line(canvas, 6.5, 15.5, 9.5, 15.5, width: 2.1);
         _line(canvas, 14.5, 15.5, 17.5, 15.5, width: 2.1);
+      case EchoV6IconKind.episodes:
+        // Episode list bars with a compact play indicator on the bottom right.
+        _line(canvas, 3.5, 6.5, 20.5, 6.5, width: 2);
+        _line(canvas, 3.5, 12, 14.5, 12, width: 2);
+        _line(canvas, 3.5, 17.5, 12, 17.5, width: 2);
+        final playPath = Path()
+          ..moveTo(16.5, 13)
+          ..lineTo(21, 16)
+          ..lineTo(16.5, 19)
+          ..close();
+        canvas.drawPath(playPath, _fillPaint());
     }
 
     canvas.restore();

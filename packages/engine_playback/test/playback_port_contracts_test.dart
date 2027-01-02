@@ -397,7 +397,8 @@ void main() {
         expect(port.currentState.isPlaying, isFalse);
 
         expect((await port.setRate(0.4)).isErr, isTrue);
-        expect((await port.setRate(2.5)).isErr, isTrue);
+        expect((await port.setRate(3.5)).isErr, isTrue);
+        expect((await port.setRate(3.0)).isOk, isTrue);
         expect((await port.setRate(1.5)).isOk, isTrue);
         expect(port.currentState.rate, 1.5);
 
@@ -721,6 +722,33 @@ void main() {
         expect(res.isErr, isTrue, reason: 'gainDb=$invalidGain should fail');
         expect(res.errorOrNull?.code, EchoErrorCode.invalidInput);
       }
+    });
+
+    test('deviceMediaControlPortProvider throws when unoverridden and fake clamps bounds', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      expect(
+        () => container.read(deviceMediaControlPortProvider),
+        throwsA(isA<UnboundPortError>()),
+      );
+
+      final fake = InMemoryDeviceMediaControlFake(
+        initialVolume: 0.5,
+        initialBrightness: 0.6,
+      );
+      expect((await fake.setVolume(1.5)).valueOrNull, 1.0);
+      expect((await fake.setVolume(-0.2)).valueOrNull, 0.0);
+      expect((await fake.setBrightness(0.01)).valueOrNull, 0.1);
+      expect((await fake.setBrightness(1.4)).valueOrNull, 1.0);
+
+      final unsupported = InMemoryDeviceMediaControlFake(
+        supportsVolumeControl: false,
+        supportsBrightnessControl: false,
+      );
+      expect((await unsupported.getVolume()).errorOrNull?.code,
+          EchoErrorCode.resourceUnavailable);
+      expect((await unsupported.setBrightness(0.5)).errorOrNull?.code,
+          EchoErrorCode.resourceUnavailable);
     });
   });
 }
