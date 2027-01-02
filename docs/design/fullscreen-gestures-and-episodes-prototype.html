@@ -1,0 +1,1719 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN" data-skin="cobalt" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Echo Speak · #354 &amp; #366 播放器交互设计稿（Design Approved · 2027-01-02）</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --font-ui: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --font-mono: "SF Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --t-fast: 150ms;
+    --t-mid: 220ms;
+    --media-fg: #FFFFFF;
+    --media-track: rgba(255, 255, 255, 0.24);
+    --pill-radius: 999px;
+    --sheet-radius: 24px;
+    --control-radius: 12px;
+    --shadow-device: 0 28px 64px -20px rgba(8, 12, 20, 0.34);
+    --shadow-pop: 0 16px 38px -8px rgba(8, 12, 20, 0.32), 0 2px 8px rgba(8, 12, 20, 0.14);
+  }
+
+  /* 6 Real EchoStyleTokens Variants (echo_style_registry.dart) */
+  [data-skin="cobalt"][data-theme="light"] {
+    --wb-bg: #EAE8E2; --bg-canvas: #F8F7F4; --bg-surface: #FFFFFF; --bg-elevated: #F1EFEA;
+    --border-subtle: #E5E2DA; --frame-border: rgba(17, 24, 39, 0.10);
+    --text-primary: #111827; --text-secondary: #6B7280; --text-tertiary: #9CA3AF;
+    --accent-primary: #2B4EFF; --on-accent-primary: #FFFFFF; --accent-primary-soft: rgba(43, 78, 255, 0.09);
+    --accent-acoustic: #0EA58A; --accent-acoustic-soft: rgba(14, 165, 138, 0.13);
+    --danger: #E11D48; --danger-soft: rgba(225, 29, 72, 0.10);
+    --success: #047857; --success-soft: rgba(4, 120, 87, 0.11);
+    --card-radius: 16px; --card-shadow: 0 1px 2px rgba(17, 24, 39, 0.05);
+  }
+  [data-skin="cobalt"][data-theme="dark"] {
+    --wb-bg: #07090E; --bg-canvas: #0B0E14; --bg-surface: #141923; --bg-elevated: #1C2331;
+    --border-subtle: #232B3B; --frame-border: rgba(255, 255, 255, 0.09);
+    --text-primary: #F3F4F6; --text-secondary: #94A3B8; --text-tertiary: #64748B;
+    --accent-primary: #5B7CFF; --on-accent-primary: #FFFFFF; --accent-primary-soft: rgba(91, 124, 255, 0.16);
+    --accent-acoustic: #2DD4BF; --accent-acoustic-soft: rgba(45, 212, 191, 0.15);
+    --danger: #F43F5E; --danger-soft: rgba(244, 63, 94, 0.16);
+    --success: #34D399; --success-soft: rgba(52, 211, 153, 0.14);
+    --card-radius: 16px; --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  }
+  [data-skin="kyoto"][data-theme="light"] {
+    --wb-bg: #E8E3D9; --bg-canvas: #F4F1EA; --bg-surface: #FAF8F3; --bg-elevated: #ECE7DC;
+    --border-subtle: #DFD9CC; --frame-border: rgba(31, 36, 33, 0.10);
+    --text-primary: #1F2421; --text-secondary: #636964; --text-tertiary: #959B96;
+    --accent-primary: #4A6B53; --on-accent-primary: #FFFFFF; --accent-primary-soft: rgba(74, 107, 83, 0.11);
+    --accent-acoustic: #4A6B53; --accent-acoustic-soft: rgba(74, 107, 83, 0.16);
+    --danger: #B85D43; --danger-soft: rgba(184, 93, 67, 0.12);
+    --success: #047857; --success-soft: rgba(4, 120, 87, 0.11);
+    --card-radius: 14px; --card-shadow: 0 2px 6px rgba(31, 36, 33, 0.04);
+  }
+  [data-skin="kyoto"][data-theme="dark"] {
+    --wb-bg: #0C0F0D; --bg-canvas: #121513; --bg-surface: #1A1E1B; --bg-elevated: #222824;
+    --border-subtle: #2B322D; --frame-border: rgba(255, 255, 255, 0.08);
+    --text-primary: #EDEAE2; --text-secondary: #9BA39D; --text-tertiary: #6B736D;
+    --accent-primary: #6E9A7A; --on-accent-primary: #FFFFFF; --accent-primary-soft: rgba(110, 154, 122, 0.18);
+    --accent-acoustic: #7FB08C; --accent-acoustic-soft: rgba(127, 176, 140, 0.18);
+    --danger: #D97B62; --danger-soft: rgba(217, 123, 98, 0.18);
+    --success: #34D399; --success-soft: rgba(52, 211, 153, 0.14);
+    --card-radius: 14px; --card-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  }
+  [data-skin="braun"][data-theme="light"] {
+    --wb-bg: #D9DDE2; --bg-canvas: #E8EAEC; --bg-surface: #F6F7F8; --bg-elevated: #DFE2E6;
+    --border-subtle: #C9CED4; --frame-border: rgba(20, 20, 20, 0.12);
+    --text-primary: #141414; --text-secondary: #5A6068; --text-tertiary: #8A9199;
+    --accent-primary: #141414; --on-accent-primary: #FFFFFF; --accent-primary-soft: rgba(20, 20, 20, 0.08);
+    --accent-acoustic: #FF3B1D; --accent-acoustic-soft: rgba(255, 59, 29, 0.12);
+    --danger: #FF3B1D; --danger-soft: rgba(255, 59, 29, 0.12);
+    --success: #047857; --success-soft: rgba(4, 120, 87, 0.11);
+    --card-radius: 6px; --card-shadow: none;
+  }
+  [data-skin="braun"][data-theme="dark"] {
+    --wb-bg: #0A0B0D; --bg-canvas: #111315; --bg-surface: #191C1F; --bg-elevated: #22262A;
+    --border-subtle: #2D3238; --frame-border: rgba(255, 255, 255, 0.09);
+    --text-primary: #F1F3F5; --text-secondary: #9AA1A9; --text-tertiary: #687078;
+    --accent-primary: #F1F3F5; --on-accent-primary: #111315; --accent-primary-soft: rgba(241, 243, 245, 0.12);
+    --accent-acoustic: #FF4F33; --accent-acoustic-soft: rgba(255, 79, 51, 0.16);
+    --danger: #FF4F33; --danger-soft: rgba(255, 79, 51, 0.16);
+    --success: #34D399; --success-soft: rgba(52, 211, 153, 0.14);
+    --card-radius: 6px; --card-shadow: none;
+  }
+
+  /* Browser Surfaces */
+  html, body {
+    min-height: 100%;
+    font-family: var(--font-ui);
+    background: var(--wb-bg);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    transition: background var(--t-mid) var(--ease-out), color var(--t-mid) var(--ease-out);
+  }
+  ::selection { background: var(--accent-primary-soft); color: var(--accent-primary); }
+  button { font-family: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+  ::-webkit-scrollbar { width: 5px; height: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-subtle); border-radius: 999px; }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+  /* ======================== Workbench Chrome ======================== */
+  .wb-shell { min-height: 100vh; display: flex; flex-direction: column; }
+  .wb-topbar {
+    position: sticky; top: 0; z-index: 80;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 8px 18px; min-height: 52px;
+    background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
+    flex-wrap: wrap;
+  }
+  .wb-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .wb-brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .wb-logo {
+    width: 26px; height: 26px; border-radius: 8px;
+    background: var(--accent-primary); color: var(--on-accent-primary);
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .wb-name { font-size: 13.5px; font-weight: 700; letter-spacing: -0.02em; }
+  .wb-issue { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); font-weight: 600; }
+  .wb-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .seg {
+    display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+    background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--text-secondary);
+    font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px;
+    white-space: nowrap; transition: background var(--t-fast), color var(--t-fast);
+  }
+  .seg button:hover { color: var(--text-primary); }
+  .seg button.active { background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--card-shadow); }
+  .seg button.active.solid { background: var(--accent-primary); color: var(--on-accent-primary); box-shadow: none; }
+  .skin-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; margin-right: 5px; vertical-align: middle; }
+
+  .wb-icon-btn {
+    width: 32px; height: 32px; display: grid; place-items: center;
+    border: 1px solid var(--border-subtle); border-radius: 9px;
+    background: var(--bg-surface); color: var(--text-primary);
+    transition: background var(--t-fast);
+  }
+  .wb-icon-btn:hover { background: var(--bg-elevated); }
+  .wb-spec-btn {
+    height: 32px; padding: 0 11px; border-radius: 9px;
+    border: 1px solid var(--border-subtle); background: var(--bg-surface);
+    color: var(--text-primary); font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .wb-spec-btn:hover { background: var(--bg-elevated); }
+  .wb-spec-btn.active { background: var(--accent-primary-soft); color: var(--accent-primary); border-color: transparent; }
+
+  .state-strip {
+    display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;
+    padding: 8px 16px;
+    background: var(--bg-canvas); border-bottom: 1px solid var(--border-subtle);
+  }
+  .strip-sep { width: 1px; height: 14px; background: var(--border-subtle); margin: 0 4px; }
+  .chip {
+    border: 1px solid var(--border-subtle); background: var(--bg-surface);
+    color: var(--text-secondary); border-radius: var(--pill-radius);
+    padding: 4px 10px; font-size: 11.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    transition: all var(--t-fast) var(--ease-out);
+  }
+  .chip:hover { color: var(--text-primary); border-color: var(--text-tertiary); }
+  .chip.active { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--on-accent-primary); }
+  .chip.soft-active { background: var(--accent-primary-soft); border-color: var(--accent-primary); color: var(--accent-primary); }
+
+  .wb-main {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px 22px 18px; gap: 12px;
+  }
+  .wb-stage { width: 100%; max-width: 1240px; display: flex; justify-content: center; align-items: flex-start; position: relative; }
+  .wb-foot-hint {
+    font-size: 11.5px; color: var(--text-secondary); text-align: center;
+    display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  }
+  .wb-foot-hint .sep { opacity: 0.35; }
+
+  /* ======================== Hardware Device Frames ======================== */
+  .dev {
+    position: relative; overflow: hidden; background: #070A10;
+    box-shadow: var(--shadow-device); border: 1px solid var(--frame-border);
+    user-select: none; -webkit-user-select: none;
+    transition: width 220ms var(--ease-out), border-radius 220ms var(--ease-out);
+  }
+  .dev-pc { width: 100%; max-width: 1100px; aspect-ratio: 16 / 9; border-radius: 14px; }
+  .dev-ipad { width: 100%; max-width: 900px; aspect-ratio: 4 / 3; max-height: calc(100vh - 178px); border-radius: 26px; border: 6px solid #181B22; }
+  .dev-land { width: 100%; max-width: 860px; aspect-ratio: 844 / 390; border-radius: 36px; border: 6px solid #181B22; }
+  .dev-port { width: 374px; max-width: 100%; height: min(742px, calc(100vh - 174px)); border-radius: 40px; border: 6px solid #181B22; }
+
+  .dev-normal { background: var(--bg-canvas); color: var(--text-primary); display: flex; flex-direction: column; }
+  .dev-normal.dev-pc { aspect-ratio: auto; height: clamp(540px, calc(100vh - 176px), 680px); }
+  .dev-normal.dev-ipad { aspect-ratio: auto; width: 820px; max-width: 100%; height: clamp(540px, calc(100vh - 176px), 680px); }
+  .dev-normal.dev-land { aspect-ratio: auto; width: 780px; max-width: 100%; height: 396px; }
+  .dev-normal.dev-port { width: 378px; height: min(742px, calc(100vh - 174px)); }
+
+  .island-land {
+    display: none; position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+    width: 22px; height: 88px; border-radius: 999px; background: #040507; z-index: 60; pointer-events: none;
+  }
+  .island-port {
+    display: none; position: absolute; top: 9px; left: 50%; transform: translateX(-50%);
+    width: 92px; height: 22px; border-radius: 999px; background: #040507; z-index: 60; pointer-events: none;
+  }
+  .home-ind {
+    display: none; position: absolute; bottom: 5px; left: 50%; transform: translateX(-50%);
+    width: 118px; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.44); z-index: 60; pointer-events: none;
+  }
+  .dev-normal .home-ind { background: color-mix(in srgb, var(--text-primary) 26%, transparent); }
+  .dev-land .island-land, .dev-land .home-ind { display: block; }
+  .dev-port .island-port, .dev-port .home-ind { display: block; }
+  .dev-ipad .home-ind { display: block; width: 146px; }
+
+  /* ======================== Fullscreen Player Surface ======================== */
+  .fs-root { position: absolute; inset: 0; overflow: hidden; background: #06090F; }
+  .fs-stage {
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    touch-action: none; cursor: default;
+  }
+  .fs-stage.swipe-ready { cursor: grab; }
+  .fs-stage.dragging { cursor: grabbing; }
+  .fs-bg {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; object-position: 50% 34%; pointer-events: none;
+  }
+  .fs-bright-dim { position: absolute; inset: 0; background: #000; pointer-events: none; z-index: 5; transition: opacity 80ms linear; }
+  .fs-vignette {
+    position: absolute; inset: 0; pointer-events: none; z-index: 6;
+    background: linear-gradient(180deg, rgba(0,0,0,0.44) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 58%, rgba(0,0,0,0.72) 100%);
+    opacity: 1; transition: opacity var(--t-fast);
+  }
+  .fs-stage.chrome-off .fs-vignette { opacity: 0.10; }
+
+  /* ======================== Mobile Fullscreen 3-Zone Hot-Zone Map (#366) ======================== */
+  .zones { position: absolute; inset: 0; z-index: 14; pointer-events: none; opacity: 0; transition: opacity 180ms; }
+  .zones.show { opacity: 1; }
+  .z {
+    position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; font-size: 10.5px; font-weight: 700; text-align: center; padding: 6px;
+  }
+  .z small { font-size: 9.5px; font-weight: 500; opacity: 0.88; }
+  .z-edge-l { left: 0; top: 0; bottom: 0; width: 34px; background: rgba(244,63,94,0.22); border-right: 1px dashed rgba(244,63,94,0.9); color: #FECDD3; writing-mode: vertical-rl; font-size: 9.5px; }
+  .z-edge-r { right: 0; top: 0; bottom: 0; width: 34px; background: rgba(244,63,94,0.22); border-left: 1px dashed rgba(244,63,94,0.9); color: #FECDD3; writing-mode: vertical-rl; font-size: 9.5px; }
+  .z-top { left: 34px; right: 34px; top: 0; height: 48px; background: rgba(148,163,184,0.14); border-bottom: 1px dashed rgba(255,255,255,0.35); color: rgba(255,255,255,0.78); font-size: 9.5px; }
+  .z-bot { left: 34px; right: 34px; bottom: 0; height: 68px; background: rgba(148,163,184,0.14); border-top: 1px dashed rgba(255,255,255,0.35); color: rgba(255,255,255,0.78); font-size: 9.5px; }
+  .z-vol { left: 34px; top: 48px; bottom: 126px; width: calc((100% - 68px) * 0.35); background: rgba(43,78,255,0.17); border-right: 1px dashed rgba(147,197,253,0.85); color: #DBEAFE; }
+  .z-mid { left: calc(34px + (100% - 68px) * 0.35); top: 48px; bottom: 126px; width: calc((100% - 68px) * 0.30); background: rgba(45,212,191,0.11); border-right: 1px dashed rgba(253,230,138,0.85); color: #CCFBF1; }
+  .z-bri { right: 34px; top: 48px; bottom: 126px; width: calc((100% - 68px) * 0.35); background: rgba(245,158,11,0.16); color: #FEF3C7; }
+  .z-sub { left: 72px; right: 78px; bottom: 72px; height: 50px; background: rgba(15,23,42,0.48); border: 1px dashed rgba(255,255,255,0.65); color: rgba(255,255,255,0.9); border-radius: 10px; font-size: 9.5px; }
+  .dev-port .z-vol, .dev-port .z-mid, .dev-port .z-bri { bottom: 158px; top: 68px; }
+  .dev-port .z-top { height: 68px; }
+  .dev-port .z-bot { height: 96px; }
+  .dev-port .z-sub { left: 18px; right: 62px; bottom: 100px; height: 54px; }
+
+  /* Fullscreen L1 Top Bar */
+  .fs-top {
+    position: absolute; top: 0; left: 0; right: 0; z-index: 20;
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px 20px; color: var(--media-fg);
+    transition: opacity var(--t-fast), transform var(--t-fast);
+  }
+  .dev-land .fs-top { padding: 10px 20px 14px 44px; }
+  .dev-port .fs-top { padding: 38px 14px 16px; }
+  .fs-stage.chrome-off .fs-top,
+  .fs-stage.speed-active .fs-top { opacity: 0; pointer-events: none; transform: translateY(-6px); }
+
+  .fs-back {
+    height: 32px; padding: 0 10px 0 6px; border-radius: var(--pill-radius); border: 0;
+    background: rgba(12, 16, 24, 0.42); color: #fff;
+    display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600;
+  }
+  .fs-title {
+    flex: 1; min-width: 0; font-size: 13px; font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.55);
+  }
+  .fs-lang {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+    padding: 2px 7px; border-radius: var(--pill-radius);
+    background: rgba(255,255,255,0.16); color: #fff; flex-shrink: 0;
+  }
+  .dev-port .fs-lang { display: none; }
+  .fs-btn {
+    height: 32px; min-width: 32px; padding: 0 9px; border-radius: var(--pill-radius);
+    border: 0; background: transparent; color: rgba(255,255,255,0.92);
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .fs-btn:hover { background: rgba(255,255,255,0.15); }
+  .fs-btn.glass { background: rgba(12, 16, 24, 0.44); }
+  .fs-btn.on { background: var(--accent-primary); color: var(--on-accent-primary); }
+
+  /* ======================== FIXED-WIDTH ZERO-JITTER SEEK HUD (#354) ======================== */
+  .seek-hud {
+    position: absolute; left: 50%; top: 18%; transform: translate(-50%, -6px) scale(0.96);
+    z-index: 36; pointer-events: none; opacity: 0;
+    width: 280px; padding: 12px 18px 13px;
+    background: rgba(11, 14, 21, 0.86);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: var(--card-radius);
+    color: #fff; text-align: center;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.46);
+    transition: opacity 120ms var(--ease-out), transform 140ms var(--ease-out), border-color 120ms, background 120ms;
+  }
+  .dev-port .seek-hud { top: 24%; width: 252px; padding: 11px 14px 12px; }
+  .seek-hud.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  .seek-hud.cancel { border-color: var(--danger); background: rgba(34, 11, 18, 0.88); }
+  .hud-head {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    font-size: 22px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.1; height: 26px;
+  }
+  .hud-head.fwd svg { color: var(--accent-primary); }
+  .hud-head.rew svg { color: var(--accent-acoustic); }
+  .hud-head.cancel { font-size: 15px; color: var(--danger); }
+  .hud-bar { position: relative; height: 3px; width: 100%; margin: 10px 0 8px; border-radius: 99px; background: rgba(255,255,255,0.20); }
+  .hud-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--accent-primary); }
+  .hud-bar-span { position: absolute; top: 0; bottom: 0; border-radius: 99px; background: var(--accent-acoustic); opacity: 0.92; }
+  .seek-hud.cancel .hud-bar-fill, .seek-hud.cancel .hud-bar-span { background: var(--danger); opacity: 0.45; }
+  .hud-bar-anchor { position: absolute; top: -3px; bottom: -3px; width: 2px; border-radius: 2px; background: rgba(255,255,255,0.72); transform: translateX(-50%); }
+  .hud-bar-dot { position: absolute; top: 50%; width: 8px; height: 8px; border-radius: 999px; background: #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(0,0,0,0.5); }
+  .hud-time { font-size: 12px; color: rgba(255,255,255,0.62); height: 17px; line-height: 17px; }
+  .hud-time strong { color: #fff; font-weight: 700; }
+  .hud-cue { margin-top: 6px; width: 100%; height: 16px; line-height: 16px; font-size: 11px; color: rgba(255,255,255,0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ======================== Volume / Brightness HUD (#366) ======================== */
+  .meter-hud {
+    position: absolute; left: 50%; top: 18%; transform: translate(-50%, -6px) scale(0.96);
+    z-index: 37; pointer-events: none; opacity: 0;
+    width: 196px; padding: 10px 14px;
+    background: rgba(11, 14, 21, 0.82); backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.16); border-radius: var(--pill-radius);
+    color: #fff; display: flex; align-items: center; gap: 10px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.40);
+    transition: opacity 110ms var(--ease-out), transform 130ms var(--ease-out);
+  }
+  .dev-port .meter-hud { top: 24%; }
+  .meter-hud.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  .meter-track { flex: 1; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.22); overflow: hidden; }
+  .meter-fill { height: 100%; border-radius: 99px; background: var(--accent-primary); transition: width 40ms linear; }
+  .meter-hud.bri .meter-fill { background: #FBBF24; }
+  .meter-val { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; width: 34px; text-align: right; }
+
+  /* ======================================================================
+   * FINALIZED SCHEME C: ZERO-SHIFT FIXED-GRID SPEED BAR + WHISPER INDICATOR
+   * ====================================================================== */
+  /* Strict fixed geometry: 300px × 32px (Portrait: 278px × 30px).
+     Invariant 4-stop grid + invariant 62px lock slot — ZERO text swapping, ZERO pixel shift! */
+  .speed-hud {
+    position: absolute; left: 50%; top: 12px; transform: translate(-50%, -4px);
+    z-index: 38; pointer-events: none; opacity: 0;
+    width: 300px; height: 32px; padding: 3px;
+    border-radius: var(--pill-radius);
+    background: rgba(10, 14, 22, 0.40);
+    backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+    display: grid; grid-template-columns: repeat(4, 1fr) 1px 62px; align-items: center; gap: 2px;
+    transition: opacity 130ms var(--ease-out), transform 140ms var(--ease-out);
+  }
+  .dev-port .speed-hud { top: 42px; width: 278px; height: 30px; grid-template-columns: repeat(4, 1fr) 1px 58px; }
+  .speed-hud.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Every stop cell is strictly equal width & centered: active state only swaps background/color (0px shift!) */
+  .sp-cell {
+    height: 100%; border-radius: var(--pill-radius);
+    display: flex; align-items: center; justify-content: center;
+    font-family: var(--font-mono); font-size: 11.5px; font-weight: 700;
+    color: rgba(255, 255, 255, 0.68);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.42);
+    transition: background-color 110ms, color 110ms;
+  }
+  .dev-port .sp-cell { font-size: 11px; }
+  .sp-cell.on {
+    background-color: color-mix(in srgb, var(--accent-primary) 78%, transparent);
+    color: var(--on-accent-primary);
+  }
+
+  .sp-div { width: 1px; height: 14px; background: rgba(255, 255, 255, 0.18); justify-self: center; }
+
+  /* Invariant 62px lock slot: text stays "锁定" in EVERY state — only icon & tint change (0px shift!) */
+  .sp-lock-slot {
+    width: 100%; height: 100%; border-radius: var(--pill-radius);
+    display: flex; align-items: center; justify-content: center; gap: 3px;
+    font-size: 10.5px; font-weight: 600; white-space: nowrap;
+    color: rgba(255, 255, 255, 0.68);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.40);
+    transition: background-color 110ms, color 110ms;
+  }
+  .dev-port .sp-lock-slot { font-size: 10px; }
+  .sp-lock-slot.armed {
+    background-color: color-mix(in srgb, var(--accent-acoustic) 78%, transparent);
+    color: #FFFFFF;
+  }
+  .sp-lock-slot.locked {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #FFFFFF;
+  }
+
+  /* Whisper-Quiet Passive Locked Indicator (Requirement #2 & #3):
+     - Ultra-faint, NO dark opaque box, NO "点击恢复", pointer-events: none!
+     - Re-long-press anywhere on canvas to reopen bar & slide to 1.0x to restore. */
+  .sp-whisper {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+    z-index: 32; pointer-events: none;
+    height: 22px; padding: 0 8px; border-radius: var(--pill-radius);
+    background: rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    border: 0.5px solid rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.62);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.58);
+    display: inline-flex; align-items: center; gap: 4px;
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+    letter-spacing: 0.01em;
+    opacity: 0; transition: opacity 180ms var(--ease-out);
+  }
+  .dev-port .sp-whisper { top: 44px; }
+  .sp-whisper.show { opacity: 1; }
+  /* Hide whisper while active long-press HUD is open or top bar is visible */
+  .fs-stage.speed-active .sp-whisper { opacity: 0; }
+  .fs-stage:not(.chrome-off) .sp-whisper { opacity: 0; }
+
+  /* L0 Interactive Subtitles */
+  .fs-sub-wrap {
+    position: absolute; left: 68px; right: 76px; bottom: 82px; z-index: 22;
+    display: flex; justify-content: center; pointer-events: none;
+    transition: bottom 220ms var(--ease-out);
+  }
+  .dev-land .fs-sub-wrap { left: 48px; right: 64px; bottom: 72px; }
+  .dev-port .fs-sub-wrap { left: 16px; right: 62px; bottom: 102px; }
+  .fs-stage.chrome-off .fs-sub-wrap { bottom: 20px; }
+  .dev-port .fs-stage.chrome-off .fs-sub-wrap { bottom: 28px; }
+  .fs-sub-box {
+    pointer-events: auto; display: inline-flex; flex-direction: column; align-items: center;
+    background: rgba(8, 11, 17, 0.64); border-radius: var(--card-radius);
+    padding: 8px 16px; max-width: 100%;
+  }
+  .dev-port .fs-sub-box { padding: 7px 12px; }
+  .fs-sub-en { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 5px; color: #fff; font-size: 17.5px; font-weight: 500; line-height: 1.32; }
+  .dev-land .fs-sub-en, .dev-port .fs-sub-en { font-size: 15px; }
+  .fs-sub-zh { margin-top: 3px; font-size: 12.5px; color: rgba(255,255,255,0.86); text-align: center; }
+  .dev-land .fs-sub-zh, .dev-port .fs-sub-zh { font-size: 11.5px; }
+  .wtok { display: inline-flex; flex-direction: column; align-items: flex-end; padding: 0 2px 1px; border-radius: 4px; cursor: pointer; }
+  .cefr { font-family: var(--font-mono); font-size: 9px; font-weight: 700; color: var(--accent-acoustic); line-height: 1; height: 10px; }
+  [data-skin="cobalt"] .wtok.unfam { border-bottom: 2px solid var(--accent-acoustic); }
+  [data-skin="kyoto"] .wtok.unfam { background: var(--accent-acoustic-soft); padding: 1px 5px; border-radius: 5px; }
+  [data-skin="braun"] .wtok.unfam { border-left: 2px solid var(--accent-acoustic); border-right: 2px solid var(--accent-acoustic); padding: 0 4px; }
+
+  .fs-mic {
+    position: absolute; right: 18px; bottom: 82px; z-index: 25;
+    width: 40px; height: 40px; border-radius: 999px;
+    background: rgba(8, 11, 17, 0.56); border: 1px solid rgba(255,255,255,0.42);
+    color: #fff; display: grid; place-items: center; transition: bottom 220ms var(--ease-out);
+  }
+  .dev-land .fs-mic { right: 16px; bottom: 72px; width: 36px; height: 36px; }
+  .dev-port .fs-mic { right: 14px; bottom: 102px; width: 36px; height: 36px; }
+  .fs-stage.chrome-off .fs-mic { bottom: 20px; }
+
+  /* L1 Bottom Bar */
+  .fs-bottom {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 24;
+    padding: 14px 16px 10px; color: #fff;
+    transition: opacity var(--t-fast), transform var(--t-fast);
+  }
+  .dev-land .fs-bottom { padding: 10px 24px 12px 44px; }
+  .dev-port .fs-bottom { padding: 12px 14px 22px; }
+  .fs-stage.chrome-off .fs-bottom { opacity: 0; pointer-events: none; transform: translateY(6px); }
+  .scrubber { display: flex; align-items: center; gap: 10px; height: 24px; }
+  .t-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11px; color: rgba(255,255,255,0.92); flex-shrink: 0; }
+  .track { position: relative; flex: 1; height: 18px; display: flex; align-items: center; cursor: pointer; }
+  .rail { position: relative; width: 100%; height: 3.5px; border-radius: 99px; background: var(--media-track); }
+  .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--accent-primary); }
+  .prev-span { position: absolute; top: 0; bottom: 0; border-radius: 99px; background: var(--accent-acoustic); opacity: 0; transition: opacity 100ms; }
+  .prev-span.show { opacity: 0.92; }
+  .thumb { position: absolute; top: 50%; width: 11px; height: 11px; border-radius: 999px; background: #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
+  .ctrl-row { display: flex; align-items: center; gap: 3px; margin-top: 4px; height: 32px; }
+  .dev-port .ctrl-row { justify-content: space-between; }
+  .spacer { flex: 1; }
+
+  /* ======================== PURE OVERLAY EPISODE DRAWER (#354) ======================== */
+  .fs-scrim { position: absolute; inset: 0; z-index: 44; background: rgba(6,9,15,0.34); opacity: 0; pointer-events: none; transition: opacity 200ms; }
+  .fs-scrim.open { opacity: 1; pointer-events: auto; }
+  .fs-drawer-overlay {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 332px; max-width: 48%; z-index: 46;
+    background: var(--bg-surface); color: var(--text-primary);
+    border-left: 1px solid var(--border-subtle); box-shadow: -16px 0 42px rgba(0,0,0,0.42);
+    display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform 220ms var(--ease-out);
+  }
+  .fs-drawer-overlay.open { transform: translateX(0); }
+  .fs-sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 66%; z-index: 46;
+    background: var(--bg-surface); color: var(--text-primary);
+    border-top: 1px solid var(--border-subtle); border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
+    box-shadow: 0 -16px 40px rgba(0,0,0,0.42); display: flex; flex-direction: column;
+    transform: translateY(100%); transition: transform 220ms var(--ease-out);
+  }
+  .fs-sheet.open { transform: translateY(0); }
+  .sheet-grab { width: 36px; height: 4px; border-radius: 99px; background: var(--text-tertiary); opacity: 0.42; margin: 9px auto 2px; flex-shrink: 0; }
+
+  /* ======================== Normal Player ======================== */
+  .np-head { height: 48px; flex-shrink: 0; padding: 0 14px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 8px; }
+  .dev-port .np-head { padding-top: 30px; height: 78px; }
+  .np-circle { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-primary); display: grid; place-items: center; flex-shrink: 0; }
+  .np-title { flex: 1; min-width: 0; text-align: center; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+  .ep-pill { height: 30px; padding: 0 10px; border-radius: var(--pill-radius); border: 1px solid var(--border-subtle); background: var(--bg-elevated); color: var(--text-primary); font-size: 11.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .ep-pill.on { background: var(--accent-primary); color: var(--on-accent-primary); border-color: transparent; }
+  .ep-pill .cnt { font-family: var(--font-mono); font-size: 10.5px; opacity: 0.84; }
+  .np-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 268px; }
+  .dev-ipad .np-body, .dev-land .np-body, .dev-port .np-body { grid-template-columns: 1fr; }
+  .dev-ipad .np-rail, .dev-land .np-rail, .dev-port .np-rail { display: none; }
+  .np-main { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
+  .dev-port .np-main { padding: 10px 12px 22px; gap: 8px; overflow-y: auto; }
+  .np-rail { border-left: 1px solid var(--border-subtle); padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; background: var(--bg-canvas); }
+  .np-video { position: relative; width: 100%; flex: 1 1 0; min-height: 180px; border-radius: var(--control-radius); overflow: hidden; background: #0C1018; }
+  .dev-port .np-video { flex: 0 0 auto; aspect-ratio: 16 / 9; min-height: 0; }
+  .np-video img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .np-vbar { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 11px 8px; background: linear-gradient(transparent, rgba(0,0,0,0.78)); display: flex; align-items: center; gap: 8px; color: #fff; }
+  .np-sub-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--card-radius); padding: 12px 16px; text-align: center; flex-shrink: 0; display: flex; flex-direction: column; justify-content: center; min-height: 74px; }
+  .np-sub-en { font-size: 16px; font-weight: 500; line-height: 1.38; color: var(--text-primary); }
+  .np-sub-zh { font-size: 12.5px; color: var(--text-secondary); margin-top: 4px; }
+  .np-actions { display: flex; align-items: center; justify-content: center; gap: 20px; flex-shrink: 0; }
+  .np-round { width: 38px; height: 38px; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-primary); display: grid; place-items: center; }
+  .np-round.mic { width: 46px; height: 46px; background: var(--accent-primary); color: var(--on-accent-primary); border: 0; }
+  .np-dock { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 5px 6px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--card-radius); flex-shrink: 0; }
+  .np-dock button { border: 0; background: transparent; height: 34px; border-radius: 9px; color: var(--text-secondary); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
+  .rail-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--card-radius); padding: 12px 13px; }
+
+  /* ======================== Episode Rows (#354) ======================== */
+  .ep-head { padding: 13px 14px 11px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .ep-h-title { font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+  .ep-h-meta { font-size: 11px; color: var(--text-secondary); margin-top: 2px; }
+  .ep-x { margin-left: auto; width: 28px; height: 28px; border-radius: 999px; border: 0; background: var(--bg-elevated); color: var(--text-secondary); display: grid; place-items: center; }
+  .ep-x:hover { background: var(--border-subtle); color: var(--text-primary); }
+  .ep-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .ep-row { position: relative; overflow: hidden; width: 100%; text-align: left; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 9px 10px 10px; border-radius: var(--control-radius); border: 1px solid transparent; background: transparent; transition: background var(--t-fast); }
+  .ep-row:hover { background: var(--bg-elevated); }
+  .ep-row.cur { background: var(--accent-primary-soft); border-color: color-mix(in srgb, var(--accent-primary) 38%, transparent); }
+  .ep-num { width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; background: var(--bg-elevated); color: var(--text-secondary); display: grid; place-items: center; font-family: var(--font-mono); font-size: 11px; font-weight: 700; }
+  .ep-row.cur .ep-num { background: var(--accent-primary); color: var(--on-accent-primary); }
+  .ep-row.off .ep-num { background: var(--danger-soft); color: var(--danger); }
+  .ep-body { flex: 1; min-width: 0; }
+  .ep-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ep-row.off .ep-name { color: var(--text-secondary); }
+  .ep-meta { margin-top: 3px; font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+  .src-badge { display: inline-flex; align-items: center; height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10px; font-weight: 600; line-height: 1; background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border-subtle); }
+  .src-badge.offline { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger); }
+  .ep-right { font-family: var(--font-mono); font-size: 11px; font-weight: 600; color: var(--text-tertiary); flex-shrink: 0; text-align: right; }
+  .ep-row.cur .ep-right { color: var(--accent-primary); }
+  .ep-row.done .ep-right { color: var(--success); }
+  .ep-row.off .ep-right { color: var(--danger); font-family: var(--font-ui); font-weight: 700; }
+  .ep-pbar { position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 99px; overflow: hidden; }
+  .ep-pbar i { display: block; height: 100%; background: var(--accent-primary); opacity: 0.72; }
+  .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
+  .eq span { width: 2px; border-radius: 2px; background: currentColor; animation: eqAnim 0.85s ease-in-out infinite alternate; }
+  .eq span:nth-child(1) { height: 5px; }
+  .eq span:nth-child(2) { height: 11px; animation-delay: 0.2s; }
+  .eq span:nth-child(3) { height: 7px; animation-delay: 0.4s; }
+  @keyframes eqAnim { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+  .np-scrim { position: absolute; inset: 0; z-index: 50; background: rgba(0,0,0,0.44); display: none; align-items: center; justify-content: center; padding: 18px; }
+  .np-scrim.open { display: flex; }
+  .dev-port .np-scrim { align-items: flex-end; padding: 0; }
+  .np-modal { width: 100%; max-width: 440px; max-height: 82%; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: var(--sheet-radius); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; overflow: hidden; }
+  .dev-port .np-modal { max-width: 100%; max-height: 74%; border-radius: 24px 24px 0 0; border-bottom: 0; }
+
+  .p-toast {
+    position: absolute; left: 50%; top: 54px; transform: translateX(-50%) translateY(-8px);
+    z-index: 70; max-width: calc(100% - 32px); padding: 7px 14px; border-radius: var(--pill-radius);
+    background: rgba(14,18,26,0.92); color: #fff; border: 1px solid rgba(255,255,255,0.14);
+    font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    opacity: 0; pointer-events: none; transition: opacity 150ms, transform 150ms;
+  }
+  .dev-port .p-toast { top: 86px; }
+  .p-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .p-toast.err { background: var(--danger); border-color: transparent; }
+
+  /* ======================== Scheme C 4-State Storyboard (Zero-Shift Proof) ======================== */
+  .story-grid {
+    width: 100%; max-width: 1120px;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 22px;
+  }
+  @media (max-width: 900px) { .story-grid { grid-template-columns: 1fr; max-width: 560px; } }
+  .story-card { display: flex; flex-direction: column; gap: 8px; }
+  .story-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }
+  .story-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+  .story-step {
+    width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center;
+    font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+    background: var(--accent-primary-soft); color: var(--accent-primary);
+  }
+  .story-meta { font-size: 11px; color: var(--text-tertiary); font-weight: 500; }
+  .story-phone {
+    position: relative; width: 100%; aspect-ratio: 16 / 8.8; border-radius: 24px;
+    border: 5px solid #181B22; overflow: hidden; background: #070A10;
+    box-shadow: 0 18px 44px -16px rgba(8, 12, 20, 0.34);
+  }
+  .story-phone img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.90; }
+  .story-bar-ctrl {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--text-secondary); padding: 0 2px;
+  }
+
+  /* ======================== 3-Device Overview ======================== */
+  .ov-grid {
+    width: 100%; max-width: 1200px;
+    display: grid; grid-template-columns: minmax(0, 1.46fr) minmax(268px, 310px);
+    grid-template-rows: auto auto; gap: 16px 20px; align-items: start;
+  }
+  @media (max-width: 960px) { .ov-grid { grid-template-columns: 1fr; } }
+  .ov-a { grid-column: 1; grid-row: 1; }
+  .ov-b { grid-column: 1; grid-row: 2; }
+  .ov-c { grid-column: 2; grid-row: 1 / span 2; justify-self: center; width: 100%; }
+  @media (max-width: 960px) { .ov-c { grid-column: 1; grid-row: 3; max-width: 320px; } }
+  .ov-cap { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 7px; padding: 0 2px; }
+  .ov-cap span:last-child { font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); font-weight: 500; }
+
+  /* ======================== Spec Drawer ======================== */
+  .spec-backdrop { position: fixed; inset: 0; z-index: 120; background: rgba(8,11,18,0.42); opacity: 0; pointer-events: none; transition: opacity 180ms; }
+  .spec-backdrop.open { opacity: 1; pointer-events: auto; }
+  .spec-drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: 520px; max-width: 94vw; z-index: 130;
+    background: var(--bg-surface); border-left: 1px solid var(--border-subtle);
+    box-shadow: -16px 0 44px rgba(0,0,0,0.28); display: flex; flex-direction: column;
+    transform: translateX(100%); transition: transform 220ms var(--ease-out);
+  }
+  .spec-drawer.open { transform: translateX(0); }
+  .spec-head { padding: 15px 18px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 10px; }
+  .spec-list { flex: 1; overflow-y: auto; padding: 12px 18px 24px; display: flex; flex-direction: column; gap: 9px; }
+  .dec-row { padding: 10px 12px; border-radius: var(--control-radius); background: var(--bg-canvas); border: 1px solid var(--border-subtle); }
+  .dec-row-top { display: flex; align-items: center; gap: 7px; }
+  .dec-k { font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: var(--accent-primary-soft); color: var(--accent-primary); }
+  .dec-k.ep { background: var(--accent-acoustic-soft); color: var(--accent-acoustic); }
+  .dec-t { font-size: 12.5px; font-weight: 700; flex: 1; }
+  .dec-p { margin-top: 5px; font-size: 11.5px; line-height: 1.5; color: var(--text-secondary); }
+  .dec-acts { margin-top: 7px; display: flex; align-items: center; gap: 6px; }
+  .vbtn { border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); border-radius: 7px; padding: 3px 9px; font-size: 11px; font-weight: 600; }
+  .vbtn.ok.on { background: var(--success-soft); color: var(--success); border-color: var(--success); }
+  .vbtn.rev.on { background: var(--danger-soft); color: var(--danger); border-color: var(--danger); }
+  .spec-foot { padding: 12px 18px; border-top: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .btn-primary { height: 34px; padding: 0 14px; border: 0; border-radius: 9px; background: var(--accent-primary); color: var(--on-accent-primary); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<div class="wb-shell">
+
+  <header class="wb-topbar">
+    <div class="wb-left">
+      <div class="wb-brand">
+        <div class="wb-logo" id="brand-logo"></div>
+        <span class="wb-name">Echo Speak</span>
+        <span class="wb-issue">#354 · #366</span>
+      </div>
+      <div class="seg" id="view-seg" role="tablist">
+        <button class="active solid" data-view="speed" role="tab">倍速方案 C</button>
+        <button data-view="gesture" role="tab">全屏手势实操</button>
+        <button data-view="episodes" role="tab">剧集选集</button>
+        <button data-view="overview" role="tab">三端总览</button>
+      </div>
+    </div>
+
+    <div class="wb-right">
+      <div class="seg" id="skin-seg">
+        <button class="active" data-skin="cobalt"><span class="skin-dot" style="background:#2B4EFF"></span>钴蓝</button>
+        <button data-skin="kyoto"><span class="skin-dot" style="background:#4A6B53"></span>京都</button>
+        <button data-skin="braun"><span class="skin-dot" style="background:#FF3B1D"></span>博朗</button>
+      </div>
+      <button class="wb-icon-btn" id="btn-theme" type="button" title="切换浅色 / 深色"></button>
+      <button class="wb-icon-btn" id="btn-scene" type="button" title="切换暗调 / 亮调画面"></button>
+      <button class="wb-spec-btn" id="btn-spec" type="button"><span id="spec-btn-ic"></span><span>决策与验收</span></button>
+    </div>
+  </header>
+
+  <div class="state-strip" id="state-strip"></div>
+
+  <main class="wb-main">
+    <div class="wb-stage" id="wb-stage"></div>
+    <div class="wb-foot-hint" id="wb-foot-hint"></div>
+  </main>
+</div>
+
+<div class="spec-backdrop" id="spec-backdrop"></div>
+<aside class="spec-drawer" id="spec-drawer">
+  <div class="spec-head">
+    <div>
+      <div style="font-size:14px;font-weight:700;">#354 &amp; #366 验收裁定清单</div>
+      <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">Design Approved · 2027-01-02 · 确认后进入实现</div>
+    </div>
+    <button class="ep-x" id="spec-close" type="button" aria-label="关闭"></button>
+  </div>
+  <div class="spec-list" id="spec-list"></div>
+  <div class="spec-foot">
+    <button class="chip" id="btn-approve-all" type="button">全部同意</button>
+    <button class="btn-primary" id="btn-copy-md" type="button">复制验收结论</button>
+  </div>
+</aside>
+
+<script>
+(() => {
+  /* ======================================================================
+   * 1. ECHO V6 SVG ICON SYSTEM
+   * ====================================================================== */
+  const ICONS = {
+    brand: '<path d="M4 12v-1M8 16V8M12 19V5M16 15V9M20 12v-1" stroke-width="2.1"/>',
+    back: '<path d="M15 18l-6-6 6-6"/>',
+    close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+    play: '<polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/>',
+    pause: '<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/>',
+    prev: '<polygon points="19,19 9,12 19,5" fill="currentColor" stroke="none"/><line x1="6" y1="5" x2="6" y2="19" stroke-width="2.1"/>',
+    next: '<polygon points="5,5 15,12 5,19" fill="currentColor" stroke="none"/><line x1="18" y1="5" x2="18" y2="19" stroke-width="2.1"/>',
+    loop: '<path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="2.8"/>',
+    mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/>',
+    bookmark: '<path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+    info: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><circle cx="12" cy="8" r="0.8" fill="currentColor" stroke="none"/>',
+    vol: '<polygon points="11,5 6,9 2,9 2,15 6,15 11,19"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.8a9 9 0 0 1 0 12.4"/>',
+    volMute: '<polygon points="11,5 6,9 2,9 2,15 6,15 11,19"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+    exitFs: '<path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>',
+    enterFs: '<path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3"/>',
+    slice: '<rect x="6" y="5" width="12" height="14" rx="2"/><polyline points="3,9 1,12 3,15"/><polyline points="21,9 23,12 21,15"/>',
+    episodes: '<line x1="4" y1="6" x2="15" y2="6"/><line x1="4" y1="12" x2="15" y2="12"/><line x1="4" y1="18" x2="11" y2="18"/><polygon points="15,14 21,17.5 15,21" fill="currentColor" stroke="none"/>',
+    fwd: '<polyline points="13 17 18 12 13 7" stroke-width="2.2"/><polyline points="6 17 11 12 6 7" stroke-width="2.2"/>',
+    rew: '<polyline points="11 17 6 12 11 7" stroke-width="2.2"/><polyline points="18 17 13 12 18 7" stroke-width="2.2"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.5"/><path d="M21 15l-5-5-8 8"/>',
+    list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"/>'
+  };
+  const ic = (name, size = 16) =>
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+  /* ======================================================================
+   * 2. DEMO DATA & STATE
+   * ====================================================================== */
+  const CUES = [
+    { r: 0.00, en: 'Wait, did you hear that?', zh: '等等，你听到了吗？', t: [{w:'Wait,'},{w:'did'},{w:'you'},{w:'hear'},{w:'that?'}] },
+    { r: 0.22, en: 'This neighborhood has the most vibrant acoustics at dusk.', zh: '这片街区黄昏时的声景氛围最迷人。', t: [{w:'This'},{w:'neighborhood'},{w:'has'},{w:'the'},{w:'most'},{w:'vibrant',u:1,c:'B2'},{w:'acoustics',u:1,c:'C1'},{w:'at'},{w:'dusk.',u:1,c:'B2'}] },
+    { r: 0.34, en: 'Actually, I thought the acoustics were remarkable.', zh: '其实我觉得这里的声学效果非常惊艳。', t: [{w:'Actually,'},{w:'I'},{w:'thought'},{w:'the'},{w:'acoustics',u:1,c:'C1'},{w:'were'},{w:'remarkable.',u:1,c:'B2'}] },
+    { r: 0.56, en: 'Nobody anticipates how quickly a casual habit becomes permanent.', zh: '没人能预料一个随意的习惯会多快变成常态。', t: [{w:'Nobody'},{w:'anticipates',u:1,c:'B2'},{w:'how'},{w:'quickly'},{w:'a'},{w:'casual'},{w:'habit'},{w:'becomes'},{w:'permanent.',u:1,c:'B1'}] },
+    { r: 0.78, en: 'Let us rewind ten seconds and catch that subtle intonation shift.', zh: '我们回退十秒，捕捉那个微妙的语调转折。', t: [{w:'Let'},{w:'us'},{w:'rewind',u:1,c:'B2'},{w:'ten'},{w:'seconds'},{w:'and'},{w:'catch'},{w:'that'},{w:'subtle',u:1,c:'C1'},{w:'intonation',u:1,c:'C2'},{w:'shift.'}] }
+  ];
+
+  const EPISODES = [
+    { id: 'ep1', n: 1, title: 'Ep1 · The One Where Monica Gets a Roommate', dur: 1368, pos: 1344, src: '本地', st: 'ok', en: 'There is nothing to tell! He is just someone I work with.', zh: '没什么好说的，他只是和我共事的同事。' },
+    { id: 'ep2', n: 2, title: 'Ep2 · The One with the Sonogram at the End', dur: 1342, pos: 165, src: '本地', st: 'ok', en: 'Kissing is as important as any other part of it.', zh: '对我们来说，接吻和其他环节一样重要。' },
+    { id: 'ep3', n: 3, title: 'Ep3 · The One with the Thumb', dur: 1355, pos: 515, src: '本地', st: 'ok', en: 'Actually, I thought the acoustics were remarkable.', zh: '其实我觉得这里的声学效果非常惊艳。' },
+    { id: 'ep4', n: 4, title: 'Ep4 · The One with George Stephanopoulos', dur: 1330, pos: 0, src: 'SMB', st: 'ok', en: 'If you could be omnipotent for a day, what would you do?', zh: '如果你能当一天全能的人，你会做什么？' },
+    { id: 'ep5', n: 5, title: 'Ep5 · The One with the East German Laundry Detergent', dur: 1348, pos: 420, src: 'SMB', st: 'offline', en: '', zh: '' },
+    { id: 'ep6', n: 6, title: 'Ep6 · The One with the Butt', dur: 1350, pos: 780, src: 'WebDAV', st: 'ok', en: 'Well, at least you got to see the rehearsal.', zh: '好吧，至少你看到了彩排。' },
+    { id: 'ep7', n: 7, title: 'Ep7 · The One with the Blackout', dur: 1362, pos: 0, src: 'WebDAV', st: 'ok', en: 'Everybody stay calm, the lights will be back on.', zh: '大家别慌，灯很快就会亮。' },
+    { id: 'ep8', n: 8, title: 'Ep8 · The One Where Nana Dies Twice', dur: 1340, pos: 610, src: '本地', st: 'ok', en: 'She may pass any minute — we are checking in now.', zh: '情况有些突然，我们正在确认。' },
+    { id: 'ep9', n: 9, title: 'Ep9 · The One Where Underdog Gets Away', dur: 1358, pos: 0, src: '本地', st: 'ok', en: 'Terry, I know I have not worked here very long...', zh: '特里，我知道我来这儿工作没多久……' },
+    { id: 'ep10', n: 10, title: 'Ep10 · The One with the Monkey', dur: 1370, pos: 192, src: '本地', st: 'ok', en: 'Bring me the remote control before the countdown starts.', zh: '倒计时开始前把遥控器拿给我。' }
+  ];
+
+  const DECISIONS = [
+    { id: '366-C1', g: '#366', t: '方案 C 统一长条（零换字 · 零位移）', p: '固定 300×32px（竖屏 278×30px），固定网格 [ 1× | 1.5× | 2× | 3× | 锁定 ]。右侧锁位永久固定「锁定」二字，不设「回常速/松手锁」等变动文案，仅通过锁形开合与色块表达状态。', v: '' },
+    { id: '366-C2', g: '#366', t: '锁定后极弱顶部状态微标（无点击恢复）', p: '非 1× 倍速锁定时，顶部仅保留 22px 极轻半透微标（10% 轻透底 + 62% 柔白「🔒 2×」，不可点击）；锁定 1× 后自动退出微标，不显示 1× 状态。', v: '' },
+    { id: '366-C3', g: '#366', t: '统一交互闭环：长按选档 + 上滑确认锁定', p: '长按 350ms 选档（1×/1.5×/2×/3×），直接松手为临时倍速并回原态；上滑 48pt 确认锁定当前选中倍速。再次长按切至 1× 后同样上滑确认，即恢复默认常速并隐藏锁定微标。', v: '' },
+    { id: '366-Z', g: '#366', t: '移动端全屏三区热区（左音量 / 右亮度）', p: '左 35% 上下滑调音量、中 30% 防误触缓冲、右 35% 上下滑调亮度；全画布横滑快进退；左右 ≥24pt 边缘避让；字幕区保留独立点词与 0.7× 长按慢速。', v: '' },
+    { id: '354', g: '#354', t: '定宽快进 HUD & 纯覆盖极简选集', p: '快进 HUD 固定宽 280px 零抖动；选集全端纯覆盖叠加不推挤布局；列表仅保留集数、时长、来源与进度，SMB 离线用红框 SMB + 红字「离线」表达。', v: '' }
+  ];
+
+  const isMobileVp = window.innerWidth < 640;
+  const S = {
+    view: 'speed',       // Default to refined Scheme C 4-state storyboard for immediate Ethan review!
+    skin: 'cobalt',
+    theme: 'light',
+    scene: 'dark',
+    // Scheme C Storyboard interactive test state
+    sbRate1: 2.0,        // Step 1 rate test
+    sbRate4: 1.0,        // Step 4 re-long-press rate test (2.0 locked -> slide to 1.0 to unlock!)
+    // Live Gesture studio (#354 + #366)
+    gDev: isMobileVp ? 'port' : 'land',
+    gDur: 2535,
+    gPos: 860,
+    gVol: 68,
+    gBri: 84,
+    gZones: false,
+    gChrome: false,      // Default clean immersive playback so locked whisper & speed HUD shine!
+    gDemo: 'locked',     // '' | seek | vol | bri | speed | armed | locked | relong
+    gRate: 2.0,          // Current active playback rate (1.0 when unlocked, 1.5/2.0/3.0 when locked)
+    gLocked: true,       // Live locked state for Scheme C
+    // Episodes studio (#354)
+    eMode: 'fullscreen',
+    eDev: isMobileVp ? 'port' : 'pc',
+    eSeries: true,
+    eCur: 'ep3',
+    eOpen: true,
+    ePlaying: true,
+    ovZones: true
+  };
+
+  function fmt(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+  function fmtDelta(d) {
+    const sign = d >= 0 ? '+' : '−', a = Math.abs(Math.round(d));
+    return a < 60 ? `${sign}0:${String(a).padStart(2, '0')}` : `${sign}${Math.floor(a / 60)}:${String(a % 60).padStart(2, '0')}`;
+  }
+  function fmtRate(r) {
+    return r === 1.5 ? '1.5×' : `${Math.round(r)}×`;
+  }
+  function cueAt(pos, dur) {
+    const r = dur > 0 ? pos / dur : 0;
+    let best = CUES[0];
+    for (const c of CUES) if (r >= c.r) best = c;
+    return best;
+  }
+  function mapDx(dx, stageW, dur) {
+    const a = Math.abs(dx);
+    if (a <= 16) return 0;
+    const sign = dx >= 0 ? 1 : -1;
+    const eff = a - 16;
+    const span = dur <= 30 ? dur : Math.min(300, Math.max(30, Math.round(dur * 0.25)));
+    const fineCap = Math.min(20, span * 0.5);
+    const fineEnd = fineCap / 0.25;
+    if (eff <= fineEnd) return sign * eff * 0.25;
+    const track = Math.min(640, Math.max(220, stageW * 0.72));
+    const t = Math.min(1, (eff - fineEnd) / Math.max(60, track - fineEnd));
+    return sign * (fineCap + (span - fineCap) * Math.pow(t, 1.8));
+  }
+  const sceneSrc = () => S.scene === 'bright' ? 'assets/bright_scene.jpg' : 'assets/dark_scene.jpg';
+
+  /* ======================================================================
+   * 3. INVARIANT ZERO-SHIFT SCHEME C BAR BUILDER
+   *    lockPhase: 'idle' | 'locked' | 'armed'
+   *    Text stays strictly "锁定" in EVERY state — zero copy swapping, zero shift!
+   * ====================================================================== */
+  function buildSchemeCBar(rate, lockPhase) {
+    const stops = [1.0, 1.5, 2.0, 3.0];
+    const cells = stops.map(r => {
+      const on = Math.abs(rate - r) < 0.01;
+      return `<div class="sp-cell ${on ? 'on' : ''}">${fmtRate(r)}</div>`;
+    }).join('');
+
+    const lockIcon = lockPhase === 'idle' ? 'unlock' : 'lock';
+    const lockCls = lockPhase === 'armed' ? 'armed' : (lockPhase === 'locked' ? 'locked' : '');
+
+    return `
+      ${cells}
+      <div class="sp-div"></div>
+      <div class="sp-lock-slot ${lockCls}">${ic(lockIcon, 11)}<span>锁定</span></div>`;
+  }
+
+  function renderTokens(cue) {
+    return cue.t.map(tok =>
+      `<span class="wtok ${tok.u ? 'unfam' : ''}"><span class="cefr">${tok.u && tok.c ? tok.c : ''}</span><span>${tok.w}</span></span>`
+    ).join('');
+  }
+
+  function buildSeekHud(posSec, targetSec, durSec, isCancel) {
+    const delta = targetSec - posSec, isFwd = delta >= 0;
+    const startPct = (posSec / durSec) * 100, tgtPct = (targetSec / durSec) * 100;
+    const lo = Math.min(startPct, tgtPct), spanW = Math.abs(tgtPct - startPct);
+    const head = isCancel
+      ? `<div class="hud-head cancel">${ic('close', 16)}<span>松手取消</span></div>`
+      : `<div class="hud-head ${isFwd ? 'fwd' : 'rew'}">${ic(isFwd ? 'fwd' : 'rew', 20)}<span class="mono">${fmtDelta(delta)}</span></div>`;
+    const time = isCancel
+      ? `<div class="hud-time mono">保持 <strong>${fmt(posSec)}</strong> / ${fmt(durSec)}</div>`
+      : `<div class="hud-time mono"><strong>${fmt(targetSec)}</strong> / ${fmt(durSec)}</div>`;
+    return `
+      ${head}
+      <div class="hud-bar">
+        <div class="hud-bar-fill" style="width:${startPct.toFixed(2)}%"></div>
+        <div class="hud-bar-span" style="left:${lo.toFixed(2)}%;width:${spanW.toFixed(2)}%"></div>
+        <div class="hud-bar-anchor" style="left:${startPct.toFixed(2)}%"></div>
+        ${isCancel ? '' : `<div class="hud-bar-dot" style="left:${tgtPct.toFixed(2)}%"></div>`}
+      </div>
+      ${time}
+      <div class="hud-cue">${isCancel ? '' : cueAt(targetSec, durSec).en}</div>`;
+  }
+
+  function buildZonesHtml(show) {
+    return `
+      <div class="zones ${show ? 'show' : ''}">
+        <div class="z z-edge-l">边缘 ≥24pt</div>
+        <div class="z z-edge-r">边缘 ≥24pt</div>
+        <div class="z z-top">顶栏保护区</div>
+        <div class="z z-vol"><span>音量</span><small>左侧上下滑 (35%)</small></div>
+        <div class="z z-mid"><span>缓冲区 (30%)</span><small>横滑快进 · 长按倍速</small></div>
+        <div class="z z-bri"><span>亮度</span><small>右侧上下滑 (35%)</small></div>
+        <div class="z z-sub">字幕隔离区 · 点词 / 长按 0.7× 慢速</div>
+        <div class="z z-bot">底栏与进度条保护区</div>
+      </div>`;
+  }
+
+  function buildEpisodePanel() {
+    const cur = EPISODES.find(e => e.id === S.eCur) || EPISODES[2];
+    const curIdx = EPISODES.findIndex(e => e.id === cur.id) + 1;
+    const rows = EPISODES.map(ep => {
+      const isCur = ep.id === cur.id, isOff = ep.st === 'offline';
+      const pct = ep.dur > 0 ? Math.round((ep.pos / ep.dur) * 100) : 0;
+      const isDone = pct >= 95 && !isOff;
+      const rightTxt = isCur ? (S.ePlaying ? '播放中' : '已暂停') : isOff ? '离线' : isDone ? '已播完' : pct > 0 ? `${pct}%` : '未播';
+      const cls = ['ep-row', isCur ? 'cur' : '', isDone ? 'done' : '', isOff ? 'off' : ''].join(' ');
+      const num = isCur
+        ? `<div class="ep-num"><span class="eq"><span></span><span></span><span></span></span></div>`
+        : `<div class="ep-num">${String(ep.n).padStart(2, '0')}</div>`;
+      const bar = (!isOff && pct > 0 && pct < 95) ? `<div class="ep-pbar"><i style="width:${pct}%"></i></div>` : '';
+      return `
+        <button type="button" class="${cls}" data-pick="${ep.id}">
+          ${num}
+          <div class="ep-body">
+            <div class="ep-name">${ep.title}</div>
+            <div class="ep-meta">
+              <span class="mono">${fmt(ep.dur)}</span>
+              <span class="src-badge ${isOff ? 'offline' : ''}">${ep.src}</span>
+            </div>
+          </div>
+          <div class="ep-right">${rightTxt}</div>
+          ${bar}
+        </button>`;
+    }).join('');
+    return `
+      <div class="ep-head">
+        <div>
+          <div class="ep-h-title">Friends · Season 1</div>
+          <div class="ep-h-meta mono">${curIdx} / ${EPISODES.length}</div>
+        </div>
+        <button class="ep-x" type="button" data-close-ep aria-label="关闭">${ic('close', 14)}</button>
+      </div>
+      <div class="ep-list">${rows}</div>`;
+  }
+
+  /* ======================================================================
+   * 4. RENDER STRIP & VIEWS
+   * ====================================================================== */
+  const stripEl = document.getElementById('state-strip');
+  const stageEl = document.getElementById('wb-stage');
+  const footEl = document.getElementById('wb-foot-hint');
+
+  let toastTimer = null;
+  function showToast(msg, isErr = false) {
+    const el = stageEl.querySelector('.p-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'p-toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function renderStrip() {
+    if (S.view === 'speed') {
+      stripEl.innerHTML = `
+        <span style="font-size:12px;color:var(--text-secondary);font-weight:600;">
+          方案 C 统一逻辑 · 长按选档（含 1×）+ 上滑统一锁定 · 锁定 1× 自动恢复常速并隐藏微标
+        </span>`;
+    } else if (S.view === 'gesture') {
+      stripEl.innerHTML = `
+        <button class="chip ${S.gDev === 'land' ? 'active' : ''}" data-gdev="land">iPhone 横屏</button>
+        <button class="chip ${S.gDev === 'port' ? 'active' : ''}" data-gdev="port">iPhone 竖屏</button>
+        <button class="chip ${S.gDev === 'pc' ? 'active' : ''}" data-gdev="pc">PC 全屏</button>
+        <span class="strip-sep"></span>
+        <button class="chip ${S.gDemo === 'speed' ? 'soft-active' : ''}" data-gdemo="speed">长按选档</button>
+        <button class="chip ${S.gDemo === 'armed' ? 'soft-active' : ''}" data-gdemo="armed">上滑锁定</button>
+        <button class="chip ${S.gDemo === 'locked' ? 'soft-active' : ''}" data-gdemo="locked">锁定观看态</button>
+        <button class="chip ${S.gDemo === 'relong' ? 'soft-active' : ''}" data-gdemo="relong">切 1× 上滑确认</button>
+        <span class="strip-sep"></span>
+        <button class="chip ${S.gDemo === 'seek' ? 'soft-active' : ''}" data-gdemo="seek">${ic('fwd', 12)} 快进</button>
+        <button class="chip ${S.gDemo === 'vol' ? 'soft-active' : ''}" data-gdemo="vol">${ic('vol', 12)} 音量</button>
+        <button class="chip ${S.gDemo === 'bri' ? 'soft-active' : ''}" data-gdemo="bri">${ic('sun', 12)} 亮度</button>
+        <button class="chip ${S.gZones ? 'soft-active' : ''}" data-gzones="1">热区图</button>
+      `;
+    } else if (S.view === 'episodes') {
+      stripEl.innerHTML = `
+        <button class="chip ${S.eMode === 'fullscreen' ? 'active' : ''}" data-emode="fullscreen">全屏覆盖</button>
+        <button class="chip ${S.eMode === 'normal' ? 'active' : ''}" data-emode="normal">普通播放</button>
+        <span class="strip-sep"></span>
+        <button class="chip ${S.eDev === 'pc' ? 'active' : ''}" data-edev="pc">PC 桌面</button>
+        <button class="chip ${S.eDev === 'ipad' ? 'active' : ''}" data-edev="ipad">iPad 横屏</button>
+        <button class="chip ${S.eDev === 'land' ? 'active' : ''}" data-edev="land">iPhone 横屏</button>
+        <button class="chip ${S.eDev === 'port' ? 'active' : ''}" data-edev="port">iPhone 竖屏</button>
+        <span class="strip-sep"></span>
+        <button class="chip ${S.eSeries ? 'soft-active' : ''}" data-eseries="1">剧集 (10集)</button>
+        <button class="chip ${!S.eSeries ? 'soft-active' : ''}" data-eseries="0">单条目</button>
+      `;
+    } else {
+      stripEl.innerHTML = `<button class="chip ${S.ovZones ? 'soft-active' : ''}" data-ovzones="1">移动端三区热区</button>`;
+    }
+
+    stripEl.querySelectorAll('[data-gdev]').forEach(b => b.onclick = () => { S.gDev = b.dataset.gdev; render(); });
+    stripEl.querySelectorAll('[data-gzones]').forEach(b => b.onclick = () => { S.gZones = !S.gZones; render(); });
+    stripEl.querySelectorAll('[data-ovzones]').forEach(b => b.onclick = () => { S.ovZones = !S.ovZones; render(); });
+    stripEl.querySelectorAll('[data-gdemo]').forEach(b => b.onclick = () => {
+      const m = b.dataset.gdemo;
+      S.gDemo = S.gDemo === m ? '' : m;
+      if (S.gDemo === 'locked') { S.gLocked = true; S.gRate = 2.0; S.gChrome = false; }
+      else if (S.gDemo === 'relong') { S.gLocked = true; S.gRate = 1.0; S.gChrome = false; }
+      else if (S.gDemo === 'speed' || S.gDemo === 'armed') { S.gLocked = false; S.gRate = 2.0; S.gChrome = false; }
+      else if (S.gDemo === 'seek') { S.gChrome = true; }
+      render();
+    });
+    stripEl.querySelectorAll('[data-emode]').forEach(b => b.onclick = () => { S.eMode = b.dataset.emode; render(); });
+    stripEl.querySelectorAll('[data-edev]').forEach(b => b.onclick = () => { S.eDev = b.dataset.edev; render(); });
+    stripEl.querySelectorAll('[data-eseries]').forEach(b => b.onclick = () => { S.eSeries = b.dataset.eseries === '1'; if (!S.eSeries) S.eOpen = false; render(); });
+  }
+
+  /* ======================================================================
+   * VIEW 1: SCHEME C 4-STATE STORYBOARD (DIRECT ACCEPTANCE VIEW)
+   * ====================================================================== */
+  function renderSpeedStoryboard() {
+    const src = sceneSrc();
+    stageEl.innerHTML = `
+      <div class="story-grid">
+        <!-- State 1: Long-Press Select Speed -->
+        <div class="story-card">
+          <div class="story-head">
+            <div class="story-title"><span class="story-step">1</span><span>长按选择倍速</span></div>
+            <span class="story-meta mono">300×32px · 恒定布局</span>
+          </div>
+          <div class="story-phone">
+            <img src="${src}" alt="State 1" />
+            <div class="fs-vignette" style="opacity:.18;"></div>
+            <div class="speed-hud show" style="top:10px;">
+              ${buildSchemeCBar(S.sbRate1, 'idle')}
+            </div>
+            <div class="fs-sub-wrap" style="left:24px;right:24px;bottom:14px;">
+              <div class="fs-sub-box" style="padding:5px 12px;">
+                <div class="fs-sub-en" style="font-size:12.5px;">Actually, I thought the acoustics were remarkable.</div>
+              </div>
+            </div>
+          </div>
+          <div class="story-bar-ctrl">
+            <span>左右滑选 1×/1.5×/2×/3×，直接松手为临时倍速</span>
+            <div class="seg">
+              ${[1.0, 1.5, 2.0, 3.0].map(r => `<button class="${S.sbRate1 === r ? 'active solid' : ''}" data-sb1="${r}">${fmtRate(r)}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <!-- State 2: Slide Up to Lock Selected Speed -->
+        <div class="story-card">
+          <div class="story-head">
+            <div class="story-title"><span class="story-step">2</span><span>上滑锁定当前倍速</span></div>
+            <span class="story-meta">文案恒为「锁定」· 0px 位移</span>
+          </div>
+          <div class="story-phone">
+            <img src="${src}" alt="State 2" />
+            <div class="fs-vignette" style="opacity:.18;"></div>
+            <div class="speed-hud show" style="top:10px;">
+              ${buildSchemeCBar(2.0, 'armed')}
+            </div>
+            <div class="fs-sub-wrap" style="left:24px;right:24px;bottom:14px;">
+              <div class="fs-sub-box" style="padding:5px 12px;">
+                <div class="fs-sub-en" style="font-size:12.5px;">Actually, I thought the acoustics were remarkable.</div>
+              </div>
+            </div>
+          </div>
+          <div class="story-bar-ctrl">
+            <span>按住上滑点亮右侧「锁定」，松手即锁定该倍速</span>
+          </div>
+        </div>
+
+        <!-- State 3: Locked Passive Playback (Whisper Indicator) -->
+        <div class="story-card">
+          <div class="story-head">
+            <div class="story-title"><span class="story-step">3</span><span>锁定播放态（极弱微标）</span></div>
+            <span class="story-meta">仅非 1× 显示 · 不可点击</span>
+          </div>
+          <div class="story-phone">
+            <img src="${src}" alt="State 3" />
+            <div class="fs-vignette" style="opacity:.10;"></div>
+            <div class="sp-whisper show" style="top:10px;opacity:1;">
+              ${ic('lock', 10)}<span>2×</span>
+            </div>
+            <div class="fs-sub-wrap" style="left:24px;right:24px;bottom:14px;">
+              <div class="fs-sub-box" style="padding:5px 12px;">
+                <div class="fs-sub-en" style="font-size:12.5px;">Actually, I thought the acoustics were remarkable.</div>
+              </div>
+            </div>
+          </div>
+          <div class="story-bar-ctrl">
+            <span>轻透微标贴顶，无深色遮挡；点右上角可切换亮调画面对比</span>
+          </div>
+        </div>
+
+        <!-- State 4: Re-Long-Press -> 1x + Same Upward Swipe Confirm -->
+        <div class="story-card">
+          <div class="story-head">
+            <div class="story-title"><span class="story-step">4</span><span>再次长按切 1× → 同样上滑确认</span></div>
+            <span class="story-meta">恢复默认常速 · 退出锁定微标</span>
+          </div>
+          <div class="story-phone">
+            <img src="${src}" alt="State 4" />
+            <div class="fs-vignette" style="opacity:.18;"></div>
+            <div class="speed-hud show" style="top:10px;">
+              ${buildSchemeCBar(S.sbRate4, S.sbRate4 === 1.0 ? 'armed' : 'locked')}
+            </div>
+            <div class="fs-sub-wrap" style="left:24px;right:24px;bottom:14px;">
+              <div class="fs-sub-box" style="padding:5px 12px;">
+                <div class="fs-sub-en" style="font-size:12.5px;">Actually, I thought the acoustics were remarkable.</div>
+              </div>
+            </div>
+          </div>
+          <div class="story-bar-ctrl">
+            <span>同一上滑逻辑确认 1×，松手恢复常速且不显示 1× 微标</span>
+            <div class="seg">
+              ${[1.0, 1.5, 2.0, 3.0].map(r => `<button class="${S.sbRate4 === r ? 'active solid' : ''}" data-sb4="${r}">${fmtRate(r)}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+      </div>`;
+
+    footEl.innerHTML = `<span>切换至「全屏手势实操」可真手体验完整闭环：长按选档 → 上滑锁定 → 再长按切 1× 上滑确认恢复常速</span>`;
+
+    stageEl.querySelectorAll('[data-sb1]').forEach(b => b.onclick = () => { S.sbRate1 = Number(b.dataset.sb1); render(); });
+    stageEl.querySelectorAll('[data-sb4]').forEach(b => b.onclick = () => { S.sbRate4 = Number(b.dataset.sb4); render(); });
+  }
+
+  /* ======================================================================
+   * VIEW 2: FULLSCREEN GESTURE LIVE INTERACTIVE STUDIO
+   * ====================================================================== */
+  function renderGestureView() {
+    const devCls = S.gDev === 'pc' ? 'dev-pc' : S.gDev === 'land' ? 'dev-land' : 'dev-port';
+    const isPort = S.gDev === 'port';
+    const cue = cueAt(S.gPos, S.gDur);
+    const previewPos = S.gDemo === 'seek' ? Math.min(S.gDur, S.gPos + 24) : S.gPos;
+    const basePct = (S.gPos / S.gDur) * 100;
+    const prevPct = (previewPos / S.gDur) * 100;
+    const dimOpacity = Math.max(0, (100 - S.gBri) / 100 * 0.65);
+
+    const speedBarVisible = S.gDemo === 'speed' || S.gDemo === 'armed' || S.gDemo === 'relong';
+    const demoPhase = (S.gDemo === 'armed' || S.gDemo === 'relong') ? 'armed' : (S.gLocked ? 'locked' : 'idle');
+    const showWhisper = S.gLocked && S.gRate !== 1.0 && !speedBarVisible;
+
+    stageEl.innerHTML = `
+      <div class="dev ${devCls}">
+        <div class="island-land"></div>
+        <div class="island-port"></div>
+        <div class="home-ind"></div>
+        <div class="fs-root">
+          <div class="fs-stage swipe-ready ${S.gChrome ? '' : 'chrome-off'} ${speedBarVisible ? 'speed-active' : ''}" id="g-stage">
+            <img class="fs-bg" src="${sceneSrc()}" alt="Fullscreen frame" />
+            <div class="fs-bright-dim" id="g-dim" style="opacity:${dimOpacity.toFixed(2)}"></div>
+            <div class="fs-vignette"></div>
+            ${buildZonesHtml(S.gZones)}
+
+            <div class="fs-top">
+              <button class="fs-back" type="button">${ic('back', 15)}<span>${isPort ? '退出' : '退出全屏'}</span></button>
+              <div class="fs-title">Friends S01E03 · The One with the Thumb</div>
+              <span class="fs-lang">EN/B1</span>
+              <button class="fs-btn glass" type="button">${ic('more', 15)}</button>
+            </div>
+
+            <!-- Fixed-width Seek HUD -->
+            <div class="seek-hud ${S.gDemo === 'seek' ? 'show' : ''}" id="g-seek-hud">
+              ${buildSeekHud(S.gPos, previewPos, S.gDur, false)}
+            </div>
+
+            <!-- Volume / Brightness HUD -->
+            <div class="meter-hud ${S.gDemo === 'vol' || S.gDemo === 'bri' ? 'show' : ''} ${S.gDemo === 'bri' ? 'bri' : ''}" id="g-meter-hud">
+              <span id="g-meter-ic">${ic(S.gDemo === 'bri' ? 'sun' : (S.gVol === 0 ? 'volMute' : 'vol'), 16)}</span>
+              <div class="meter-track"><div class="meter-fill" id="g-meter-fill" style="width:${S.gDemo === 'bri' ? S.gBri : S.gVol}%"></div></div>
+              <span class="meter-val" id="g-meter-val">${S.gDemo === 'bri' ? S.gBri : S.gVol}%</span>
+            </div>
+
+            <!-- Fixed-Grid Zero-Shift Scheme C Speed HUD -->
+            <div class="speed-hud ${speedBarVisible ? 'show' : ''}" id="g-speed-hud">
+              ${buildSchemeCBar(S.gRate, demoPhase)}
+            </div>
+
+            <!-- Whisper-Quiet Non-Clickable Passive Locked Indicator -->
+            <div class="sp-whisper ${showWhisper ? 'show' : ''}" id="g-whisper">
+              ${ic('lock', 10)}<span>${fmtRate(S.gRate)}</span>
+            </div>
+
+            <div class="fs-sub-wrap">
+              <div class="fs-sub-box">
+                <div class="fs-sub-en">${renderTokens(cue)}</div>
+                <div class="fs-sub-zh">${cue.zh}</div>
+              </div>
+            </div>
+
+            <button class="fs-mic" type="button">${ic('mic', 16)}</button>
+
+            <div class="fs-bottom">
+              <div class="scrubber">
+                <span class="t-mono" id="g-pos-lbl">${fmt(previewPos)}</span>
+                <div class="track"><div class="rail">
+                  <div class="fill" id="g-fill" style="width:${basePct.toFixed(2)}%"></div>
+                  <div class="prev-span ${S.gDemo === 'seek' ? 'show' : ''}" id="g-prev-span" style="left:${Math.min(basePct, prevPct).toFixed(2)}%;width:${Math.abs(prevPct - basePct).toFixed(2)}%"></div>
+                  <div class="thumb" id="g-thumb" style="left:${prevPct.toFixed(2)}%"></div>
+                </div></div>
+                <span class="t-mono">${fmt(S.gDur)}</span>
+              </div>
+              <div class="ctrl-row">
+                ${isPort ? `
+                  <button class="fs-btn" type="button">${ic('prev', 15)}</button>
+                  <button class="fs-btn" type="button">${ic('pause', 15)}</button>
+                  <button class="fs-btn" type="button">${ic('next', 15)}</button>
+                  <button class="fs-btn" type="button">双语</button>
+                  <button class="fs-btn mono ${S.gLocked ? 'on' : ''}" type="button">${fmtRate(S.gLocked ? S.gRate : 1.0)}</button>
+                  <button class="fs-btn mono" type="button">CC</button>
+                  <button class="fs-btn" type="button">${ic('exitFs', 15)}</button>
+                ` : `
+                  <button class="fs-btn" type="button">${ic('pause', 15)}</button>
+                  <button class="fs-btn" type="button">${ic('prev', 15)}</button>
+                  <button class="fs-btn" type="button">${ic('next', 15)}</button>
+                  <button class="fs-btn" type="button">${ic('loop', 14)}<span>循环</span></button>
+                  <button class="fs-btn" type="button">${ic('eye', 15)}</button>
+                  <button class="fs-btn" type="button">双语</button>
+                  <span class="spacer"></span>
+                  <button class="fs-btn" type="button" id="g-go-ep">${ic('episodes', 15)}<span>选集</span></button>
+                  <button class="fs-btn mono" type="button">CC</button>
+                  <button class="fs-btn mono ${S.gLocked ? 'on' : ''}" type="button">${fmtRate(S.gLocked ? S.gRate : 1.0)}</button>
+                  <button class="fs-btn" type="button">${ic('exitFs', 15)}</button>
+                `}
+              </div>
+            </div>
+            <div class="p-toast"></div>
+          </div>
+        </div>
+      </div>`;
+
+    footEl.innerHTML = `<span>统一交互：长按 350ms 选档（1×/1.5×/2×/3×）· 上滑确认锁定（切 1× 同样上滑恢复常速并隐藏微标）</span><span class="sep">·</span><span>单击显隐控制栏</span>`;
+
+    bindLiveGestures();
+  }
+
+  function bindLiveGestures() {
+    const stage = document.getElementById('g-stage');
+    const seekHud = document.getElementById('g-seek-hud');
+    const meterHud = document.getElementById('g-meter-hud');
+    const meterIc = document.getElementById('g-meter-ic');
+    const meterFill = document.getElementById('g-meter-fill');
+    const meterVal = document.getElementById('g-meter-val');
+    const speedHud = document.getElementById('g-speed-hud');
+    const dimEl = document.getElementById('g-dim');
+    const fill = document.getElementById('g-fill');
+    const prevSpan = document.getElementById('g-prev-span');
+    const thumb = document.getElementById('g-thumb');
+    const posLbl = document.getElementById('g-pos-lbl');
+    if (!stage) return;
+
+    const goEp = document.getElementById('g-go-ep');
+    if (goEp) goEp.onclick = () => { S.view = 'episodes'; S.eMode = 'fullscreen'; S.eOpen = true; syncTopTabs(); render(); };
+
+    const STOPS = [1.0, 1.5, 2.0, 3.0];
+
+    let g = null;
+    stage.onpointerdown = e => {
+      if (e.target.closest('.fs-top, .fs-bottom, .fs-sub-box, .fs-mic')) return;
+      const rect = stage.getBoundingClientRect();
+      const lx = e.clientX - rect.left, ly = e.clientY - rect.top;
+      if (lx < 30 || lx > rect.width - 30) { showToast('系统边缘保护区'); return; }
+      if (ly < 44 || ly > rect.height - 64) return;
+
+      S.gDemo = '';
+      seekHud.classList.remove('show', 'cancel');
+      meterHud.classList.remove('show', 'bri');
+      speedHud.classList.remove('show');
+
+      const relX = (lx - 30) / Math.max(1, rect.width - 60);
+      const vZone = relX < 0.35 ? 'vol' : (relX > 0.65 ? 'bri' : 'mid');
+      const startRate = S.gLocked ? S.gRate : 2.0;
+      const startIdx = Math.max(0, STOPS.indexOf(startRate));
+
+      g = {
+        x0: e.clientX, y0: e.clientY, w: rect.width, h: rect.height,
+        mode: 'pending', vZone,
+        startPos: S.gPos, targetPos: S.gPos, cancelSeek: false,
+        startVol: S.gVol, startBri: S.gBri,
+        wasLocked: S.gLocked,
+        startIdx,
+        rate: startRate,
+        lockArmed: false,
+        timer: setTimeout(() => {
+          if (!g || g.mode !== 'pending') return;
+          g.mode = 'speed';
+          stage.classList.add('dragging', 'speed-active');
+          const phase = g.wasLocked ? 'locked' : 'idle';
+          speedHud.innerHTML = buildSchemeCBar(g.rate, phase);
+          speedHud.classList.add('show');
+        }, 350)
+      };
+      stage.setPointerCapture(e.pointerId);
+    };
+
+    stage.onpointermove = e => {
+      if (!g) return;
+      const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
+      const adx = Math.abs(dx), ady = Math.abs(dy);
+
+      if (g.mode === 'pending') {
+        if (adx < 16 && ady < 16) return;
+        clearTimeout(g.timer);
+        if (adx / Math.max(ady, 0.01) >= 1.5) {
+          g.mode = 'seek';
+          stage.classList.add('dragging');
+        } else if (ady / Math.max(adx, 0.01) >= 1.5 && g.vZone !== 'mid') {
+          g.mode = g.vZone;
+          stage.classList.add('dragging');
+        } else {
+          g = null;
+          return;
+        }
+      }
+
+      if (g.mode === 'seek') {
+        const delta = mapDx(dx, g.w, S.gDur);
+        g.targetPos = Math.max(0, Math.min(S.gDur, Math.round(g.startPos + delta)));
+        g.cancelSeek = dy < -56;
+        seekHud.className = 'seek-hud show' + (g.cancelSeek ? ' cancel' : '');
+        seekHud.innerHTML = buildSeekHud(g.startPos, g.targetPos, S.gDur, g.cancelSeek);
+        const sPct = (g.startPos / S.gDur) * 100, tPct = (g.targetPos / S.gDur) * 100;
+        posLbl.textContent = fmt(g.cancelSeek ? g.startPos : g.targetPos);
+        fill.style.width = sPct.toFixed(2) + '%';
+        thumb.style.left = (g.cancelSeek ? sPct : tPct).toFixed(2) + '%';
+        prevSpan.style.left = Math.min(sPct, tPct).toFixed(2) + '%';
+        prevSpan.style.width = Math.abs(tPct - sPct).toFixed(2) + '%';
+        prevSpan.classList.toggle('show', !g.cancelSeek);
+      } else if (g.mode === 'vol') {
+        const nextV = Math.max(0, Math.min(100, Math.round(g.startVol - (dy / (g.h * 0.55)) * 100)));
+        S.gVol = nextV;
+        meterHud.className = 'meter-hud show';
+        meterIc.innerHTML = ic(nextV === 0 ? 'volMute' : 'vol', 16);
+        meterFill.style.width = nextV + '%';
+        meterVal.textContent = nextV + '%';
+      } else if (g.mode === 'bri') {
+        const nextB = Math.max(10, Math.min(100, Math.round(g.startBri - (dy / (g.h * 0.55)) * 100)));
+        S.gBri = nextB;
+        dimEl.style.opacity = ((100 - nextB) / 100 * 0.65).toFixed(2);
+        meterHud.className = 'meter-hud show bri';
+        meterIc.innerHTML = ic('sun', 16);
+        meterFill.style.width = nextB + '%';
+        meterVal.textContent = nextB + '%';
+      } else if (g.mode === 'speed') {
+        // Horizontal step every 44pt across fixed 4 stops [1.0, 1.5, 2.0, 3.0]
+        const stepOffset = Math.round(dx / 44);
+        const idx = Math.max(0, Math.min(STOPS.length - 1, g.startIdx + stepOffset));
+        g.rate = STOPS[idx];
+        // UNIFIED LOGIC: Upward swipe confirms/locks ANY selected rate (including 1x to restore default normal speed!)
+        g.lockArmed = dy < -48;
+        const phase = g.lockArmed ? 'armed' : (g.wasLocked ? 'locked' : 'idle');
+        speedHud.innerHTML = buildSchemeCBar(g.rate, phase);
+      }
+    };
+
+    const end = (aborted) => {
+      if (!g) return;
+      clearTimeout(g.timer);
+      const cur = g;
+      g = null;
+      stage.classList.remove('dragging', 'speed-active');
+      seekHud.classList.remove('show', 'cancel');
+      meterHud.classList.remove('show', 'bri');
+      speedHud.classList.remove('show');
+      prevSpan.classList.remove('show');
+
+      if (cur.mode === 'pending') {
+        S.gChrome = !S.gChrome;
+        render();
+        return;
+      }
+      if (cur.mode === 'seek') {
+        if (!aborted && !cur.cancelSeek && Math.abs(cur.targetPos - cur.startPos) >= 1) {
+          S.gPos = cur.targetPos;
+          render();
+          showToast(`${fmt(S.gPos)}（${fmtDelta(cur.targetPos - cur.startPos)}）`);
+        } else {
+          render();
+          showToast('已取消跳转');
+        }
+      } else if (cur.mode === 'speed') {
+        if (aborted) { render(); return; }
+        // UNIFIED RELEASE RULE:
+        // - Swiped up (lockArmed): commit selected rate as persistent state.
+        //   If rate === 1.0 -> restores normal default playback & hides whisper indicator (no 1x badge!).
+        //   If rate > 1.0   -> locks at that rate & shows faint top whisper badge.
+        // - Released without swiping up: temporary burst ends, stays on prior persistent state.
+        if (cur.lockArmed) {
+          if (cur.rate === 1.0) {
+            S.gLocked = false;
+            S.gRate = 1.0;
+            S.gChrome = false;
+            render();
+          } else {
+            S.gLocked = true;
+            S.gRate = cur.rate;
+            S.gChrome = false;
+            render();
+          }
+        } else {
+          render();
+        }
+      }
+    };
+    stage.onpointerup = () => end(false);
+    stage.onpointercancel = () => end(true);
+  }
+
+  /* ======================================================================
+   * VIEW 3: #354 EPISODE SELECTOR (PURE OVERLAY + DISTILLED LIST)
+   * ====================================================================== */
+  function renderEpisodesView() {
+    const devCls = S.eDev === 'pc' ? 'dev-pc' : S.eDev === 'ipad' ? 'dev-ipad' : S.eDev === 'land' ? 'dev-land' : 'dev-port';
+    const cur = EPISODES.find(e => e.id === S.eCur) || EPISODES[2];
+    const curIdx = EPISODES.findIndex(e => e.id === cur.id) + 1;
+    const pct = cur.dur > 0 ? Math.round((cur.pos / cur.dur) * 100) : 0;
+    const title = S.eSeries ? cur.title : 'TED Talk · The Art of Active Listening';
+    const isPort = S.eDev === 'port';
+
+    if (S.eMode === 'normal') {
+      stageEl.innerHTML = `
+        <div class="dev dev-normal ${devCls}">
+          <div class="island-land"></div><div class="island-port"></div><div class="home-ind"></div>
+          <div class="np-head">
+            <button class="np-circle" type="button">${ic('back', 15)}</button>
+            <div class="np-title">${title}</div>
+            ${S.eSeries ? `<button class="ep-pill ${S.eOpen ? 'on' : ''}" type="button" data-toggle-ep>${ic('episodes', 13)}<span>选集</span><span class="cnt">${curIdx}/${EPISODES.length}</span></button>` : ''}
+            <button class="np-circle" type="button">${ic('more', 15)}</button>
+          </div>
+          <div class="np-body">
+            <div class="np-main">
+              <div class="np-video">
+                <img src="${sceneSrc()}" alt="Video" />
+                <div class="np-vbar">
+                  ${ic(S.ePlaying ? 'pause' : 'play', 13)}<span class="t-mono">${fmt(cur.pos)}</span>
+                  <div class="rail" style="flex:1;"><div class="fill" style="width:${pct}%"></div></div>
+                  <span class="t-mono">${fmt(cur.dur)}</span><span class="t-mono">1.0x</span>${ic('enterFs', 14)}
+                </div>
+              </div>
+              <div class="np-sub-card"><div class="np-sub-en">${cur.en}</div><div class="np-sub-zh">${cur.zh}</div></div>
+              <div class="np-actions">
+                <button class="np-round" type="button">${ic('info', 15)}</button>
+                <button class="np-round mic" type="button">${ic('mic', 17)}</button>
+                <button class="np-round" type="button">${ic('bookmark', 15)}</button>
+              </div>
+              <div class="np-dock">
+                <button type="button">${ic('loop', 15)}</button><button type="button">${ic('eye', 15)}</button>
+                <button type="button">双语</button><button type="button" class="mono">CC</button>
+                <button type="button">${ic('slice', 15)}</button><button type="button" class="mono">1.0x</button>
+              </div>
+            </div>
+            <div class="np-rail">
+              <div class="rail-card">
+                <div style="display:flex;justify-content:space-between;align-items:center;"><strong style="font-size:12.5px;">词典精析</strong><span class="mono" style="font-size:10.5px;color:var(--accent-acoustic);font-weight:700;">B1</span></div>
+                <div style="font-size:12px;color:var(--text-secondary);margin-top:7px;">点击字幕任意单词查词</div>
+              </div>
+              <div class="rail-card" style="flex:1;display:flex;flex-direction:column;gap:8px;">
+                <strong style="font-size:12.5px;">同步字幕流</strong>
+                <div style="font-size:12px;padding:8px 9px;border-radius:9px;background:var(--accent-primary-soft);line-height:1.4;">${cur.en}</div>
+              </div>
+            </div>
+          </div>
+          <div class="np-scrim ${S.eOpen && S.eSeries ? 'open' : ''}" data-scrim>
+            <div class="np-modal">${isPort ? '<div class="sheet-grab"></div>' : ''}${buildEpisodePanel()}</div>
+          </div>
+          <div class="p-toast"></div>
+        </div>`;
+    } else {
+      stageEl.innerHTML = `
+        <div class="dev ${devCls}">
+          <div class="island-land"></div><div class="island-port"></div><div class="home-ind"></div>
+          <div class="fs-root">
+            <div class="fs-stage">
+              <img class="fs-bg" src="${sceneSrc()}" alt="Fullscreen" />
+              <div class="fs-vignette"></div>
+              <div class="fs-top">
+                <button class="fs-back" type="button">${ic('back', 15)}<span>${isPort ? '退出' : '退出全屏'}</span></button>
+                <div class="fs-title">${title}</div><span class="fs-lang">EN/B1</span>
+                ${isPort && S.eSeries ? `<button class="fs-btn ${S.eOpen ? 'on' : 'glass'}" type="button" data-toggle-ep>${ic('episodes', 14)}<span>选集</span><span class="mono" style="font-size:10.5px;opacity:.85">${curIdx}/${EPISODES.length}</span></button>` : ''}
+                <button class="fs-btn glass" type="button">${ic('more', 15)}</button>
+              </div>
+              <div class="fs-sub-wrap"><div class="fs-sub-box"><div class="fs-sub-en">${cur.en}</div><div class="fs-sub-zh">${cur.zh}</div></div></div>
+              <button class="fs-mic" type="button">${ic('mic', 16)}</button>
+              <div class="fs-bottom">
+                <div class="scrubber">
+                  <span class="t-mono">${fmt(cur.pos)}</span>
+                  <div class="track"><div class="rail"><div class="fill" style="width:${pct}%"></div><div class="thumb" style="left:${pct}%"></div></div></div>
+                  <span class="t-mono">${fmt(cur.dur)}</span>
+                </div>
+                <div class="ctrl-row">
+                  ${isPort ? `
+                    <button class="fs-btn" type="button">${ic('prev', 15)}</button><button class="fs-btn" type="button">${ic(S.ePlaying ? 'pause' : 'play', 15)}</button>
+                    <button class="fs-btn" type="button">${ic('next', 15)}</button><button class="fs-btn" type="button">双语</button>
+                    <button class="fs-btn mono" type="button">1.0x</button><button class="fs-btn mono" type="button">CC</button><button class="fs-btn" type="button">${ic('exitFs', 15)}</button>
+                  ` : `
+                    <button class="fs-btn" type="button">${ic(S.ePlaying ? 'pause' : 'play', 15)}</button><button class="fs-btn" type="button">${ic('prev', 15)}</button>
+                    <button class="fs-btn" type="button">${ic('next', 15)}</button><button class="fs-btn" type="button">${ic('loop', 14)}<span>循环</span></button>
+                    <button class="fs-btn" type="button">${ic('eye', 15)}</button><button class="fs-btn" type="button">双语</button>
+                    <span class="spacer"></span>
+                    ${S.eSeries ? `<button class="fs-btn ${S.eOpen ? 'on' : ''}" type="button" data-toggle-ep>${ic('episodes', 15)}<span>选集</span></button>` : ''}
+                    <button class="fs-btn mono" type="button">CC</button><button class="fs-btn mono" type="button">1.0x</button><button class="fs-btn" type="button">${ic('exitFs', 15)}</button>
+                  `}
+                </div>
+              </div>
+              <div class="fs-scrim ${S.eOpen && S.eSeries ? 'open' : ''}" data-scrim></div>
+              ${isPort
+                ? `<div class="fs-sheet ${S.eOpen && S.eSeries ? 'open' : ''}"><div class="sheet-grab"></div>${buildEpisodePanel()}</div>`
+                : `<div class="fs-drawer-overlay ${S.eOpen && S.eSeries ? 'open' : ''}">${buildEpisodePanel()}</div>`}
+              <div class="p-toast"></div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    footEl.innerHTML = `<span>全端纯覆盖叠加（不推挤原画面与字幕）</span><span class="sep">·</span><span>仅展示集数 · 时长 · 来源</span><span class="sep">·</span><span>Ep5 红框 SMB + 红字「离线」</span>`;
+
+    stageEl.querySelectorAll('[data-toggle-ep]').forEach(b => b.onclick = () => { S.eOpen = !S.eOpen; render(); });
+    stageEl.querySelectorAll('[data-close-ep]').forEach(b => b.onclick = () => { S.eOpen = false; render(); });
+    stageEl.querySelectorAll('[data-scrim]').forEach(el => el.onclick = e => { if (e.target === el) { S.eOpen = false; render(); } });
+    stageEl.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
+      const id = b.dataset.pick;
+      if (id === S.eCur) { S.eOpen = false; render(); return; }
+      const target = EPISODES.find(x => x.id === id);
+      if (!target) return;
+      if (target.st === 'offline') { showToast(`Ep${target.n} 离线，已保持当前播放`, true); return; }
+      const p = Math.round((target.pos / target.dur) * 100);
+      if (p >= 95) target.pos = 0;
+      S.eCur = target.id; S.ePlaying = true; S.eOpen = false;
+      render();
+      showToast(p >= 95 ? `已切换至 Ep${target.n}（从头播放）` : `已切换至 Ep${target.n}`);
+    });
+  }
+
+  /* ======================================================================
+   * VIEW 4: 3-DEVICE OVERVIEW
+   * ====================================================================== */
+  function renderOverviewView() {
+    const src = sceneSrc(), cue = CUES[2];
+    stageEl.innerHTML = `
+      <div class="ov-grid">
+        <div class="ov-a">
+          <div class="ov-cap"><span>PC 全屏 · 覆盖式选集 + 定宽快进 HUD</span><span>纯叠加不推挤</span></div>
+          <div class="dev dev-pc" style="max-width:100%;">
+            <div class="fs-root">
+              <div class="fs-stage">
+                <img class="fs-bg" src="${src}" alt="PC" />
+                <div class="fs-vignette"></div>
+                <div class="fs-top" style="padding:10px 14px 16px;">
+                  <button class="fs-back" style="height:28px;font-size:11px;">${ic('back', 13)}<span>退出全屏</span></button>
+                  <div class="fs-title" style="font-size:12px;">Friends S01E03 · The One with the Thumb</div>
+                </div>
+                <div class="seek-hud show" style="left:34%;top:20%;width:244px;padding:10px 14px;">
+                  ${buildSeekHud(860, 884, 2535, false)}
+                </div>
+                <div class="fs-sub-wrap" style="left:28px;right:28px;bottom:62px;">
+                  <div class="fs-sub-box" style="padding:6px 12px;">
+                    <div class="fs-sub-en" style="font-size:13.5px;">${renderTokens(cue)}</div>
+                    <div class="fs-sub-zh" style="font-size:11px;">${cue.zh}</div>
+                  </div>
+                </div>
+                <div class="fs-scrim open"></div>
+                <div class="fs-drawer-overlay open" style="width:262px;">${buildEpisodePanel()}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ov-b">
+          <div class="ov-cap"><span>iPhone 横屏 · 三区热区 + 方案 C 定宽倍速条</span><span>左音量 · 右亮度</span></div>
+          <div class="dev dev-land" style="max-width:100%;border-width:5px;border-radius:28px;">
+            <div class="island-land"></div><div class="home-ind"></div>
+            <div class="fs-root">
+              <div class="fs-stage chrome-off">
+                <img class="fs-bg" src="${src}" alt="iPhone Land" />
+                <div class="fs-vignette"></div>
+                <div class="zones ${S.ovZones ? 'show' : ''}">
+                  <div class="z z-edge-l">≥24pt</div><div class="z z-edge-r">≥24pt</div>
+                  <div class="z z-vol" style="top:16px;bottom:52px;"><span>音量</span><small>左侧上下滑</small></div>
+                  <div class="z z-mid" style="top:16px;bottom:52px;"><span>缓冲</span><small>快进 · 长按</small></div>
+                  <div class="z z-bri" style="top:16px;bottom:52px;"><span>亮度</span><small>右侧上下滑</small></div>
+                </div>
+                <div class="speed-hud show" style="top:10px;">
+                  ${buildSchemeCBar(2.0, 'armed')}
+                </div>
+                <div class="fs-sub-wrap" style="left:46px;right:46px;bottom:14px;">
+                  <div class="fs-sub-box" style="padding:5px 11px;">
+                    <div class="fs-sub-en" style="font-size:12.5px;">${renderTokens(cue)}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ov-c">
+          <div class="ov-cap"><span>iPhone 竖屏 · 精简选集 Sheet</span><span>集数 · 时长 · 来源</span></div>
+          <div class="dev dev-port" style="width:100%;max-width:306px;height:626px;border-width:5px;border-radius:34px;">
+            <div class="island-port"></div><div class="home-ind"></div>
+            <div class="fs-root">
+              <div class="fs-stage">
+                <img class="fs-bg" src="${src}" alt="iPhone Port" style="object-position:50% 18%;" />
+                <div class="fs-vignette"></div>
+                <div class="fs-top" style="padding:36px 12px 12px;gap:6px;">
+                  <button class="fs-back" style="height:28px;font-size:11px;padding:0 8px 0 4px;">${ic('back', 13)}<span>退出</span></button>
+                  <div class="fs-title" style="font-size:12px;">Ep3 · Thumb</div>
+                  <button class="fs-btn on" style="height:26px;font-size:11px;padding:0 8px;">${ic('episodes', 12)}<span>3/10</span></button>
+                </div>
+                <div class="fs-scrim open"></div>
+                <div class="fs-sheet open" style="height:64%;"><div class="sheet-grab"></div>${buildEpisodePanel()}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    footEl.innerHTML = `<span>所有视图复用 6 套 EchoStyleTokens · 点击右上角可一键检查亮/暗画面对比度</span>`;
+  }
+
+  /* ======================================================================
+   * 5. SPEC DRAWER & GLOBAL BINDINGS
+   * ====================================================================== */
+  const specBackdrop = document.getElementById('spec-backdrop');
+  const specDrawer = document.getElementById('spec-drawer');
+  const specList = document.getElementById('spec-list');
+  const btnSpec = document.getElementById('btn-spec');
+
+  function toggleSpec(open) {
+    specBackdrop.classList.toggle('open', open);
+    specDrawer.classList.toggle('open', open);
+    btnSpec.classList.toggle('active', open);
+  }
+  btnSpec.onclick = () => toggleSpec(!specDrawer.classList.contains('open'));
+  specBackdrop.onclick = () => toggleSpec(false);
+  document.getElementById('spec-close').onclick = () => toggleSpec(false);
+
+  function renderSpecList() {
+    specList.innerHTML = DECISIONS.map((d, i) => `
+      <div class="dec-row">
+        <div class="dec-row-top">
+          <span class="dec-k ${d.g === '#366' ? 'ep' : ''}">${d.id}</span>
+          <span class="dec-t">${d.t}</span>
+        </div>
+        <div class="dec-p">${d.p}</div>
+        <div class="dec-acts">
+          <button type="button" class="vbtn ok ${d.v === 'ok' ? 'on' : ''}" data-v="${i}:ok">同意</button>
+          <button type="button" class="vbtn rev ${d.v === 'rev' ? 'on' : ''}" data-v="${i}:rev">需修订</button>
+        </div>
+      </div>`).join('');
+    specList.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
+      const [idx, val] = b.dataset.v.split(':');
+      DECISIONS[Number(idx)].v = DECISIONS[Number(idx)].v === val ? '' : val;
+      renderSpecList();
+    });
+  }
+
+  document.getElementById('btn-approve-all').onclick = () => { DECISIONS.forEach(d => d.v = 'ok'); renderSpecList(); };
+  document.getElementById('btn-copy-md').onclick = async function() {
+    const md = [
+      '## Echo Speak #354 & #366（方案 C）验收结论',
+      '',
+      ...DECISIONS.map(d => `- **${d.id} ${d.t}**：${d.v === 'ok' ? '✅ 同意' : d.v === 'rev' ? '📝 需修订' : '⏳ 待确认'}`)
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(md);
+      this.textContent = '已复制 Markdown';
+      setTimeout(() => { this.textContent = '复制验收结论'; }, 1800);
+    } catch { window.prompt('复制结论：', md); }
+  };
+
+  function syncTopTabs() {
+    document.querySelectorAll('#view-seg button').forEach(b => {
+      const on = b.dataset.view === S.view;
+      b.classList.toggle('active', on);
+      b.classList.toggle('solid', on);
+    });
+  }
+  function syncIcons() {
+    document.getElementById('brand-logo').innerHTML = ic('brand', 15);
+    document.getElementById('btn-theme').innerHTML = ic(S.theme === 'light' ? 'moon' : 'sun', 15);
+    document.getElementById('btn-scene').innerHTML = ic('image', 15);
+    document.getElementById('btn-scene').classList.toggle('active', S.scene === 'bright');
+    document.getElementById('spec-btn-ic').innerHTML = ic('list', 14);
+    document.getElementById('spec-close').innerHTML = ic('close', 14);
+  }
+
+  document.querySelectorAll('#view-seg button').forEach(b => b.onclick = () => {
+    S.view = b.dataset.view; syncTopTabs();
+    try { history.replaceState(null, '', '#' + S.view); } catch {}
+    render();
+  });
+  document.querySelectorAll('#skin-seg button').forEach(b => b.onclick = () => {
+    S.skin = b.dataset.skin;
+    document.documentElement.setAttribute('data-skin', S.skin);
+    document.querySelectorAll('#skin-seg button').forEach(x => x.classList.toggle('active', x === b));
+  });
+  document.getElementById('btn-theme').onclick = () => {
+    S.theme = S.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', S.theme);
+    syncIcons();
+  };
+  document.getElementById('btn-scene').onclick = () => {
+    S.scene = S.scene === 'dark' ? 'bright' : 'dark';
+    syncIcons();
+    render();
+  };
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && specDrawer.classList.contains('open')) toggleSpec(false); });
+
+  function render() {
+    renderStrip();
+    if (S.view === 'speed') renderSpeedStoryboard();
+    else if (S.view === 'gesture') renderGestureView();
+    else if (S.view === 'episodes') renderEpisodesView();
+    else renderOverviewView();
+  }
+
+  if (location.hash) {
+    const h = location.hash.slice(1);
+    if (['speed', 'gesture', 'episodes', 'overview'].includes(h)) S.view = h;
+  }
+  syncTopTabs();
+  syncIcons();
+  renderSpecList();
+  render();
+})();
+</script>
+</body>
+</html>
