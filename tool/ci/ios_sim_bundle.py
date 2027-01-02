@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -41,6 +42,111 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def validate_tar_archive_members(
+    tar_path: Path,
+    *,
+    expected_top_dir: str,
+    required_relpaths: Sequence[str] = (),
+    exact_xctestrun_count: Optional[int] = None,
+) -> List[str]:
+    """Fail-closed tar archive inspector executed BEFORE extraction.
+
+    - Rejects absolute paths, Windows drive prefixes, `..` traversal,
+      unexpected top-level entries outside `expected_top_dir`, and special
+      device/FIFO members.
+    - Preserves legitimate Xcode relative symlinks (e.g. `.framework/Versions/Current -> A`)
+      whose normalized target stays strictly inside `expected_top_dir`, while
+      rejecting any absolute or escaping symlink/hardlink target.
+    - Optionally enforces required relative entries and exact `.xctestrun` count.
+    """
+    errors: List[str] = []
+    seen_files: set[str] = set()
+    xctestrun_members: List[str] = []
+
+    try:
+        tf = tarfile.open(tar_path, "r")
+    except Exception as exc:
+        return [f"unreadable tar archive {tar_path.name}: {exc}"]
+
+    with tf:
+        members = tf.getmembers()
+        if not members:
+            return [f"empty tar archive: {tar_path.name}"]
+        for member in members:
+            raw_name = member.name.replace("\\", "/")
+            if not raw_name or raw_name.startswith("/") or (
+                len(raw_name) >= 2 and raw_name[1] == ":"
+            ):
+                errors.append(f"{tar_path.name}: unsafe absolute/drive member path {member.name!r}")
+                continue
+            parts = [p for p in raw_name.split("/") if p not in ("", ".")]
+            if not parts or any(p == ".." for p in parts):
+                errors.append(f"{tar_path.name}: path traversal member {member.name!r}")
+                continue
+            if parts[0] != expected_top_dir:
+                errors.append(
+                    f"{tar_path.name}: unexpected top-level entry {member.name!r} "
+                    f"(expected under '{expected_top_dir}/')"
+                )
+                continue
+            norm_path = "/".join(parts)
+            if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+                errors.append(f"{tar_path.name}: unsupported special member type for {norm_path!r}")
+                continue
+
+            if member.issym():
+                raw_link = (member.linkname or "").replace("\\", "/")
+                if not raw_link or raw_link.startswith("/") or (
+                    len(raw_link) >= 2 and raw_link[1] == ":"
+                ):
+                    errors.append(
+                        f"{tar_path.name}: unsafe absolute/drive symlink {norm_path!r} -> {member.linkname!r}"
+                    )
+                    continue
+                parent_rel = posixpath.dirname(norm_path)
+                resolved_rel = posixpath.normpath(posixpath.join(parent_rel, raw_link))
+                if (
+                    resolved_rel != expected_top_dir
+                    and not resolved_rel.startswith(expected_top_dir + "/")
+                ):
+                    errors.append(
+                        f"{tar_path.name}: symlink escapes '{expected_top_dir}/': "
+                        f"{norm_path!r} -> {member.linkname!r} (resolved={resolved_rel!r})"
+                    )
+                    continue
+            elif member.islnk():
+                raw_link = (member.linkname or "").replace("\\", "/")
+                if not raw_link or raw_link.startswith("/") or (
+                    len(raw_link) >= 2 and raw_link[1] == ":"
+                ):
+                    errors.append(
+                        f"{tar_path.name}: unsafe absolute/drive hardlink {norm_path!r} -> {member.linkname!r}"
+                    )
+                    continue
+                link_parts = [p for p in raw_link.split("/") if p not in ("", ".")]
+                if not link_parts or any(p == ".." for p in link_parts) or link_parts[0] != expected_top_dir:
+                    errors.append(
+                        f"{tar_path.name}: hardlink escapes '{expected_top_dir}/': "
+                        f"{norm_path!r} -> {member.linkname!r}"
+                    )
+                    continue
+
+            if member.isfile():
+                seen_files.add(norm_path)
+                if norm_path.endswith(".xctestrun"):
+                    xctestrun_members.append(norm_path)
+
+    for req in required_relpaths:
+        if req not in seen_files:
+            errors.append(f"{tar_path.name}: missing required entry {req!r}")
+    if exact_xctestrun_count is not None and len(xctestrun_members) != exact_xctestrun_count:
+        errors.append(
+            f"{tar_path.name}: expected exactly {exact_xctestrun_count} .xctestrun entry, "
+            f"found {len(xctestrun_members)} ({xctestrun_members})"
+        )
+    return errors
+
+
 def pack_sim_bundle(
     *,
     app_dir: Path,
@@ -51,6 +157,7 @@ def pack_sim_bundle(
     tree_sha: str,
     run_id: str,
     build_sec: int,
+    photos_auth_uitest_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if not (app_dir / "Info.plist").is_file():
         raise FileNotFoundError(f"Runner.app missing Info.plist: {app_dir}")
@@ -84,6 +191,38 @@ def pack_sim_bundle(
         "driver_exe_bytes": dst_driver.stat().st_size,
         "driver_exe_sha256": _sha256_file(dst_driver),
     }
+    if photos_auth_uitest_dir is not None:
+        if not photos_auth_uitest_dir.is_dir():
+            raise FileNotFoundError(
+                f"photos_auth_uitest_dir not found: {photos_auth_uitest_dir}"
+            )
+        xctestruns = sorted(photos_auth_uitest_dir.rglob("*.xctestrun"))
+        runners = sorted(
+            photos_auth_uitest_dir.rglob("PhotosAuthUITests-Runner.app/Info.plist")
+        )
+        xctest_infos = sorted(
+            photos_auth_uitest_dir.rglob(
+                "PhotosAuthUITests-Runner.app/PlugIns/PhotosAuthUITests.xctest/Info.plist"
+            )
+        )
+        manifest_file = photos_auth_uitest_dir / "photos_auth_uitest_manifest.json"
+        if (
+            len(xctestruns) != 1
+            or len(runners) != 1
+            or len(xctest_infos) != 1
+            or not manifest_file.is_file()
+        ):
+            raise FileNotFoundError(
+                f"photos_auth_uitest_dir must contain manifest + exactly 1 .xctestrun + "
+                f"1 PhotosAuthUITests-Runner.app + 1 PlugIns/PhotosAuthUITests.xctest: "
+                f"{photos_auth_uitest_dir}"
+            )
+        auth_tar = out_dir / "photos_auth_uitest.tar"
+        with tarfile.open(auth_tar, "w") as tf:
+            tf.add(photos_auth_uitest_dir, arcname="photos_auth_uitest")
+        manifest["photos_auth_uitest_tar_bytes"] = auth_tar.stat().st_size
+        manifest["photos_auth_uitest_tar_sha256"] = _sha256_file(auth_tar)
+
     (out_dir / "sim_bundle_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
@@ -100,6 +239,7 @@ def unpack_and_verify_sim_bundle(
     copy_summary_to: Sequence[Path] = (),
     artifact_id: str = "",
     require_artifact_id: bool = False,
+    require_photos_auth_uitest: bool = False,
 ) -> Dict[str, Any]:
     errors: List[str] = []
     cleaned_artifact_id = artifact_id.strip() if isinstance(artifact_id, str) else ""
@@ -139,9 +279,38 @@ def unpack_and_verify_sim_bundle(
         actual_tar_sha = _sha256_file(tar_path)
         if actual_tar_sha != manifest.get("runner_app_tar_sha256"):
             errors.append("runner_app.tar sha256 mismatch")
+        else:
+            errors.extend(
+                validate_tar_archive_members(
+                    tar_path,
+                    expected_top_dir="Runner.app",
+                    required_relpaths=("Runner.app/Info.plist",),
+                )
+            )
         actual_drv_sha = _sha256_file(driver_path)
         if actual_drv_sha != manifest.get("driver_exe_sha256"):
             errors.append("driver_exe sha256 mismatch")
+
+        auth_expected_sha = manifest.get("photos_auth_uitest_tar_sha256")
+        auth_tar_path = bundle_dir / "photos_auth_uitest.tar"
+        if require_photos_auth_uitest or auth_expected_sha:
+            if not auth_expected_sha:
+                errors.append("manifest missing photos_auth_uitest_tar_sha256")
+            elif not auth_tar_path.is_file():
+                errors.append(f"missing photos_auth_uitest.tar: {auth_tar_path}")
+            elif _sha256_file(auth_tar_path) != auth_expected_sha:
+                errors.append("photos_auth_uitest.tar sha256 mismatch")
+            else:
+                errors.extend(
+                    validate_tar_archive_members(
+                        auth_tar_path,
+                        expected_top_dir="photos_auth_uitest",
+                        required_relpaths=(
+                            "photos_auth_uitest/photos_auth_uitest_manifest.json",
+                        ),
+                        exact_xctestrun_count=1,
+                    )
+                )
 
     if errors:
         return {"verified": False, "errors": errors, "manifest": manifest}
@@ -167,6 +336,38 @@ def unpack_and_verify_sim_bundle(
     if not (app_dst / "Info.plist").is_file():
         return {"verified": False, "errors": ["extracted Runner.app missing Info.plist"], "manifest": manifest}
 
+    photos_auth_uitest_dst: Optional[Path] = None
+    auth_tar_path = bundle_dir / "photos_auth_uitest.tar"
+    if isinstance(manifest, dict) and manifest.get("photos_auth_uitest_tar_sha256"):
+        photos_auth_uitest_dst = unpack_dir / "photos_auth_uitest"
+        if photos_auth_uitest_dst.exists():
+            shutil.rmtree(photos_auth_uitest_dst)
+        if os.name == "posix" and shutil.which("tar"):
+            proc = subprocess.run(
+                ["tar", "-xf", str(auth_tar_path), "-C", str(unpack_dir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            if proc.returncode != 0:
+                return {
+                    "verified": False,
+                    "errors": [f"photos_auth_uitest.tar extract failed: {proc.stdout}"],
+                    "manifest": manifest,
+                }
+        else:
+            with tarfile.open(auth_tar_path, "r") as tf:
+                tf.extractall(path=unpack_dir)
+        if (
+            len(list(photos_auth_uitest_dst.rglob("*.xctestrun"))) != 1
+            or not (photos_auth_uitest_dst / "photos_auth_uitest_manifest.json").is_file()
+        ):
+            return {
+                "verified": False,
+                "errors": ["extracted photos_auth_uitest missing exact .xctestrun or manifest"],
+                "manifest": manifest,
+            }
+
     drv_dst = unpack_dir / "driver_exe"
     shutil.copy2(driver_path, drv_dst)
     drv_dst.chmod(drv_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -180,6 +381,7 @@ def unpack_and_verify_sim_bundle(
         "errors": [],
         "app_path": str(app_dst),
         "driver_exe": str(drv_dst),
+        "photos_auth_uitest_dir": str(photos_auth_uitest_dst) if photos_auth_uitest_dst else "",
         "build_sec": int(manifest.get("build_sec", 0)) if manifest else 0,
         "manifest": manifest,
     }
@@ -286,6 +488,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_pack.add_argument("--tree-sha", required=True)
     p_pack.add_argument("--run-id", required=True)
     p_pack.add_argument("--build-sec", type=int, default=0)
+    p_pack.add_argument("--photos-auth-uitest-dir", default="")
 
     p_unp = sub.add_parser("unpack-verify")
     p_unp.add_argument("--bundle-dir", required=True)
@@ -298,6 +501,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_unp.add_argument("--env-prefix", default="SIM_BUNDLE_")
     p_unp.add_argument("--artifact-id", default="")
     p_unp.add_argument("--require-artifact-id", action="store_true")
+    p_unp.add_argument("--require-photos-auth-uitest", action="store_true")
 
     p_win = sub.add_parser("aggregate-windows")
     p_win.add_argument("--needs-json", required=True)
@@ -324,6 +528,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             tree_sha=args.tree_sha,
             run_id=args.run_id,
             build_sec=args.build_sec,
+            photos_auth_uitest_dir=(
+                Path(args.photos_auth_uitest_dir)
+                if args.photos_auth_uitest_dir
+                else None
+            ),
         )
         print(json.dumps(manifest, indent=2))
         return 0
@@ -338,6 +547,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             copy_summary_to=[Path(p) for p in args.copy_summary_to],
             artifact_id=args.artifact_id,
             require_artifact_id=args.require_artifact_id,
+            require_photos_auth_uitest=args.require_photos_auth_uitest,
         )
         print(json.dumps(res, indent=2))
         if not res["verified"]:
@@ -349,6 +559,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 fh.write(f"{args.env_prefix}APP_PATH={res['app_path']}\n")
                 fh.write(f"{args.env_prefix}DRIVER_EXE={res['driver_exe']}\n")
                 fh.write(f"{args.env_prefix}BUILD_SEC={res['build_sec']}\n")
+                if res.get("photos_auth_uitest_dir"):
+                    fh.write(
+                        f"{args.env_prefix}PHOTOS_AUTH_UITEST_DIR="
+                        f"{res['photos_auth_uitest_dir']}\n"
+                    )
         return 0
 
     if args.cmd == "aggregate-windows":

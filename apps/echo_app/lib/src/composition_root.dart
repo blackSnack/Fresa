@@ -802,6 +802,43 @@ Future<bool> _attachAndSetContainerCover({
   return coverRes.isOk;
 }
 
+/// Persists only the backfilled cover/duration fields onto [mediaId] without
+/// clobbering concurrent updates (such as playback `lastPositionMs`, skip
+/// intro/outro, or selected audio track) made while a slow media probe was in
+/// flight.
+Future<Result<void, EchoError>> _persistBackfilledMediaMetadata({
+  required StudyLibraryId libraryId,
+  required MediaLibraryPort mediaLibrary,
+  required String mediaId,
+  int? durationToWrite,
+  String? coverToWrite,
+}) async {
+  if (durationToWrite == null && coverToWrite == null) {
+    return const Ok<void, EchoError>(null);
+  }
+  if (durationToWrite == null && coverToWrite != null) {
+    return mediaLibrary.updateMediaCover(libraryId, mediaId, coverToWrite);
+  }
+  final latestRes = await mediaLibrary.getMediaItem(libraryId, mediaId);
+  if (latestRes.isErr) {
+    return Err<void, EchoError>(latestRes.errorOrNull!);
+  }
+  final latest = latestRes.valueOrNull;
+  if (latest == null) {
+    return const Err<void, EchoError>(
+      EchoError(code: EchoErrorCode.notFound, message: '媒体不存在或已移除'),
+    );
+  }
+  return mediaLibrary.updateMediaItem(
+    libraryId,
+    latest.copyWith(
+      durationMs: latest.durationMs > 0 ? latest.durationMs : durationToWrite,
+      coverBlobHash: coverToWrite ?? latest.coverBlobHash,
+      updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
+    ),
+  );
+}
+
 /// Backfills missing duration and cover metadata directly through split-DB
 /// ports and `asset_blob_refs` without touching legacy `EchoDatabase` or
 /// ownerless `CasAssetStore`.
@@ -1030,13 +1067,12 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
         );
       }
       if (epChanged) {
-        final updateRes = await mediaLibrary.updateMediaItem(
-          libraryId,
-          item.copyWith(
-            durationMs: epDurationToWrite ?? item.durationMs,
-            coverBlobHash: epCoverToWrite ?? item.coverBlobHash,
-            updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-          ),
+        final updateRes = await _persistBackfilledMediaMetadata(
+          libraryId: libraryId,
+          mediaLibrary: mediaLibrary,
+          mediaId: item.id,
+          durationToWrite: epDurationToWrite,
+          coverToWrite: epCoverToWrite,
         );
         if (updateRes.isOk) {
           changed = true;
@@ -1136,13 +1172,12 @@ Future<bool> backfillSplitDbLibraryEntryMetadata({
     );
   }
   if (!changed) return false;
-  final updateRes = await mediaLibrary.updateMediaItem(
-    libraryId,
-    existing.copyWith(
-      durationMs: durationToWrite ?? existing.durationMs,
-      coverBlobHash: coverToWrite ?? existing.coverBlobHash,
-      updatedAt: DateTime.now().toUtc().millisecondsSinceEpoch,
-    ),
+  final updateRes = await _persistBackfilledMediaMetadata(
+    libraryId: libraryId,
+    mediaLibrary: mediaLibrary,
+    mediaId: existing.id,
+    durationToWrite: durationToWrite,
+    coverToWrite: coverToWrite,
   );
   return updateRes.isOk;
 }

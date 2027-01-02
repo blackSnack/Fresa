@@ -33,6 +33,7 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
       StreamController<Duration>.broadcast();
   final List<({Duration target, Completer<void> done})> pendingSeeks =
       <({Duration target, Completer<void> done})>[];
+  Result<void, EchoError>? nextSeekResult;
 
   MediaPlaybackState _state;
 
@@ -92,6 +93,10 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
 
   @override
   Future<Result<void, EchoError>> seek(Duration position) async {
+    final overrideResult = nextSeekResult;
+    if (overrideResult != null) {
+      return overrideResult;
+    }
     final done = Completer<void>();
     pendingSeeks.add((target: position, done: done));
     return const Ok<void, EchoError>(null);
@@ -123,8 +128,12 @@ final class _DelayedSeekMediaEngine implements IMediaEngine {
 
   @override
   Future<void> dispose() async {
-    await _stateController.close();
-    await _positionController.close();
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
+    if (!_positionController.isClosed) {
+      await _positionController.close();
+    }
   }
 }
 
@@ -440,8 +449,8 @@ void main() {
       await gEndZoom.up();
       await tester.pump();
 
-      // 4. After settle timer passes (normal playback resumes), legitimate
-      // white playhead MUST still render visibly and track live playback.position!
+      // 4. When normal playback resumes, legitimate white playhead MUST still
+      // render visibly and track live playback.position!
       final settleContainer = ProviderScope.containerOf(
         tester.element(timelineFinder),
       );
@@ -453,6 +462,7 @@ void main() {
               settledRange.clipEndMs != null
           ? ((settledRange.clipStartMs! + settledRange.clipEndMs!) ~/ 2)
           : 124500;
+      await engine.play();
       engine.emitStalePosition(Duration(milliseconds: liveMidMs));
       await tester.pump();
       await tester.pump();
@@ -479,4 +489,326 @@ void main() {
       expect(settledX, lessThan(endAfterZoomX - 5));
     },
   );
+
+  test(
+    '#341 negative control: pixel scanner detects stray white vertical line',
+    () async {
+      const w = 200;
+      const h = 40;
+      final rgba = await _renderSyntheticVerticalLinesPng(
+        width: w,
+        height: h,
+        xs: const <int>[40, 150],
+      );
+      final stray = rgba.where((x) => (x - 40).abs() > 8).toList();
+      expect(stray, isNotEmpty);
+      expect(stray.first, inInclusiveRange(149, 151));
+    },
+  );
+
+  testWidgets(
+    '#341 slow seek (>600ms) holds target edge, clears on play / new seek / media change, and releases at 2500ms cap',
+    (tester) async {
+      final engine = _DelayedSeekMediaEngine(
+        duration: const Duration(milliseconds: 240000),
+        initialPosition: const Duration(milliseconds: 115000), // outside [120000, 128000]
+      );
+      addTearDown(engine.dispose);
+      final bus = DomainEventBus();
+      addTearDown(bus.dispose);
+
+      const reqA = PlayerLaunchRequest(
+        mediaId: 'm-341-lifecycle',
+        title: 'Issue 341 Lifecycle A',
+        sourceScheme: 'local',
+        sourceUri: '/virtual/a.mp4',
+        initialPositionMs: 115000,
+        cues: <PlayerCueItem>[
+          PlayerCueItem(index: 0, startMs: 112000, endMs: 118000, text: 'Prev'),
+          PlayerCueItem(index: 1, startMs: 120000, endMs: 128000, text: 'Active'),
+          PlayerCueItem(index: 2, startMs: 131000, endMs: 137000, text: 'Next'),
+        ],
+      );
+      const reqB = PlayerLaunchRequest(
+        mediaId: 'm-341-lifecycle-b',
+        title: 'Issue 341 Lifecycle B',
+        sourceScheme: 'local',
+        sourceUri: '/virtual/b.mp4',
+        initialPositionMs: 115000,
+        cues: <PlayerCueItem>[
+          PlayerCueItem(index: 0, startMs: 112000, endMs: 118000, text: 'Prev B'),
+          PlayerCueItem(index: 1, startMs: 120000, endMs: 128000, text: 'Active B'),
+        ],
+      );
+
+      final tokens = EchoStyleRegistry.resolve(brightness: Brightness.dark);
+      final boundaryKey = GlobalKey();
+      final activeReq = ValueNotifier<PlayerLaunchRequest>(reqA);
+      addTearDown(activeReq.dispose);
+
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            ...requiredFakePlayerPortOverrides(),
+            playerMediaEngineProvider.overrideWithValue(engine),
+            playerEventBusProvider.overrideWithValue(bus),
+            playerActiveLibraryIdProvider.overrideWith((_) => StudyLibraryId.en),
+            audioSessionBridgeProvider.overrideWithValue(FakeAudioSessionBridge()),
+            clipTimelineStrategyProvider.overrideWithValue(
+              const MagneticClipTimelineStrategy(),
+            ),
+            frameThumbnailPortProvider.overrideWithValue(InMemoryFrameThumbnailPort()),
+          ],
+          child: EchoDeviceClassScope(
+            deviceClass: const DeviceClass(
+              os: HostOperatingSystem.windows,
+              formFactor: DeviceFormFactor.desktop,
+              orientation: ScreenOrientation.landscape,
+            ),
+            child: MaterialApp(
+              theme: buildEchoTheme(tokens, Brightness.dark),
+              home: Scaffold(
+                body: ValueListenableBuilder<PlayerLaunchRequest>(
+                  valueListenable: activeReq,
+                  builder: (context, req, _) => Consumer(
+                    builder: (context, ref, _) {
+                      final provider = intensivePlayerControllerProvider(req);
+                      final controller = ref.read(provider.notifier);
+                      ref.watch(provider.select((s) => s.playback.duration));
+                      return RepaintBoundary(
+                        key: boundaryKey,
+                        child: MagneticClipperPanel(
+                          request: req,
+                          activeCue: req.cues[1],
+                          totalDurationMs: 240000,
+                          onClose: () {},
+                          onClipRangeChanged: controller.updateClipSelection,
+                          onPreviewSeekWithResult: controller.previewClipSeek,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final timelineFinder = find.byKey(const ValueKey<String>('clipper_timeline'));
+      // Mark clipper expanded on the controller so previewClipSeek dispatches
+      // directly to engine.seek (matching real production IntensivePlayerView).
+      ProviderScope.containerOf(tester.element(timelineFinder))
+          .read(intensivePlayerControllerProvider(reqA).notifier)
+          .toggleClipperExpanded();
+      await tester.pump();
+      final timelineRect = tester.getRect(timelineFinder);
+      final startFinder = find.byKey(const ValueKey<String>('clipper_start_handle'));
+      final endFinder = find.byKey(const ValueKey<String>('clipper_end_handle'));
+      final boundaryRect = tester.getRect(
+        find.byWidgetPredicate((w) => w.key == boundaryKey),
+      );
+      final txOff = timelineRect.left - boundaryRect.left;
+      final tyOff = timelineRect.top - boundaryRect.top;
+      final cueY0 = (tyOff + 74).round();
+      final cueY1 = (tyOff + 104).round();
+
+      double cx(Finder f) => tester.getCenter(f).dx - timelineRect.left;
+
+      Future<List<double>> scanWhiteTxs() async {
+        final hits = await _findPlayheadXs(
+          tester,
+          boundaryKey,
+          whiteColor: tokens.mediaOverlayForeground,
+          sampleYStart: cueY0,
+          sampleYEnd: cueY1,
+        );
+        return hits.map((x) => x - txOff).toList(growable: false);
+      }
+
+      Future<void> dragRightAndRelease() async {
+        final gEnd = await tester.startGesture(tester.getCenter(endFinder));
+        for (var i = 0; i < 6; i++) {
+          await gEnd.moveBy(const Offset(5, 0));
+          await tester.pump();
+        }
+        await gEnd.up();
+        await tester.pump();
+      }
+
+      Future<void> dragLeftAndRelease() async {
+        final gStart = await tester.startGesture(tester.getCenter(startFinder));
+        for (var i = 0; i < 5; i++) {
+          await gStart.moveBy(const Offset(-4, 0));
+          await tester.pump();
+        }
+        await gStart.up();
+        await tester.pump();
+      }
+
+      // Case A: slow seek (>600ms) while paused -> MUST NOT teleport outside selection at 900ms.
+      await dragRightAndRelease();
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump();
+      var sX = cx(startFinder);
+      var eX = cx(endFinder);
+      var whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8 || tx > eX + 8),
+        isEmpty,
+        reason: 'Slow seek at 900ms must not teleport playhead outside [$sX, $eX]: $whites',
+      );
+
+      // Case B: seek never completes past bounded 2500ms hard cap -> MUST release (no permanent fake playhead).
+      await tester.pump(const Duration(milliseconds: 1700));
+      await tester.pump();
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8),
+        isNotEmpty,
+        reason: 'After 2500ms cap with failed/dropped seek, real live position must be shown',
+      );
+
+      // Case C: starting playback clears preview IMMEDIATELY even while live position is still outside selection.
+      await dragLeftAndRelease();
+      await engine.play();
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8),
+        isNotEmpty,
+        reason: 'isPlaying=true must clear drag preview immediately even if live position is outside',
+      );
+      await engine.pause();
+      await tester.pump();
+
+      // Case D (RED on f4d916a): late out-of-order position from an earlier
+      // drag seek (OUTSIDE selection, != releaseLive) MUST NOT clear preview protection.
+      await dragRightAndRelease();
+      engine.emitStalePosition(const Duration(milliseconds: 110000));
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      eX = cx(endFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8 || tx > eX + 8),
+        isEmpty,
+        reason:
+            'Late out-of-order stale position (110000ms, outside [$sX, $eX]) '
+            'must NOT clear active preview protection: $whites',
+      );
+
+      // Case G (PR #364 P2): an intermediate position inside the selection but
+      // away from startMs MUST NOT clear preview protection while the final
+      // release seek to startMs is still pending.
+      await dragRightAndRelease();
+      // An intermediate position inside the selection (124500ms), far from startMs.
+      engine.emitStalePosition(const Duration(milliseconds: 124500));
+      await tester.pump();
+      await tester.pump();
+      // A subsequent stale position outside the selection MUST still be masked.
+      engine.emitStalePosition(const Duration(milliseconds: 110000));
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      eX = cx(endFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8 || tx > eX + 8),
+        isEmpty,
+        reason:
+            'Intermediate in-selection position must not drop preview protection '
+            'before release seek reaches startMs: $whites',
+      );
+      // Once the engine actually settles near startMs, protection clears.
+      engine.emitStalePosition(const Duration(milliseconds: 120050));
+      await tester.pump();
+      await tester.pump();
+
+      // Case F: real non-cancelled seek failure clears preview immediately (no fake playhead).
+      engine.emitStalePosition(const Duration(milliseconds: 115000));
+      await tester.pump();
+      await dragRightAndRelease();
+      engine.nextSeekResult = const Err<void, EchoError>(
+        EchoError(code: EchoErrorCode.unknown, message: 'simulated seek failure'),
+      );
+      await dragLeftAndRelease();
+      engine.nextSeekResult = null;
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8),
+        isNotEmpty,
+        reason: 'Real seek Err must immediately release preview and show live position',
+      );
+
+      // Case E: media change clears pending drag preview cleanly.
+      await dragRightAndRelease();
+      activeReq.value = reqB;
+      await tester.pumpAndSettle();
+      sX = cx(startFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8),
+        isNotEmpty,
+        reason: 'Media change must clear prior media drag preview',
+      );
+    },
+  );
+}
+
+Future<List<int>> _renderSyntheticVerticalLinesPng({
+  required int width,
+  required int height,
+  required List<int> xs,
+}) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  canvas.drawRect(
+    ui.Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+    ui.Paint()..color = const ui.Color(0xFF000000),
+  );
+  final linePaint = ui.Paint()
+    ..color = const ui.Color(0xFFFFFFFF)
+    ..strokeWidth = 2.0;
+  for (final x in xs) {
+    canvas.drawLine(
+      ui.Offset(x.toDouble(), 0),
+      ui.Offset(x.toDouble(), height.toDouble()),
+      linePaint,
+    );
+  }
+  final picture = recorder.endRecording();
+  final img = await picture.toImage(width, height);
+  final rgba = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+  final bytes = rgba.buffer.asUint8List();
+  final hits = <int>[];
+  for (var x = 0; x < width; x++) {
+    var matched = 0;
+    for (var y = 0; y < height; y++) {
+      final off = (y * width + x) * 4;
+      if (bytes[off] > 235 && bytes[off + 1] > 235 && bytes[off + 2] > 235) {
+        matched++;
+      }
+    }
+    if (matched >= (height * 0.70).floor()) {
+      hits.add(x);
+    }
+  }
+  img.dispose();
+  picture.dispose();
+  return hits;
 }

@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:engine_subtitle/engine_subtitle.dart';
 
 import 'echo_database_write_ops.dart';
+import 'secondary_timeline_alignment.dart';
 
 /// Drift-backed implementation of [SubtitleRepository] confined to
 /// `adapter_storage` (ADR-0007).
@@ -338,19 +339,25 @@ final class DriftSubtitleRepository implements SubtitleRepository {
           ? primaryMap.apply(rawPrimaryCues)
           : rawPrimaryCues;
       final secondaryCues = await _readCuePayload(secondary.fileBlobHash);
-      final est = DualTrackAligner.estimateRelativeOffsetMs(
-        primary: primaryCues,
-        secondary: secondaryCues,
+      final resolved = resolveSecondaryTrackAlignment(
+        rawPrimaryCues: rawPrimaryCues,
+        mappedPrimaryCues: primaryCues,
+        primaryOffsetMs: primary.offsetMs,
+        primaryMap: primaryMap,
+        secondaryCues: secondaryCues,
       );
-      final absoluteSecondaryOffset = primary.offsetMs + est.offsetMs;
       final secondaryId = secondary.id;
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      await _clearTimelineMap(secondaryId);
+      if (resolved.timelineMap == null) {
+        await _clearTimelineMap(secondaryId);
+      } else {
+        await _writeTimelineMap(secondaryId, resolved.timelineMap!, now);
+      }
       await (db.update(db.subtitleBindings)
             ..where((t) => t.id.equals(secondaryId)))
           .write(
         SubtitleBindingsCompanion(
-          offsetMs: Value(absoluteSecondaryOffset),
+          offsetMs: Value(resolved.offsetMs),
           updatedAt: Value(now),
         ),
       );
@@ -364,7 +371,7 @@ final class DriftSubtitleRepository implements SubtitleRepository {
       return Ok<({AlignedSubtitleTrack track, int appliedOffsetMs}), EchoError>(
         (
           track: trackRes.valueOrNull!,
-          appliedOffsetMs: absoluteSecondaryOffset,
+          appliedOffsetMs: resolved.appliedOffsetMs,
         ),
       );
     } catch (e) {

@@ -18,8 +18,10 @@ Design principles (Issue #334):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -27,7 +29,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass(frozen=True)
@@ -578,12 +580,476 @@ def write_uitest_project(root_dir: Path, bundle_id: str) -> Path:
     return proj_dir
 
 
+def build_auth_uitest_build_cmd(
+    proj_path: Path,
+    derived_data_path: Path,
+) -> List[str]:
+    return [
+        "xcodebuild",
+        "build-for-testing",
+        "-project",
+        str(proj_path),
+        "-scheme",
+        "PhotosAuthUITests",
+        "-destination",
+        "generic/platform=iOS Simulator",
+        "-derivedDataPath",
+        str(derived_data_path),
+        "CODE_SIGNING_REQUIRED=NO",
+    ]
+
+
+def build_auth_uitest_run_cmd(
+    *,
+    udid: str,
+    xctestrun_path: Optional[Path] = None,
+    proj_path: Optional[Path] = None,
+    derived_data_path: Optional[Path] = None,
+) -> List[str]:
+    if xctestrun_path is not None:
+        return [
+            "xcodebuild",
+            "test-without-building",
+            "-xctestrun",
+            str(xctestrun_path),
+            "-destination",
+            f"id={udid}",
+            "-parallel-testing-enabled",
+            "NO",
+            "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
+            "-collect-test-diagnostics",
+            "never",
+        ]
+    if proj_path is None or derived_data_path is None:
+        raise ValueError(
+            "Either xctestrun_path or both proj_path and derived_data_path must be provided"
+        )
+    return [
+        "xcodebuild",
+        "test",
+        "-project",
+        str(proj_path),
+        "-scheme",
+        "PhotosAuthUITests",
+        "-destination",
+        f"id={udid}",
+        "-derivedDataPath",
+        str(derived_data_path),
+        "-parallel-testing-enabled",
+        "NO",
+        "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
+        "-collect-test-diagnostics",
+        "never",
+        "CODE_SIGNING_REQUIRED=NO",
+    ]
+
+
+EXPECTED_TEST_BUNDLE_ID = "app.echospeak.PhotosAuthUITests"
+EXPECTED_RUNNER_BUNDLE_ID = "app.echospeak.PhotosAuthUITests.xctrunner"
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _detect_iphonesimulator_sdk_version() -> str:
+    try:
+        res = _run(
+            ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"],
+            check=False,
+            capture=True,
+        )
+        if res.returncode == 0:
+            return (res.stdout or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _safe_relative_child(root: Path, relpath: str) -> Path:
+    if not isinstance(relpath, str) or not relpath.strip():
+        raise ValueError("manifest relative path must be a non-empty string")
+    normalized = relpath.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        raise ValueError(f"manifest path must be relative, got: {relpath!r}")
+    parts = [p for p in normalized.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"manifest path escapes root: {relpath!r}")
+    root_resolved = root.resolve()
+    candidate = (root_resolved / Path(*parts)).resolve()
+    try:
+        candidate.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"manifest path escapes root after resolve: {relpath!r}") from exc
+    return candidate
+
+
+def _verify_xctestrun_and_runner_binding(
+    *,
+    products_root: Path,
+    xctestrun: Path,
+    runner_app: Path,
+    expected_test_bundle_id: str = EXPECTED_TEST_BUNDLE_ID,
+    expected_runner_bundle_id: str = EXPECTED_RUNNER_BUNDLE_ID,
+    expected_sdk_version: Optional[str] = None,
+) -> Dict[str, str]:
+    """Verify `.xctestrun`, `PhotosAuthUITests-Runner.app/Info.plist`, and
+    `PlugIns/PhotosAuthUITests.xctest/Info.plist` bind strictly to our
+    `PhotosAuthUITests` target and the `iphonesimulator` SDK."""
+    try:
+        run_plist = plistlib.loads(xctestrun.read_bytes())
+    except Exception as exc:
+        raise ValueError(f"Unreadable .xctestrun plist {xctestrun}: {exc}") from exc
+    if not isinstance(run_plist, dict):
+        raise ValueError(f".xctestrun root must be a plist dict: {xctestrun}")
+
+    target_entry: Optional[Dict[str, object]] = None
+    if isinstance(run_plist.get("PhotosAuthUITests"), dict):
+        target_entry = run_plist["PhotosAuthUITests"]
+    elif isinstance(run_plist.get("TestConfigurations"), list):
+        for cfg in run_plist["TestConfigurations"]:
+            if not isinstance(cfg, dict):
+                continue
+            for tgt in cfg.get("TestTargets") or []:
+                if isinstance(tgt, dict) and tgt.get("BlueprintName") == "PhotosAuthUITests":
+                    target_entry = tgt
+                    break
+            if target_entry is not None:
+                break
+    if target_entry is None:
+        raise ValueError(
+            f".xctestrun does not declare PhotosAuthUITests target: {xctestrun}"
+        )
+
+    test_host_path = str(target_entry.get("TestHostPath") or "")
+    if "PhotosAuthUITests-Runner.app" not in test_host_path:
+        raise ValueError(
+            f".xctestrun TestHostPath does not bind PhotosAuthUITests-Runner.app: {test_host_path!r}"
+        )
+    if test_host_path.startswith("__TESTROOT__/"):
+        host_rel = test_host_path[len("__TESTROOT__/"):]
+        resolved_host = _safe_relative_child(products_root, host_rel)
+        if resolved_host != runner_app.resolve():
+            raise ValueError(
+                f".xctestrun TestHostPath mismatch: {resolved_host} != {runner_app.resolve()}"
+            )
+
+    test_bundle_path = str(target_entry.get("TestBundlePath") or "")
+    if test_bundle_path and "PhotosAuthUITests.xctest" not in test_bundle_path:
+        raise ValueError(
+            f".xctestrun TestBundlePath does not bind PhotosAuthUITests.xctest: {test_bundle_path!r}"
+        )
+
+    runner_info_path = runner_app / "Info.plist"
+    try:
+        runner_plist = plistlib.loads(runner_info_path.read_bytes())
+    except Exception as exc:
+        raise ValueError(f"Unreadable Runner Info.plist {runner_info_path}: {exc}") from exc
+    if not isinstance(runner_plist, dict):
+        raise ValueError(f"Runner Info.plist root must be a dict: {runner_info_path}")
+
+    actual_runner_id = str(runner_plist.get("CFBundleIdentifier") or "").strip()
+    if actual_runner_id != expected_runner_bundle_id:
+        raise ValueError(
+            f"Runner CFBundleIdentifier mismatch: {actual_runner_id!r} != {expected_runner_bundle_id!r}"
+        )
+    declared_host_id = str(target_entry.get("TestHostBundleIdentifier") or "").strip()
+    if declared_host_id and declared_host_id != actual_runner_id:
+        raise ValueError(
+            f".xctestrun TestHostBundleIdentifier mismatch: {declared_host_id!r} != {actual_runner_id!r}"
+        )
+    runner_platform = str(runner_plist.get("DTPlatformName") or "").strip()
+    runner_sdk = str(runner_plist.get("DTSDKName") or "").strip()
+    if runner_platform and runner_platform != "iphonesimulator":
+        raise ValueError(
+            f"Runner DTPlatformName must be iphonesimulator, got: {runner_platform!r}"
+        )
+    if runner_sdk and not runner_sdk.startswith("iphonesimulator"):
+        raise ValueError(
+            f"Runner DTSDKName must target iphonesimulator, got: {runner_sdk!r}"
+        )
+
+    xctest_info_path = (
+        runner_app / "PlugIns" / "PhotosAuthUITests.xctest" / "Info.plist"
+    )
+    if not xctest_info_path.is_file():
+        raise FileNotFoundError(
+            f"Missing compiled UI test bundle Info.plist: {xctest_info_path}"
+        )
+    try:
+        xctest_plist = plistlib.loads(xctest_info_path.read_bytes())
+    except Exception as exc:
+        raise ValueError(
+            f"Unreadable PhotosAuthUITests.xctest Info.plist {xctest_info_path}: {exc}"
+        ) from exc
+    if not isinstance(xctest_plist, dict):
+        raise ValueError(
+            f"PhotosAuthUITests.xctest Info.plist root must be a dict: {xctest_info_path}"
+        )
+    actual_test_bundle_id = str(xctest_plist.get("CFBundleIdentifier") or "").strip()
+    if actual_test_bundle_id != expected_test_bundle_id:
+        raise ValueError(
+            f"PhotosAuthUITests.xctest CFBundleIdentifier mismatch: "
+            f"{actual_test_bundle_id!r} != {expected_test_bundle_id!r}"
+        )
+    xctest_platform = str(xctest_plist.get("DTPlatformName") or "").strip()
+    if xctest_platform and xctest_platform != "iphonesimulator":
+        raise ValueError(
+            f"PhotosAuthUITests.xctest DTPlatformName must be iphonesimulator, got: {xctest_platform!r}"
+        )
+    xctest_sdk = str(xctest_plist.get("DTSDKName") or "").strip()
+    if not xctest_sdk.startswith("iphonesimulator"):
+        raise ValueError(
+            f"PhotosAuthUITests.xctest DTSDKName must target iphonesimulator, got: {xctest_sdk!r}"
+        )
+    if expected_sdk_version:
+        expected_sdk_name = f"iphonesimulator{expected_sdk_version}"
+        if xctest_sdk != expected_sdk_name:
+            raise ValueError(
+                f"PhotosAuthUITests.xctest DTSDKName mismatch: "
+                f"{xctest_sdk!r} != {expected_sdk_name!r}"
+            )
+        if expected_sdk_name not in xctestrun.name:
+            raise ValueError(
+                f".xctestrun filename {xctestrun.name!r} does not match expected SDK {expected_sdk_name!r}"
+            )
+    return {
+        "test_bundle_id": actual_test_bundle_id,
+        "runner_bundle_id": actual_runner_id,
+        "sdk_name": xctest_sdk,
+    }
+
+
+def find_prebuilt_auth_uitest(
+    prebuilt_dir: Path,
+    *,
+    expected_bundle_id: Optional[str] = None,
+    expected_sdk_version: Optional[str] = None,
+    require_manifest: bool = True,
+) -> Tuple[Path, Path, Optional[Dict[str, object]]]:
+    """Fail-closed lookup & binding verification of prebuilt PhotosAuthUITests
+    `.xctestrun` + `PhotosAuthUITests-Runner.app` + manifest."""
+    if not prebuilt_dir.is_dir():
+        raise FileNotFoundError(
+            f"Prebuilt PhotosAuthUITests directory not found: {prebuilt_dir}"
+        )
+    search_roots = [
+        prebuilt_dir,
+        prebuilt_dir / "products",
+        prebuilt_dir / "DerivedData" / "Build" / "Products",
+    ]
+    products_root: Optional[Path] = None
+    for root in search_roots:
+        if not root.is_dir():
+            continue
+        if (root / "photos_auth_uitest_manifest.json").is_file() or list(
+            root.glob("*.xctestrun")
+        ):
+            products_root = root
+            break
+    if products_root is None:
+        raise FileNotFoundError(
+            f"No prebuilt PhotosAuthUITests products found under: {prebuilt_dir}"
+        )
+
+    # Reject missing OR ambiguous duplicate `.xctestrun` / `.app` entries.
+    all_xctestruns = sorted(products_root.rglob("*.xctestrun"))
+    if len(all_xctestruns) != 1:
+        raise ValueError(
+            f"Expected exactly 1 .xctestrun under {products_root}, found {len(all_xctestruns)}: "
+            f"{[str(p.relative_to(products_root)) for p in all_xctestruns]}"
+        )
+    xctestrun = all_xctestruns[0]
+
+    all_apps = sorted(p for p in products_root.rglob("*.app") if p.is_dir())
+    if len(all_apps) != 1 or all_apps[0].name != "PhotosAuthUITests-Runner.app":
+        raise ValueError(
+            f"Expected exactly 1 PhotosAuthUITests-Runner.app under {products_root}, found: "
+            f"{[str(p.relative_to(products_root)) for p in all_apps]}"
+        )
+    runner_app = all_apps[0]
+    if not (runner_app / "Info.plist").is_file():
+        raise FileNotFoundError(
+            f"Missing Info.plist inside {runner_app}"
+        )
+
+    manifest_path = products_root / "photos_auth_uitest_manifest.json"
+    manifest: Optional[Dict[str, object]] = None
+    if require_manifest:
+        if not manifest_path.is_file():
+            raise FileNotFoundError(
+                f"Missing required manifest: {manifest_path}"
+            )
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Unreadable manifest {manifest_path}: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Manifest root must be JSON object: {manifest_path}")
+        manifest = loaded
+        if manifest.get("schema_version") != 1:
+            raise ValueError(
+                f"Unsupported manifest schema_version={manifest.get('schema_version')!r}"
+            )
+        if expected_bundle_id and manifest.get("bundle_id") != expected_bundle_id:
+            raise ValueError(
+                f"Manifest bundle_id mismatch: {manifest.get('bundle_id')!r} != {expected_bundle_id!r}"
+            )
+        manifest_sdk = str(manifest.get("sdk_version") or "").strip()
+        if expected_sdk_version and manifest_sdk and manifest_sdk != expected_sdk_version:
+            raise ValueError(
+                f"Manifest sdk_version mismatch: {manifest_sdk!r} != {expected_sdk_version!r}"
+            )
+        manifest_xctestrun = _safe_relative_child(
+            products_root, str(manifest.get("xctestrun_relpath") or "")
+        )
+        manifest_runner = _safe_relative_child(
+            products_root, str(manifest.get("runner_relpath") or "")
+        )
+        if manifest_xctestrun != xctestrun.resolve():
+            raise ValueError(
+                f"Manifest xctestrun_relpath mismatch: {manifest_xctestrun} != {xctestrun.resolve()}"
+            )
+        if manifest_runner != runner_app.resolve():
+            raise ValueError(
+                f"Manifest runner_relpath mismatch: {manifest_runner} != {runner_app.resolve()}"
+            )
+        expected_xct_sha = str(manifest.get("xctestrun_sha256") or "").strip()
+        if not expected_xct_sha:
+            raise ValueError("Manifest missing xctestrun_sha256")
+        actual_xct_sha = _sha256_file(xctestrun)
+        if actual_xct_sha != expected_xct_sha:
+            raise ValueError(
+                f".xctestrun sha256 mismatch: {actual_xct_sha} != {expected_xct_sha}"
+            )
+
+    _verify_xctestrun_and_runner_binding(
+        products_root=products_root,
+        xctestrun=xctestrun,
+        runner_app=runner_app,
+        expected_test_bundle_id=EXPECTED_TEST_BUNDLE_ID,
+        expected_runner_bundle_id=EXPECTED_RUNNER_BUNDLE_ID,
+        expected_sdk_version=expected_sdk_version,
+    )
+    return xctestrun, runner_app, manifest
+
+
+def build_auth_uitest(
+    *,
+    out_dir: Path,
+    bundle_id: str,
+) -> int:
+    """Compile PhotosAuthUITests once via `xcodebuild build-for-testing` and stage
+    the self-contained `products/` directory (`__TESTROOT__`) for Group B reuse."""
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proj_path = write_uitest_project(out_dir, bundle_id)
+    dd_path = out_dir / "DerivedData"
+    t0 = time.monotonic()
+    cmd = build_auth_uitest_build_cmd(proj_path, dd_path)
+    res = _run(cmd, check=False, capture=True)
+    elapsed = time.monotonic() - t0
+    print(
+        f"[PHOTOS_AUTH_PREBUILD] build_for_testing rc={res.returncode} "
+        f"sec={elapsed:.2f}",
+        flush=True,
+    )
+    if res.returncode != 0:
+        tail = "\n".join((res.stdout or "").splitlines()[-60:])
+        print(f"[PHOTOS_AUTH_PREBUILD] xcodebuild_tail:\n{tail}", flush=True)
+        return res.returncode
+
+    sdk_version = _detect_iphonesimulator_sdk_version()
+    src_products = dd_path / "Build" / "Products"
+    xctestrun, runner_app, _ = find_prebuilt_auth_uitest(
+        src_products,
+        expected_sdk_version=sdk_version or None,
+        require_manifest=False,
+    )
+    binding = _verify_xctestrun_and_runner_binding(
+        products_root=src_products,
+        xctestrun=xctestrun,
+        runner_app=runner_app,
+        expected_test_bundle_id=EXPECTED_TEST_BUNDLE_ID,
+        expected_runner_bundle_id=EXPECTED_RUNNER_BUNDLE_ID,
+        expected_sdk_version=sdk_version or None,
+    )
+    staged_products = out_dir / "products"
+    shutil.copytree(src_products, staged_products, symlinks=True)
+    staged_xctestrun, staged_runner, _ = find_prebuilt_auth_uitest(
+        staged_products,
+        expected_sdk_version=sdk_version or None,
+        require_manifest=False,
+    )
+    manifest = {
+        "schema_version": 1,
+        "bundle_id": bundle_id,
+        "test_bundle_id": binding["test_bundle_id"],
+        "runner_bundle_id": binding["runner_bundle_id"],
+        "sdk_name": binding["sdk_name"],
+        "sdk_version": sdk_version,
+        "build_sec": round(elapsed, 2),
+        "xctestrun_relpath": staged_xctestrun.relative_to(staged_products).as_posix(),
+        "xctestrun_sha256": _sha256_file(staged_xctestrun),
+        "runner_relpath": staged_runner.relative_to(staged_products).as_posix(),
+    }
+    (staged_products / "photos_auth_uitest_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
+    )
+    # Self-verify staged manifest before returning success.
+    find_prebuilt_auth_uitest(
+        staged_products,
+        expected_bundle_id=bundle_id,
+        expected_sdk_version=sdk_version or None,
+        require_manifest=True,
+    )
+    print(
+        f"[PHOTOS_AUTH_PREBUILD] staged={staged_products} "
+        f"xctestrun={xctestrun.name} runner={runner_app.name} "
+        f"sdk={binding['sdk_name'] or sdk_version or 'unknown'}",
+        flush=True,
+    )
+    return 0
+
+
 def seed_and_authorize(
     udid: str,
     bundle_id: str,
     fixtures_dir: Path,
     app_path: Optional[Path] = None,
+    prebuilt_uitest_dir: Optional[Path] = None,
+    require_prebuilt_uitest: bool = False,
 ) -> int:
+    if require_prebuilt_uitest and prebuilt_uitest_dir is None:
+        print(
+            "[PHOTOS_AUTH_SETUP] ERROR fail-closed: --require-prebuilt-uitest set "
+            "but --prebuilt-uitest-dir is missing or empty (cold build fallback forbidden)",
+            flush=True,
+        )
+        return 1
+    if prebuilt_uitest_dir is not None:
+        sdk_ver = _detect_iphonesimulator_sdk_version() or None
+        try:
+            find_prebuilt_auth_uitest(
+                prebuilt_uitest_dir,
+                expected_bundle_id=bundle_id,
+                expected_sdk_version=sdk_ver,
+                require_manifest=True,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(
+                f"[PHOTOS_AUTH_SETUP] ERROR fail-closed prebuilt uitest invalid: {exc}",
+                flush=True,
+            )
+            return 1
     print(
         f"[PHOTOS_AUTH_SETUP] udid={udid} bundle_id={bundle_id} fixtures_dir={fixtures_dir}",
         flush=True,
@@ -656,29 +1122,41 @@ def seed_and_authorize(
 
     # 2. Authorize via real PHPhotoLibrary.requestAuthorization(.readWrite) +
     #    official Apple XCUITest tapping SpringBoard's real system dialog.
-    work_dir = Path(tempfile.mkdtemp(prefix="echo_photos_auth_uitest_"))
+    work_dir: Optional[Path] = None
     try:
-        proj_path = write_uitest_project(work_dir, bundle_id)
-        dd_path = work_dir / "DerivedData"
         t_ui = time.monotonic()
-        ui_cmd = [
-            "xcodebuild",
-            "test",
-            "-project",
-            str(proj_path),
-            "-scheme",
-            "PhotosAuthUITests",
-            "-destination",
-            f"id={udid}",
-            "-derivedDataPath",
-            str(dd_path),
-            "-parallel-testing-enabled",
-            "NO",
-            "-only-testing:PhotosAuthUITests/PhotosAuthUITests/testAuthorizePhotosViaSystemDialog",
-            "-collect-test-diagnostics",
-            "never",
-            "CODE_SIGNING_REQUIRED=NO",
-        ]
+        if prebuilt_uitest_dir is not None:
+            try:
+                xctestrun_path, _runner_app, _manifest = find_prebuilt_auth_uitest(
+                    prebuilt_uitest_dir,
+                    expected_bundle_id=bundle_id,
+                    expected_sdk_version=_detect_iphonesimulator_sdk_version() or None,
+                    require_manifest=True,
+                )
+            except (FileNotFoundError, ValueError) as exc:
+                print(
+                    f"[PHOTOS_AUTH_SETUP] ERROR fail-closed prebuilt uitest invalid: {exc}",
+                    flush=True,
+                )
+                return 1
+            print(
+                f"[PHOTOS_AUTH_SETUP] mode=test_without_building xctestrun={xctestrun_path}",
+                flush=True,
+            )
+            ui_cmd = build_auth_uitest_run_cmd(
+                udid=udid,
+                xctestrun_path=xctestrun_path,
+            )
+        else:
+            work_dir = Path(tempfile.mkdtemp(prefix="echo_photos_auth_uitest_"))
+            proj_path = write_uitest_project(work_dir, bundle_id)
+            dd_path = work_dir / "DerivedData"
+            print("[PHOTOS_AUTH_SETUP] mode=cold_build_and_test", flush=True)
+            ui_cmd = build_auth_uitest_run_cmd(
+                udid=udid,
+                proj_path=proj_path,
+                derived_data_path=dd_path,
+            )
         ui_res = _run(ui_cmd, check=False, capture=True)
         ui_out = ui_res.stdout or ""
         print(
@@ -702,8 +1180,10 @@ def seed_and_authorize(
         if ui_res.returncode != 0:
             tail = "\n".join(ui_out.splitlines()[-60:])
             print(f"[PHOTOS_AUTH_SETUP] xcodebuild_tail:\n{tail}", flush=True)
+            return ui_res.returncode
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     # Terminate app cleanly before Flutter drive starts.
     _run(["xcrun", "simctl", "terminate", udid, bundle_id], check=False, capture=True)
@@ -742,23 +1222,47 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_prep.add_argument("--ffmpeg", required=True)
     p_prep.add_argument("--out-dir", required=True)
 
+    p_build = sub.add_parser("build-auth-uitest")
+    p_build.add_argument("--out-dir", required=True)
+    p_build.add_argument("--bundle-id", default="app.echospeak.echoApp")
+
     p_auth = sub.add_parser("seed-and-authorize")
     p_auth.add_argument("--udid", required=True)
     p_auth.add_argument("--bundle-id", default="app.echospeak.echoApp")
     p_auth.add_argument("--fixtures-dir", required=True)
     p_auth.add_argument("--app-path", default="")
+    p_auth.add_argument("--prebuilt-uitest-dir", default=None)
+    p_auth.add_argument("--require-prebuilt-uitest", action="store_true")
 
     args = parser.parse_args(argv)
     if args.cmd == "prepare-fixtures":
         prepare_fixtures(args.ffmpeg, Path(args.out_dir))
         return 0
+    if args.cmd == "build-auth-uitest":
+        return build_auth_uitest(
+            out_dir=Path(args.out_dir),
+            bundle_id=args.bundle_id,
+        )
     if args.cmd == "seed-and-authorize":
         app_path = Path(args.app_path) if args.app_path else None
+        if args.prebuilt_uitest_dir is not None and not args.prebuilt_uitest_dir.strip():
+            print(
+                "[PHOTOS_AUTH_SETUP] ERROR fail-closed: --prebuilt-uitest-dir was passed empty",
+                flush=True,
+            )
+            return 1
+        prebuilt_dir = (
+            Path(args.prebuilt_uitest_dir)
+            if args.prebuilt_uitest_dir is not None
+            else None
+        )
         return seed_and_authorize(
             udid=args.udid,
             bundle_id=args.bundle_id,
             fixtures_dir=Path(args.fixtures_dir),
             app_path=app_path,
+            prebuilt_uitest_dir=prebuilt_dir,
+            require_prebuilt_uitest=bool(args.require_prebuilt_uitest),
         )
     return 2
 
