@@ -198,6 +198,8 @@ final class _TelemetryCoordinator {
   int _wordConfirmedInSentence = 0;
   bool _holdingForNextSentence = false;
   bool _holdTransitionObserved = false;
+  bool _awaitingFinalSummary = false;
+  int _awaitingFinalSummarySinceMs = -1;
   bool _summaryReached = false;
   int _summaryReachedMs = -1;
   bool _finalSummaryDismissedKeyboard = false;
@@ -348,7 +350,25 @@ final class _TelemetryCoordinator {
     if (fieldEl == null) {
       if (_kbOpened && _holdingForNextSentence) {
         unawaited(_finish(false, 'text_field_unmounted_during_720ms_hold'));
-      } else if (_kbOpened && _totalConfirmed > 0 && !summaryMounted) {
+        return;
+      }
+      // On the final word of the final sentence, `hasNextSentence == false`, so
+      // the product intentionally unmounts `TextField` during the 720ms hold
+      // before mounting `dictation_summary_view`. Keep tracking raw metrics
+      // continuously until `dictation_summary_view` actually appears (bounded 5s).
+      final onFinalWordOfLastSentence =
+          _sentenceIndex == _sentences.length - 1 &&
+              _wordConfirmedInSentence == _sentences[_sentenceIndex].words.length - 1;
+      if (_kbOpened && onFinalWordOfLastSentence && !summaryMounted) {
+        if (!_awaitingFinalSummary) {
+          _awaitingFinalSummary = true;
+          _awaitingFinalSummarySinceMs = elapsedMs;
+        } else if ((elapsedMs - _awaitingFinalSummarySinceMs) > 5000) {
+          unawaited(_finish(false, 'zen_exited_without_summary_view'));
+        }
+        return;
+      }
+      if (_kbOpened && _totalConfirmed > 0 && !summaryMounted) {
         // Exited Zen mode early without reaching real Summary.
         unawaited(_finish(false, 'zen_exited_without_summary_view'));
       }
@@ -423,6 +443,9 @@ final class _TelemetryCoordinator {
         _wordConfirmedInSentence = 0;
         _lastActiveIndex = 0;
         _lastSeenText = '';
+        // Re-baseline pill Y for the new sentence's own line-count height so
+        // maxPillDrift measures keyboard-bounce jitter, not 12w->4w recentering.
+        _basePillY = _readPillY();
         // ignore: avoid_print
         print(
           '[E357_SENTENCE] transitioned=true sentenceIndex=$_sentenceIndex '
