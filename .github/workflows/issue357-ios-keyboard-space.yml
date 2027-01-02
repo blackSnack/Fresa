@@ -1,0 +1,250 @@
+name: Issue 357 Real Keyboard Space iOS E2E
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'packages/feature_dictation/lib/src/ui/dictation_view.dart'
+      - 'apps/echo_app/integration_test/issue357_ios_keyboard_space_e2e_test.dart'
+      - 'tool/rehearsal/ios_uitest_issue357/**'
+      - '.github/workflows/issue357-ios-keyboard-space.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue357-ios-kb-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  issue357-ios-keyboard:
+    name: issue357-ios-arm64 (iphone)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Verify native macOS ARM64 host & record provenance
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${HEAD_SHA:0:7}"
+          OUT_DIR="$GITHUB_WORKSPACE/dist/issue357_iphone"
+          SYNC_DIR="/tmp/echo357_os_sync"
+          rm -rf "$SYNC_DIR"
+          mkdir -p "$OUT_DIR" "$SYNC_DIR"
+          HOST_ARCH="$(uname -m)"
+          TRANSLATED="$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+          {
+            echo "host_arch=$HOST_ARCH"
+            echo "sysctl_proc_translated=$TRANSLATED"
+            echo "head_sha=$HEAD_SHA"
+            echo "merge_sha=$MERGE_SHA"
+            echo "run_id=$RUN_ID"
+            echo "run_attempt=$RUN_ATTEMPT"
+            sw_vers || true
+            xcodebuild -version || true
+          } 2>&1 | tee "$OUT_DIR/host_provenance.log"
+          if [ "$HOST_ARCH" != "arm64" ] || [ "$TRANSLATED" = "1" ]; then
+            echo "::error::Expected native arm64 macos-15 runner, got arch=$HOST_ARCH translated=$TRANSLATED" >&2
+            exit 1
+          fi
+          NONCE="e357-${SHORT_SHA}-${RUN_ID}-a${RUN_ATTEMPT}"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+          echo "SYNC_DIR=$SYNC_DIR" >> "$GITHUB_ENV"
+          echo "E357_NONCE=$NONCE" >> "$GITHUB_ENV"
+
+      - name: Bootstrap workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter precache --universal
+          flutter pub get
+
+      - name: Build standalone #357 Runner.app, AOT driver, and XCUITest bundle
+        timeout-minutes: 15
+        working-directory: apps/echo_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          STATE_DIR="$RUNNER_TEMP/issue357_build_state"
+          UITEST_DIR="$RUNNER_TEMP/issue357_uitest"
+          mkdir -p "$UITEST_DIR"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "build-only"
+          ci_e2e_run_bounded 720 15 "issue357_ios_sim_build" \
+            --pid-file "$STATE_DIR/build.pid" \
+            --summary-json "$OUT_DIR/build_timeout_summary.json" \
+            -- flutter build ios --simulator --debug --no-pub \
+              --target=integration_test/issue357_ios_keyboard_space_e2e_test.dart \
+              --dart-define="E357_NONCE=$E357_NONCE" \
+              --dart-define="E357_OUT_DIR=$SYNC_DIR" \
+            2>&1 | tee "$OUT_DIR/build.log"
+          APP_DIR="build/ios/iphonesimulator/Runner.app"
+          test -f "$APP_DIR/Info.plist"
+
+          python3 "$GITHUB_WORKSPACE/tool/rehearsal/ios_uitest_issue357/build_issue357_uitest_proj.py" "$UITEST_DIR"
+          cp "$GITHUB_WORKSPACE/tool/rehearsal/ios_uitest_issue357/Issue357KeyboardUITests.swift" \
+            "$UITEST_DIR/Issue357KeyboardUITests/Issue357KeyboardUITests.swift"
+          echo "UITEST_DIR=$UITEST_DIR" >> "$GITHUB_ENV"
+
+      - name: Boot SDK-matched iPhone Simulator, prebuild XCUITest, run paired test & verify evidence
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$GITHUB_WORKSPACE/tool/ci/ios_e2e_harness.sh"
+          defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
+
+          SIM_INFO="$(python3 - <<'PY'
+          import json, re, subprocess
+          sdk_raw = subprocess.check_output(
+              ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"],
+              text=True,
+          ).strip()
+          m = re.search(r"(\d+)\.(\d+)", sdk_raw)
+          sdk_ver = (int(m.group(1)), int(m.group(2))) if m else None
+          payload = json.loads(
+              subprocess.check_output(
+                  ["xcrun", "simctl", "list", "devices", "available", "--json"],
+                  text=True,
+              )
+          )
+          cands = []
+          for rt, devs in (payload.get("devices") or {}).items():
+              if "iOS" not in rt or not isinstance(devs, list):
+                  continue
+              nums = [int(n) for n in re.findall(r"(\d+)", rt)]
+              if not nums:
+                  continue
+              rt_ver = (nums[0], nums[1] if len(nums) > 1 else 0)
+              for d in devs:
+                  if not isinstance(d, dict) or not d.get("isAvailable") or not d.get("udid"):
+                      continue
+                  name = str(d.get("name", ""))
+                  if "iPhone" not in name:
+                      continue
+                  booted = d.get("state") == "Booted"
+                  if sdk_ver is not None:
+                      if rt_ver == sdk_ver:
+                          tier, vkey = (4 if booted else 3), (0, 0)
+                      elif rt_ver[0] == sdk_ver[0]:
+                          tier, vkey = (2 if booted else 1), (abs(rt_ver[1] - sdk_ver[1]), -rt_ver[1])
+                      else:
+                          tier, vkey = 0, rt_ver
+                  else:
+                      tier, vkey = (2 if booted else 1), rt_ver
+                  mrank = 0 if name == "iPhone 16" else (1 if name == "iPhone 16e" else (2 if "iPhone 15" in name else 5))
+                  cands.append(((-tier, vkey, mrank, name, d["udid"]), d["udid"], name, f"{rt_ver[0]}.{rt_ver[1]}"))
+          if not cands:
+              raise SystemExit(f"No available iPhone simulator found (sdk={sdk_raw})")
+          cands.sort(key=lambda x: x[0])
+          _, udid, name, rt_str = cands[0]
+          print(json.dumps({"udid": udid, "name": name, "runtime": rt_str, "sdk": sdk_raw}))
+          PY
+          )"
+          echo "Selected simulator: $SIM_INFO" | tee -a "$OUT_DIR/host_provenance.log"
+          SIM_UDID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["udid"])' "$SIM_INFO")"
+
+          # Pre-build XCUITest BEFORE launching the Flutter telemetry host so we
+          # never burn the host readiness timeout waiting on Xcode compile.
+          xcodebuild build-for-testing \
+            -project "$UITEST_DIR/Issue357KeyboardUITests.xcodeproj" \
+            -scheme Issue357KeyboardUITests \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/issue357_dd" \
+            2>&1 | tee "$OUT_DIR/uitest_build.log"
+          XCTESTRUN="$(find "$RUNNER_TEMP/issue357_dd/Build/Products" -name '*.xctestrun' | head -n 1)"
+          test -f "$XCTESTRUN"
+
+          STATE_DIR="$RUNNER_TEMP/issue357_sim_state"
+          ci_e2e_init "$STATE_DIR" "$OUT_DIR" "$SIM_UDID"
+          ci_e2e_run_bounded 60 10 "simctl_boot" -- xcrun simctl boot "$SIM_UDID" || true
+          open -a Simulator --args -CurrentDeviceUDID "$SIM_UDID" || true
+          ci_e2e_run_bounded 300 10 "simctl_bootstatus" -- \
+            xcrun simctl bootstatus "$SIM_UDID" -b >"$OUT_DIR/bootstatus.log" 2>&1
+          ci_e2e_run_bounded 240 10 "simctl_install" -- \
+            xcrun simctl install "$SIM_UDID" "$GITHUB_WORKSPACE/apps/echo_app/build/ios/iphonesimulator/Runner.app" \
+            >"$OUT_DIR/install.log" 2>&1
+
+          # Launch real Flutter runApp() host directly (no IntegrationTestWidgetsFlutterBinding)
+          # so iOS AccessibilityBridge, real OS touches, and UIKit software keyboard work natively.
+          xcrun simctl launch "$SIM_UDID" app.echospeak.echoApp >"$OUT_DIR/host_launch.log" 2>&1
+
+          READY_FILE="$SYNC_DIR/issue357_ready.json"
+          UITEST_RC=0
+          TEST_RUNNER_E357_NONCE="$E357_NONCE" \
+          TEST_RUNNER_E357_OUT_DIR="$SYNC_DIR" \
+          TEST_RUNNER_E357_READY_FILE="$READY_FILE" \
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -only-testing:Issue357KeyboardUITests/Issue357KeyboardUITests/testRealSoftwareKeyboardSpaceContinuity \
+            >"$OUT_DIR/uitest_run.log" 2>&1 || UITEST_RC=$?
+
+          # Wait briefly (bounded 15s) for Dart coordinator to flush final atomic summary JSON.
+          DART_RESULT="$SYNC_DIR/issue357_dart_result.json"
+          for _ in $(seq 1 30); do
+            if [ -f "$DART_RESULT" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+          cp -R "$SYNC_DIR/." "$OUT_DIR/" || true
+
+          if [ "$UITEST_RC" -ne 0 ]; then
+            echo "::error::Issue #357 real XCUITest failed (uitest_rc=$UITEST_RC)" >&2
+            exit 1
+          fi
+
+          python3 - "$OUT_DIR" "$E357_NONCE" <<'PY'
+          import hashlib, json, pathlib, sys
+          out_dir = pathlib.Path(sys.argv[1])
+          nonce = sys.argv[2]
+          kb = json.loads((out_dir / "issue357_kb_trace.json").read_text(encoding="utf-8"))
+          dart = json.loads((out_dir / "issue357_dart_result.json").read_text(encoding="utf-8"))
+          assert kb["nonce"] == nonce and kb["status"] == "PASS", kb
+          assert kb["confirmedWordSteps"] == 16 and kb["keyboardDropCount"] == 0, kb
+          assert kb["wrongCharAndBackspaceOk"] is True, kb
+          assert kb["crossSentenceHoldOk"] is True, kb
+          assert kb["finalSummaryKeyboardHidden"] is True, kb
+          assert dart["nonce"] == nonce and dart["status"] == "PASS", dart
+          assert dart["totalConfirmedWords"] == 16, dart
+          assert dart["holdTransitionObserved"] is True, dart
+          assert dart["summaryReached"] is True and dart["finalSummaryDismissedKeyboard"] is True, dart
+          assert dart["firstKbOpenMs"] >= 0 and dart["minInsetAfterOpen"] > 100, dart
+          assert dart["transientDropCount"] == 0, dart
+          assert dart["maxPillDrift"] < 2.0, dart
+          assert dart["sawWrongInput"] is True and dart["sawBackspaceRevert"] is True, dart
+          shots = {}
+          for name in ("01_initial_kb.png", "02_mid_words.png", "03_after_s1_transition.png", "04_summary_dismissed.png"):
+              p = out_dir / name
+              assert p.is_file(), f"missing screenshot {p}"
+              raw = p.read_bytes()
+              assert raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) > 4096, f"invalid PNG {p}"
+              shots[name] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+          print(json.dumps({"status": "PASS", "nonce": nonce, "screenshots": shots, "sawComposing": dart.get("sawComposing")}, indent=2))
+          PY
+
+      - name: Upload Issue #357 ARM64 evidence (immutable attempt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: echo-issue357-ios-arm64-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}
+          path: dist/issue357_iphone/
+          if-no-files-found: warn
+          retention-days: 14
