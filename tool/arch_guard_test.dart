@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 import 'ast_arch_guard.dart';
 import 'check_architecture.dart';
@@ -2659,6 +2661,104 @@ Object buildBar() {
       expect(
         err.toString(),
         contains('[gesture-detector-empty-callback-semantics]'),
+      );
+    });
+  });
+
+  group('Flutter testWidgets 30s defaultTestTimeout invariant (#306)', () {
+    List<String> findTimeoutConfigViolations(Directory root) {
+      final violations = <String>[];
+      final dartTestFile = File(p.join(root.path, 'dart_test.yaml'));
+      if (!dartTestFile.existsSync()) {
+        violations.add('missing root dart_test.yaml');
+      } else {
+        final cfg = loadYaml(dartTestFile.readAsStringSync());
+        if (cfg is! YamlMap ||
+            cfg['timeout'] != '30s' ||
+            cfg['reporter'] != 'expanded') {
+          violations.add(
+            'dart_test.yaml must set timeout: 30s and reporter: expanded',
+          );
+        }
+      }
+
+      final rootPubspec =
+          loadYaml(File(p.join(root.path, 'pubspec.yaml')).readAsStringSync())
+              as YamlMap;
+      final workspace = (rootPubspec['workspace'] as YamlList).cast<String>();
+      for (final relPath in workspace) {
+        final pubspecFile = File(p.join(root.path, relPath, 'pubspec.yaml'));
+        final testDir = Directory(p.join(root.path, relPath, 'test'));
+        if (!pubspecFile.existsSync() || !testDir.existsSync()) continue;
+
+        final pubspec = loadYaml(pubspecFile.readAsStringSync()) as YamlMap;
+        final deps = pubspec['dependencies'];
+        final devDeps = pubspec['dev_dependencies'];
+        final usesFlutter = (deps is YamlMap && deps.containsKey('flutter')) ||
+            (devDeps is YamlMap && devDeps.containsKey('flutter_test'));
+        if (!usesFlutter) continue;
+
+        final configFile =
+            File(p.join(testDir.path, 'flutter_test_config.dart'));
+        if (!configFile.existsSync()) {
+          violations.add('$relPath: missing test/flutter_test_config.dart');
+          continue;
+        }
+        final src = configFile.readAsStringSync();
+        if (!src.contains('Future<void> testExecutable(') ||
+            !src.contains('AutomatedTestWidgetsFlutterBinding') ||
+            !src.contains(
+              'defaultTestTimeout = const Timeout(Duration(seconds: 30));',
+            )) {
+          violations.add(
+            '$relPath: test/flutter_test_config.dart must set '
+            'AutomatedTestWidgetsFlutterBinding.defaultTestTimeout to 30s',
+          );
+        }
+      }
+      return violations;
+    }
+
+    test('real workspace enforces 30s dart_test.yaml and testWidgets timeout across all Flutter packages', () {
+      final violations = findTimeoutConfigViolations(Directory.current);
+      expect(violations, isEmpty, reason: violations.join('\n'));
+    });
+
+    test('negative fixture rejects a new Flutter package missing test/flutter_test_config.dart', () async {
+      final tempRoot =
+          await Directory.systemTemp.createTemp('echo_timeout_guard_neg_');
+      addTearDown(() async {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      });
+      _writeFile(
+        tempRoot,
+        'dart_test.yaml',
+        'timeout: 30s\nreporter: expanded\n',
+      );
+      _writeFile(
+        tempRoot,
+        'pubspec.yaml',
+        'name: ws\nworkspace:\n  - packages/new_flutter_pkg\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/new_flutter_pkg/pubspec.yaml',
+        'name: new_flutter_pkg\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n',
+      );
+      _writeFile(
+        tempRoot,
+        'packages/new_flutter_pkg/test/sample_test.dart',
+        'void main() {}\n',
+      );
+
+      final violations = findTimeoutConfigViolations(tempRoot);
+      expect(
+        violations,
+        equals(<String>[
+          'packages/new_flutter_pkg: missing test/flutter_test_config.dart',
+        ]),
       );
     });
   });

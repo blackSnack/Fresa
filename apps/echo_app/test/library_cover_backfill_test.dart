@@ -40,6 +40,19 @@ final class _FakeProbe implements MediaMetadataProbe {
 }
 
 void main() {
+  // This suite runs an in-process 127.0.0.1 LocalVfsStreamProxy and uses real
+  // loopback HttpClient requests. Restore unmocked HttpOverrides for this file
+  // because test/flutter_test_config.dart initializes TestWidgetsFlutterBinding
+  // to enforce the 30s defaultTestTimeout (#306).
+  late HttpOverrides? previousHttpOverrides;
+  setUpAll(() {
+    previousHttpOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+  });
+  tearDownAll(() {
+    HttpOverrides.global = previousHttpOverrides;
+  });
+
   late Directory tempDir;
   late SqliteStorageBundle bundle;
   late EchoLogger logger;
