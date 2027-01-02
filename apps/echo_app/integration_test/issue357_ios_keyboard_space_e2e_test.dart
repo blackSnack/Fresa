@@ -220,9 +220,11 @@ final class _TelemetryCoordinator {
       null;
 
   /// Raw inset drop tracking stays active continuously from first keyboard open
-  /// until the REAL `dictation_summary_view` widget is mounted.
+  /// through Sentence 1 (all 12 words + 720ms hold + async SQLite commit) and
+  /// Sentence 2 words 0..2; it stops only once final-word dismissal begins on
+  /// the last sentence (`_awaitingFinalSummary`) or `dictation_summary_view` mounts.
   void _recordInset(double rawInset, int tMs, {required String source}) {
-    if (_finished || _summaryReached) return;
+    if (_finished || _summaryReached || _awaitingFinalSummary) return;
     if (!_kbOpened) {
       if (rawInset > 100) {
         _kbOpened = true;
@@ -443,9 +445,9 @@ final class _TelemetryCoordinator {
         _wordConfirmedInSentence = 0;
         _lastActiveIndex = 0;
         _lastSeenText = '';
-        // Re-baseline pill Y for the new sentence's own line-count height so
-        // maxPillDrift measures keyboard-bounce jitter, not 12w->4w recentering.
-        _basePillY = _readPillY();
+        // Clear pill baseline so the next post-layout tick captures Sentence 2's
+        // settled 2-line height rather than Sentence 1's 4-line height.
+        _basePillY = null;
         // ignore: avoid_print
         print(
           '[E357_SENTENCE] transitioned=true sentenceIndex=$_sentenceIndex '
