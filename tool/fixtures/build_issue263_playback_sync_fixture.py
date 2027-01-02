@@ -79,20 +79,27 @@ def _sha256(path: Path) -> str:
 
 def detect_tts_backend() -> Tuple[str, List[str]]:
     sys_name = platform.system().lower()
-    if sys_name == "windows" and (shutil.which("powershell") or shutil.which("pwsh")):
+    if sys_name == "windows":
+        # Prefer Windows PowerShell 5.1 (`powershell.exe`) because
+        # System.Speech is a .NET Framework assembly unavailable in pwsh 7+.
         ps = shutil.which("powershell") or shutil.which("pwsh")
-        assert ps is not None
-        probe = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "$s.GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name }; "
-            "$s.Dispose()"
-        )
-        out = subprocess.check_output([ps, "-NoProfile", "-Command", probe], text=True)
-        voices = [ln.strip() for ln in out.splitlines() if ln.strip()]
-        en = [v for v in voices if any(k in v for k in ("Zira", "David", "Mark", "English"))]
-        if en or voices:
-            return "windows_sapi", (en if en else voices)
+        if ps is not None:
+            probe = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.GetInstalledVoices() | Where-Object { $_.Enabled } | "
+                "ForEach-Object { $_.VoiceInfo.Name }; "
+                "$s.Dispose()"
+            )
+            out = subprocess.check_output([ps, "-NoProfile", "-Command", probe], text=True)
+            voices = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            en = [v for v in voices if any(k in v for k in ("Zira", "David", "Mark", "Hazel", "George", "English"))]
+            if en or voices:
+                return "windows_sapi", (en if en else voices)
+            raise RuntimeError(
+                "Windows SAPI (System.Speech) reported 0 enabled voices; "
+                "refusing to substitute fake tones for real speech."
+            )
     if sys_name == "darwin" and shutil.which("say"):
         out = subprocess.check_output(["say", "-v", "?"], text=True, stderr=subprocess.DEVNULL)
         voices = []
@@ -193,9 +200,13 @@ def load_and_trim_wav(path: Path, peak_target: float = 0.78) -> List[float]:
             break
     trimmed = samples[first_frame:last_frame]
     peak = max((abs(x) for x in trimmed), default=0.0)
-    if peak > 1e-5:
-        gain = peak_target / peak
-        trimmed = [x * gain for x in trimmed]
+    if peak < 0.015 or len(trimmed) < (SAMPLE_RATE // 2):
+        raise RuntimeError(
+            f"TTS utterance {path.name} failed acoustic sanity check "
+            f"(peak={peak:.5f}, samples={len(trimmed)})"
+        )
+    gain = peak_target / peak
+    trimmed = [x * gain for x in trimmed]
     return trimmed
 
 
@@ -506,13 +517,16 @@ def main() -> int:
         ])
 
     def entry(p: Path, dur_ms: int, cues: List[Dict[str, Any]], extra: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        info = ffprobe_info(p)
+        audio_streams = [s for s in info["streams"] if s.get("codec_type") == "audio"]
         d: Dict[str, Any] = {
             "path": str(p),
             "fileSizeBytes": p.stat().st_size,
             "sha256": _sha256(p),
             "durationMs": dur_ms,
+            "audioStreamCount": len(audio_streams),
             "cues": cues,
-            "ffprobe": ffprobe_info(p),
+            "ffprobe": info,
         }
         if extra:
             d.update(extra)
@@ -521,6 +535,7 @@ def main() -> int:
     manifest: Dict[str, Any] = {
         "schema_version": 1,
         "ttsBackend": backend,
+        "installedVoices": voices,
         "voices": [v1, v2],
         "f1": entry(f1_mkv, short_dur_ms, f1_cues),
         "f2a": entry(f2a_mkv, short_dur_ms, f1_cues, {"ptsOffsetMs": 2500}),
@@ -536,9 +551,17 @@ def main() -> int:
         "f4c": entry(f4c_mkv, sparse_dur_ms, f4_cues),
         "f2e": entry(f2e_mp4, sparse_dur_ms + 1800, f4_cues, {"elstOffsetMs": 1779}),
     }
+    for dual_key in ("f1", "f2a", "f2b", "f2c", "f2f", "f3", "f4a", "f4b", "f4c", "f2e"):
+        if manifest[dual_key]["audioStreamCount"] != 2:
+            raise RuntimeError(
+                f"Expected 2 audio streams in {dual_key}, found {manifest[dual_key]['audioStreamCount']}"
+            )
+    f5_audio = [s for s in manifest["f5_ac3_51"]["ffprobe"]["streams"] if s.get("codec_type") == "audio"]
+    if not f5_audio or f5_audio[0].get("codec_name") != "ac3" or f5_audio[0].get("channels") != 6:
+        raise RuntimeError(f"Expected 6-ch AC-3 stream in f5_ac3_51, got {f5_audio}")
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Built #263 playback-sync fixtures -> {manifest_path}")
+    print(f"Built #263 playback-sync fixtures -> {manifest_path} (tts={backend}, voices={voices})")
     for k in ("f1", "f2a", "f2b", "f2c", "f2d", "f2f", "f3", "f5_ac3_51", "edge_audio_only", "f4a", "f4b", "f4c", "f2e"):
         it = manifest[k]
         st = ",".join(f"{s['codec_type']}:{s['start_time']}" for s in it["ffprobe"]["streams"])

@@ -663,11 +663,22 @@ void main() {
       final st1 = container1.read(intensivePlayerControllerProvider(req1));
       final ctrl1 =
           container1.read(intensivePlayerControllerProvider(req1).notifier);
+      final probedTrackCount1 = st1.audioTrackState!.tracks.length;
       final track1Id = st1.audioTrackState!.tracks[0].id;
       final track2Id = st1.audioTrackState!.tracks[1].id;
       expect((await ctrl1.audioTrackController.selectTrack(track1Id)).isOk,
           isTrue);
       await _pumpReal(tester, rounds: 4);
+
+      final continuousSummary = <String, Map<String, Object?>>{};
+      final negativeSummary = <String, Object?>{};
+      final audioDelaySummary = <String, Map<String, Object?>>{};
+      final containerMatrixSummary = <String, Map<String, Object?>>{};
+      final seekModesSummary = <String, Object?>{};
+      final clipSummary = <String, Object?>{
+        'scope': 'duration_bytes_only_not_audio_content_oracle',
+      };
+      final sparseSummary = <String, Map<String, Object?>>{};
 
       // Align #1 and verify CONTINUOUS PLAYBACK UI flip + live audio-pts onset
       // at start/mid/end!
@@ -706,6 +717,17 @@ void main() {
           lessThanOrEqualTo(260),
           reason: 'F1_align1 cue#${idx + 1} cueStart vs live audio onset ${m.cueStartVsOnsetDeltaMs}ms > 260ms',
         );
+        continuousSummary['cue${idx + 1}'] = <String, Object?>{
+          if (idx > 0) 'preMatchedBeforeFlip': m.preMatchedBeforeFlip,
+          if (idx > 0) 'uiFlipped': m.uiFlipped,
+          if (idx > 0) 'flipDeltaMs': m.flipDeltaMs,
+          'onsetReached': m.onsetReached,
+          'onsetTextMatched': m.onsetTextMatched,
+          'liveTimePosMs': m.onsetTimePosMs,
+          'pbTimeMs': m.onsetPlaybackTimeMs ?? -1,
+          'aPtsMs': m.onsetAudioPtsMs ?? -1,
+          'cueStartVsLiveMs': m.cueStartVsOnsetDeltaMs,
+        };
       }
 
       // POSITIVE (+900ms late) AND NEGATIVE (-900ms early) MISMATCH DETECTION!
@@ -771,11 +793,23 @@ void main() {
               reason: 'Must detect +900ms late UI text flip');
           expect(det.cueStartVsOnsetDeltaMs, greaterThanOrEqualTo(650),
               reason: 'Must detect +900ms late cueStart vs live audio onset');
+          negativeSummary['mismatchLate900'] = <String, Object?>{
+            'preMatchedBeforeFlip': det.preMatchedBeforeFlip,
+            'uiFlipped': det.uiFlipped,
+            'flipDeltaMs': det.flipDeltaMs,
+            'cueStartVsLiveMs': det.cueStartVsOnsetDeltaMs,
+          };
         } else {
           expect(det.flipDeltaMs!, lessThanOrEqualTo(-600),
               reason: 'Must detect -900ms early UI text flip');
           expect(det.cueStartVsOnsetDeltaMs, lessThanOrEqualTo(-650),
               reason: 'Must detect -900ms early cueStart vs live audio onset');
+          negativeSummary['mismatchEarly900'] = <String, Object?>{
+            'preMatchedBeforeFlip': det.preMatchedBeforeFlip,
+            'uiFlipped': det.uiFlipped,
+            'flipDeltaMs': det.flipDeltaMs,
+            'cueStartVsLiveMs': det.cueStartVsOnsetDeltaMs,
+          };
         }
       }
       // Restore aligned offset and run Align #2 (idempotency!).
@@ -840,6 +874,8 @@ void main() {
       final trackAfterWrong =
           (await subRepo.loadAlignedTrack(mediaId1)).valueOrNull!;
       expect(trackAfterWrong.primaryOffsetMs, equals(trackAfter1.primaryOffsetMs));
+      negativeSummary['wrongTrack2Rejected'] =
+          trackAfterWrong.primaryOffsetMs == trackAfter1.primaryOffsetMs;
 
       // Positive (+1200ms) & negative (-800ms) audioTrackConfig.delayMs with
       // continuous playback UI flip + live audio-pts onset verification!
@@ -875,6 +911,15 @@ void main() {
         expect(m.onsetReached, isTrue);
         expect(m.onsetTextMatched, isTrue);
         expect(m.cueStartVsOnsetDeltaMs.abs(), lessThanOrEqualTo(260));
+        audioDelaySummary[dMs > 0 ? 'plus$dMs' : 'minus${dMs.abs()}'] =
+            <String, Object?>{
+          'preMatchedBeforeFlip': m.preMatchedBeforeFlip,
+          'uiFlipped': m.uiFlipped,
+          'flipDeltaMs': m.flipDeltaMs,
+          'liveTimePosMs': m.onsetTimePosMs,
+          'aPtsMs': m.onsetAudioPtsMs ?? -1,
+          'cueStartVsLiveMs': m.cueStartVsOnsetDeltaMs,
+        };
       }
 
       // =======================================================================
@@ -1022,6 +1067,10 @@ void main() {
         );
         expect(err0.abs(), lessThanOrEqualTo(150),
             reason: '${item.name} err0=$err0');
+        containerMatrixSummary[item.name] = <String, Object?>{
+          'err0Ms': err0,
+          'reliable': alignRes.isReliable,
+        };
       }
 
       // Coarse vs Exact seek check on F2b at 10s..25s
@@ -1051,9 +1100,16 @@ void main() {
         print('[SYNC263_SEEK] F2b coarse=$coarse actualStartMs=$actual bytes=$bytes');
         expect(bytes, greaterThan(16000 * 2 * 14));
         expect((actual - 10000).abs(), lessThanOrEqualTo(coarse ? 2000 : 100));
+        if (coarse) {
+          seekModesSummary['coarseTrueActualStartMs'] = actual;
+          seekModesSummary['coarseTrueBytes'] = bytes;
+        } else {
+          seekModesSummary['coarseFalseActualStartMs'] = actual;
+          seekModesSummary['coarseFalseBytes'] = bytes;
+        }
       }
 
-      // In-flight cancel & loopback HTTP Range rebind retry audit
+      // Pre-cancel + REAL native in-flight cancel (triggered on first HTTP Range request)
       final cancelToken = CancelToken();
       cancelToken.cancel('pre-cancel');
       final cancelledRes = await extractor1.extractSpeechEnvelope(
@@ -1062,12 +1118,26 @@ void main() {
       );
       expect(cancelledRes.isErr, isTrue);
       expect(cancelledRes.errorOrNull!.code, EchoErrorCode.cancelled);
+      negativeSummary['preCancelRejected'] =
+          cancelledRes.isErr && cancelledRes.errorOrNull!.code == EchoErrorCode.cancelled;
 
-      // Loopback HTTP Range rebind retry (explicitly HTTP Range, NOT SMB!)
+      // Loopback HTTP Range server (explicitly HTTP Range, NOT SMB!)
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       final f1Bytes = File(f1Path).readAsBytesSync();
+      final inFlightToken = CancelToken();
+      var inFlightCancelledTriggered = false;
       server.listen((req) async {
+        if (req.uri.path.contains('/cancel-inflight/')) {
+          if (!inFlightCancelledTriggered) {
+            inFlightCancelledTriggered = true;
+            inFlightToken.cancel('real-native-inflight-http-cancel');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await req.response.close();
+          return;
+        }
         req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         final range = req.headers.value(HttpHeaders.rangeHeader);
         var s = 0;
@@ -1088,6 +1158,24 @@ void main() {
         req.response.add(f1Bytes.sublist(s, e + 1));
         await req.response.close();
       });
+
+      final inFlightExt = PlatformAudioEnvelopeExtractor(
+        cacheDirectory:
+            Directory('${cacheRoot.path}${Platform.pathSeparator}inflight_cancel'),
+      );
+      final inFlightRes = await inFlightExt.extractSpeechEnvelope(
+        sourceUri: 'http://127.0.0.1:${server.port}/cancel-inflight/f1.mkv',
+        audioTrackId: '1',
+        cancelToken: inFlightToken,
+      );
+      expect(inFlightCancelledTriggered, isTrue,
+          reason: 'libmpv never reached HTTP Range endpoint before cancel');
+      expect(inFlightRes.isErr, isTrue);
+      expect(inFlightRes.errorOrNull!.code, EchoErrorCode.cancelled);
+      negativeSummary['inFlightCancelRejected'] = inFlightCancelledTriggered &&
+          inFlightRes.isErr &&
+          inFlightRes.errorOrNull!.code == EchoErrorCode.cancelled;
+
       var rebindCalls = 0;
       final liveUrl = 'http://127.0.0.1:${server.port}/tok/1/f1.mkv';
       const deadUrl = 'http://127.0.0.1:1/tok/1/f1.mkv';
@@ -1109,9 +1197,12 @@ void main() {
       expect(rebindRes.isOk, isTrue,
           reason: 'HTTP loopback rebind retry failed: ${rebindRes.errorOrNull?.message}');
       expect(rebindCalls, 1);
+      negativeSummary['httpRangeRebindRecovered'] = rebindRes.isOk && rebindCalls == 1;
+      negativeSummary['httpRangeLoopbackNotSmb'] = true;
 
       // =======================================================================
-      // 4. #131/#356 CLIP EXTRACTION REGRESSION AUDIT (GAIN + LEADING SILENCE)
+      // 4. #131/#356 CLIP EXTRACTION REGRESSION AUDIT (DURATION/BYTES ONLY;
+      //    DOES NOT REPLACE #356 AUDIO CONTENT ORACLE)
       // =======================================================================
       final clipExtractor = PlatformAudioExtractor(
         tempDirectory:
@@ -1148,6 +1239,11 @@ void main() {
           'durMs=${clip.durationMs} expectedDurMs=$expectedDur',
         );
         expect((clip.durationMs - expectedDur).abs(), lessThanOrEqualTo(250));
+        clipSummary[clipCase.label] = <String, Object?>{
+          'bytes': clip.m4aBytes.length,
+          'durMs': clip.durationMs,
+          'expectedDurMs': expectedDur,
+        };
       }
 
       // =======================================================================
@@ -1181,8 +1277,8 @@ void main() {
       );
       expect(ac3ErrMs, lessThanOrEqualTo(150));
 
-      // Also compare against ffmpeg/baseline decoded PCM (without ad-lavc-downmix)
-      // if ffmpeg is on PATH so VAD span parity is directly measured!
+      // Compare against ffmpeg swresample baseline (without ad-lavc-downmix)
+      // so VAD span & offset parity is directly measured (fail closed if ffmpeg missing).
       final basePcm = File('${tempRoot.path}${Platform.pathSeparator}f5_base_swr.pcm');
       final ffRes = await Process.run('ffmpeg', <String>[
         '-y', '-hide_banner', '-loglevel', 'error',
@@ -1190,32 +1286,31 @@ void main() {
         '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 's16le',
         basePcm.path,
       ]);
-      if (ffRes.exitCode == 0 && basePcm.existsSync()) {
-        final modelFile = await ensureSileroVadModelFile(
-          modelCacheDir:
-              Directory('${cacheRoot.path}${Platform.pathSeparator}f5_ac3'),
-        );
-        final baseEnv = await runSileroVadOnPcm16File(
-          pcmPath: basePcm.path,
-          modelPath: modelFile.path,
-          isWindows: Platform.isWindows,
-        );
-        final baseAlign = AudioSubtitleAligner.alignTimeline(
-          envelope: baseEnv,
-          cues: _toParsedCues(f1Cues, shiftMs: 2400),
-        );
-        // ignore: avoid_print
-        print(
-          '[SYNC263_AC3_51_PARITY] lavcDownmix(spans=${ac3EnvRes.valueOrNull!.speechSpans.length}, '
-          'offset=${ac3Align.globalOffsetMs}ms) vs swrBaseline(spans=${baseEnv.speechSpans.length}, '
-          'offset=${baseAlign.globalOffsetMs}ms) '
-          'offsetDiff=${(ac3Align.globalOffsetMs - baseAlign.globalOffsetMs).abs()}ms',
-        );
-        expect(
-          (ac3Align.globalOffsetMs - baseAlign.globalOffsetMs).abs(),
-          lessThanOrEqualTo(100),
-        );
-      }
+      expect(ffRes.exitCode, 0, reason: 'ffmpeg swr baseline decode failed: ${ffRes.stderr}');
+      expect(basePcm.existsSync(), isTrue);
+      final modelFile = await ensureSileroVadModelFile(
+        modelCacheDir:
+            Directory('${cacheRoot.path}${Platform.pathSeparator}f5_ac3'),
+      );
+      final baseEnv = await runSileroVadOnPcm16File(
+        pcmPath: basePcm.path,
+        modelPath: modelFile.path,
+        isWindows: Platform.isWindows,
+      );
+      final baseAlign = AudioSubtitleAligner.alignTimeline(
+        envelope: baseEnv,
+        cues: _toParsedCues(f1Cues, shiftMs: 2400),
+      );
+      final ac3OffsetDiffMs =
+          (ac3Align.globalOffsetMs - baseAlign.globalOffsetMs).abs();
+      // ignore: avoid_print
+      print(
+        '[SYNC263_AC3_51_PARITY] lavcDownmix(spans=${ac3EnvRes.valueOrNull!.speechSpans.length}, '
+        'offset=${ac3Align.globalOffsetMs}ms) vs swrBaseline(spans=${baseEnv.speechSpans.length}, '
+        'offset=${baseAlign.globalOffsetMs}ms) '
+        'offsetDiff=${ac3OffsetDiffMs}ms',
+      );
+      expect(ac3OffsetDiffMs, lessThanOrEqualTo(100));
 
       // =======================================================================
       // 6. SPARSE MULTI-WINDOW (>= 3 MIN, 210s) MATRIX
@@ -1276,8 +1371,91 @@ void main() {
             'offset=${alignRes.globalOffsetMs}ms',
           );
           expect(errMid.abs(), lessThanOrEqualTo(150));
+          sparseSummary[sc.name] = <String, Object?>{
+            'midErrMs': errMid,
+            'offsetMs': alignRes.globalOffsetMs,
+          };
+        } else if (sc.name == 'F4a_wrong_track2') {
+          negativeSummary['wrongTrack2SparseRejected'] = !alignRes.isReliable;
         }
       }
+
+      int countAudioStreams(Map<String, dynamic> entry) {
+        final explicit = (entry['audioStreamCount'] as num?)?.toInt();
+        if (explicit != null) return explicit;
+        final streams = ((entry['ffprobe'] as Map<String, dynamic>?)?['streams']
+                as List<dynamic>?) ??
+            const <dynamic>[];
+        return streams
+            .whereType<Map<String, dynamic>>()
+            .where((s) => s['codec_type'] == 'audio')
+            .length;
+      }
+
+      final structuredResult = <String, Object?>{
+        'schemaVersion': 1,
+        'fixture': <String, Object?>{
+          'ttsBackend': manifest['ttsBackend'],
+          'voices': manifest['voices'],
+          'f1NativeTracksProbed': probedTrackCount1,
+          'f1AudioStreams': countAudioStreams(f1),
+          'f4aAudioStreams': countAudioStreams(f4a),
+          'f1Sha256': f1['sha256'],
+          'f2bSha256': f2b['sha256'],
+          'f5Ac3Sha256': f5Ac3['sha256'],
+        },
+        'continuous': continuousSummary,
+        'negativeControls': negativeSummary,
+        'reopen': <String, Object?>{
+          'align2Idempotent':
+              trackAfter2.primaryOffsetMs == trackAfter1.primaryOffsetMs,
+          'preMatchedBeforeFlip': reopenMid.preMatchedBeforeFlip,
+          'uiFlipped': reopenMid.uiFlipped,
+          'flipDeltaMs': reopenMid.flipDeltaMs,
+          'cueStartVsLiveMs': reopenMid.cueStartVsOnsetDeltaMs,
+        },
+        'audioDelay': audioDelaySummary,
+        'editListContinuous': <String, Object?>{
+          'cue1': <String, Object?>{
+            'liveTimePosMs': f2bCont0.onsetTimePosMs,
+            'aPtsMs': f2bCont0.onsetAudioPtsMs ?? -1,
+            'cueStartVsLiveMs': f2bCont0.cueStartVsOnsetDeltaMs,
+          },
+          'cue4': <String, Object?>{
+            'preMatchedBeforeFlip': f2bCont3.preMatchedBeforeFlip,
+            'uiFlipped': f2bCont3.uiFlipped,
+            'flipDeltaMs': f2bCont3.flipDeltaMs,
+            'liveTimePosMs': f2bCont3.onsetTimePosMs,
+            'aPtsMs': f2bCont3.onsetAudioPtsMs ?? -1,
+            'cueStartVsLiveMs': f2bCont3.cueStartVsOnsetDeltaMs,
+          },
+        },
+        'containerMatrix': containerMatrixSummary,
+        'seekModes': seekModesSummary,
+        'clipDurationParity': clipSummary,
+        'ac3_51': <String, Object?>{
+          'elapsedMs': ac3Sw.elapsedMilliseconds,
+          'lavcSpans': ac3EnvRes.valueOrNull!.speechSpans.length,
+          'lavcOffsetMs': ac3Align.globalOffsetMs,
+          'swrSpans': baseEnv.speechSpans.length,
+          'swrOffsetMs': baseAlign.globalOffsetMs,
+          'offsetDiffMs': ac3OffsetDiffMs,
+          'errMs': ac3ErrMs,
+        },
+        'sparse210s': sparseSummary,
+        'evidenceBoundaries': <String, Object?>{
+          'gapCuePreviewIsExistingSemantics': true,
+          'syntheticVideo5fpsQuantizesPos200ms': true,
+          'clipChecksDurationBytesOnlyNot356AudioOracle': true,
+        },
+        'notRun': const <String>[
+          'real_third_party_smb_nas',
+          'physical_ios_device',
+          'clip_audio_content_oracle_see_356',
+        ],
+      };
+      // ignore: avoid_print
+      print('[E263_WIN_SYNC_RESULT] ${jsonEncode(structuredResult)}');
     },
   );
 }
