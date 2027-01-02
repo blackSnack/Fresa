@@ -449,8 +449,8 @@ void main() {
       await gEndZoom.up();
       await tester.pump();
 
-      // 4. After settle timer passes (normal playback resumes), legitimate
-      // white playhead MUST still render visibly and track live playback.position!
+      // 4. When normal playback resumes, legitimate white playhead MUST still
+      // render visibly and track live playback.position!
       final settleContainer = ProviderScope.containerOf(
         tester.element(timelineFinder),
       );
@@ -462,6 +462,7 @@ void main() {
               settledRange.clipEndMs != null
           ? ((settledRange.clipStartMs! + settledRange.clipEndMs!) ~/ 2)
           : 124500;
+      await engine.play();
       engine.emitStalePosition(Duration(milliseconds: liveMidMs));
       await tester.pump();
       await tester.pump();
@@ -708,7 +709,36 @@ void main() {
             'must NOT clear active preview protection: $whites',
       );
 
+      // Case G (PR #364 P2): an intermediate position inside the selection but
+      // away from startMs MUST NOT clear preview protection while the final
+      // release seek to startMs is still pending.
+      await dragRightAndRelease();
+      // An intermediate position inside the selection (124500ms), far from startMs.
+      engine.emitStalePosition(const Duration(milliseconds: 124500));
+      await tester.pump();
+      await tester.pump();
+      // A subsequent stale position outside the selection MUST still be masked.
+      engine.emitStalePosition(const Duration(milliseconds: 110000));
+      await tester.pump();
+      await tester.pump();
+      sX = cx(startFinder);
+      eX = cx(endFinder);
+      whites = await scanWhiteTxs();
+      expect(
+        whites.where((tx) => tx < sX - 8 || tx > eX + 8),
+        isEmpty,
+        reason:
+            'Intermediate in-selection position must not drop preview protection '
+            'before release seek reaches startMs: $whites',
+      );
+      // Once the engine actually settles near startMs, protection clears.
+      engine.emitStalePosition(const Duration(milliseconds: 120050));
+      await tester.pump();
+      await tester.pump();
+
       // Case F: real non-cancelled seek failure clears preview immediately (no fake playhead).
+      engine.emitStalePosition(const Duration(milliseconds: 115000));
+      await tester.pump();
       await dragRightAndRelease();
       engine.nextSeekResult = const Err<void, EchoError>(
         EchoError(code: EchoErrorCode.unknown, message: 'simulated seek failure'),
