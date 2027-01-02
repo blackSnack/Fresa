@@ -823,7 +823,8 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
             "name: echo-ios-sim-bundle-${{ env.SHORT_SHA }}-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "artifact-ids: ${{ needs.ios-sim-build.outputs.bundle_artifact_id }}",
             "name: echo-ios-module-${{ matrix.module }}-${{ github.run_id }}-attempt${{ github.run_attempt }}",
-            "pattern: echo-ios-module-*-${{ github.run_id }}-attempt${{ github.run_attempt }}",
+            "pattern: echo-ios-module-*-${{ github.run_id }}-attempt*",
+            "select-latest-module-evidence",
             "--per-module-ios-job ios-e2e-module-test",
             "name: echo-windows-libmpv-${{ github.run_id }}-attempt${{ github.run_attempt }}",
             "artifact-ids: ${{ needs.windows-build-test.outputs.libmpv_artifact_id }}",
@@ -1392,6 +1393,72 @@ class TestRerunArtifactIdAggregation(unittest.TestCase):
                 per_module_ios_job="other-job-name",
             )
             self.assertEqual(wrong_job_summary["status"], "FAIL")
+
+    def test_select_latest_module_evidence_partial_rerun_and_negative_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            staging = Path(td) / "staging"
+            dest = Path(td) / "dest"
+            run_id = "53313907637"
+            # Attempt 1 has all 5 suites; playback_progress failed on attempt 1
+            for suite, slot in (
+                ("smb_align", "group1_smb_align"),
+                ("smb_modal_keyboard", "group1_smb_modal_keyboard"),
+                ("subtitle_layout", "group2_subtitle_layout"),
+                ("clip_save", "group3_clip_save"),
+                ("playback_progress", "playback_progress"),
+            ):
+                d = staging / f"echo-ios-module-{suite}-{run_id}-attempt1" / slot
+                d.mkdir(parents=True)
+                (d / "gate_evidence.json").write_text(
+                    json.dumps({"attempt": 1, "suite": suite}),
+                    encoding="utf-8",
+                )
+            # Attempt 2 re-ran ONLY playback_progress
+            d2 = staging / f"echo-ios-module-playback_progress-{run_id}-attempt2" / "playback_progress"
+            d2.mkdir(parents=True)
+            (d2 / "gate_evidence.json").write_text(
+                json.dumps({"attempt": 2, "suite": "playback_progress"}),
+                encoding="utf-8",
+            )
+            # Foreign run_id must be ignored
+            df = staging / "echo-ios-module-smb_align-99999999999-attempt9" / "group1_smb_align"
+            df.mkdir(parents=True)
+            (df / "gate_evidence.json").write_text(
+                json.dumps({"attempt": 9, "suite": "smb_align"}),
+                encoding="utf-8",
+            )
+
+            res = ev.select_latest_module_evidence(
+                staging_dir=str(staging),
+                dest_dir=str(dest),
+                required_suites=[
+                    "smb_align",
+                    "smb_modal_keyboard",
+                    "subtitle_layout",
+                    "playback_progress",
+                    "clip_save",
+                ],
+                expected_run_id=run_id,
+                max_attempt=2,
+            )
+            self.assertEqual(res["status"], "PASS", res["errors"])
+            self.assertEqual(res["selected"]["playback_progress"]["attempt"], 2)
+            self.assertEqual(res["selected"]["smb_align"]["attempt"], 1)
+            pb_data = json.loads((dest / "playback_progress" / "gate_evidence.json").read_text(encoding="utf-8"))
+            self.assertEqual(pb_data["attempt"], 2)
+            smb_data = json.loads((dest / "group1_smb_align" / "gate_evidence.json").read_text(encoding="utf-8"))
+            self.assertEqual(smb_data["attempt"], 1)
+
+            # Negative: missing required suite fails closed
+            bad = ev.select_latest_module_evidence(
+                staging_dir=str(staging),
+                dest_dir=str(Path(td) / "dest_bad"),
+                required_suites=["smb_align"],
+                expected_run_id="11111111111",
+                max_attempt=2,
+            )
+            self.assertEqual(bad["status"], "FAIL")
+            self.assertTrue(any("smb_align" in e for e in bad["errors"]))
 
 
 if __name__ == "__main__":

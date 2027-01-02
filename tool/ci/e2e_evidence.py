@@ -754,6 +754,73 @@ def aggregate_ios(
     return summary
 
 
+def select_latest_module_evidence(
+    *,
+    staging_dir: str,
+    dest_dir: str,
+    required_suites: Sequence[str],
+    expected_run_id: str,
+    max_attempt: int,
+) -> Dict[str, Any]:
+    """Select the highest numeric attempt <= max_attempt for each suite from
+    isolated `echo-ios-module-<suite>-<run_id>-attempt<N>` directories.
+
+    Guarantees partial reruns ("Re-run failed jobs") pick up passing suites
+    from attempt 1 alongside freshly re-run suites from attempt 2 without ever
+    mixing files across attempts or accepting mismatched run IDs.
+    """
+    import shutil
+
+    run_id_str = str(expected_run_id).strip()
+    selected: Dict[str, Any] = {}
+    errors: List[str] = []
+
+    os.makedirs(dest_dir, exist_ok=True)
+    for suite in required_suites:
+        if suite not in SUITE_SPECS:
+            errors.append(f"unknown suite: {suite}")
+            continue
+        slot = SUITE_SPECS[suite]["slot"]
+        pat = re.compile(rf"^echo-ios-module-{re.escape(suite)}-{re.escape(run_id_str)}-attempt([1-9][0-9]*)$")
+        candidates: List[Tuple[int, str]] = []
+        if os.path.isdir(staging_dir):
+            for entry in os.listdir(staging_dir):
+                m = pat.fullmatch(entry)
+                if not m:
+                    continue
+                attempt_num = int(m.group(1))
+                if attempt_num > max_attempt:
+                    continue
+                slot_src = os.path.join(staging_dir, entry, slot)
+                if os.path.isdir(slot_src):
+                    candidates.append((attempt_num, slot_src))
+        if not candidates:
+            errors.append(
+                f"no matching module evidence dir for suite={suite!r} run_id={run_id_str!r} attempt<={max_attempt}"
+            )
+            continue
+        candidates.sort(key=lambda x: x[0])
+        win_attempt, win_src = candidates[-1]
+        slot_dst = os.path.join(dest_dir, slot)
+        if os.path.exists(slot_dst):
+            shutil.rmtree(slot_dst)
+        shutil.copytree(win_src, slot_dst)
+        selected[suite] = {
+            "attempt": win_attempt,
+            "slot": slot,
+            "source_dir": win_src,
+            "dest_dir": slot_dst,
+        }
+
+    return {
+        "run_id": run_id_str,
+        "max_attempt": max_attempt,
+        "selected": selected,
+        "errors": errors,
+        "status": "PASS" if not errors else "FAIL",
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Fail-closed iOS E2E evidence helper")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -790,6 +857,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_write.add_argument("--fixture-prep-sec", default="")
     p_write.add_argument("--fixture-cache-hit", default="")
     p_write.add_argument("--job-name", default="")
+
+    p_sel = sub.add_parser("select-latest-module-evidence")
+    p_sel.add_argument("--staging-dir", required=True)
+    p_sel.add_argument("--dest-dir", required=True)
+    p_sel.add_argument("--required-suites", required=True)
+    p_sel.add_argument("--expected-run-id", required=True)
+    p_sel.add_argument("--max-attempt", type=int, required=True)
 
     p_agg = sub.add_parser("aggregate-ios")
     p_agg.add_argument("--needs-json", required=True)
@@ -856,6 +930,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             job_name=args.job_name or None,
         )
         print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.cmd == "select-latest-module-evidence":
+        req_suites = [s.strip() for s in args.required_suites.split(",") if s.strip()]
+        res = select_latest_module_evidence(
+            staging_dir=args.staging_dir,
+            dest_dir=args.dest_dir,
+            required_suites=req_suites,
+            expected_run_id=args.expected_run_id,
+            max_attempt=args.max_attempt,
+        )
+        print(json.dumps(res, indent=2))
+        if res["status"] != "PASS":
+            for msg in res["errors"]:
+                print(f"::error::module evidence selection failed: {msg}", file=sys.stderr)
+            return 1
         return 0
 
     if args.cmd == "aggregate-ios":

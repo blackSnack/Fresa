@@ -1471,13 +1471,34 @@ jobs:
           artifact-ids: ${{ needs.ios-build-release.outputs.evidence_artifact_id }}
           path: dist/e2e/build_release
           merge-multiple: true
-      - name: Download per-module iOS E2E evidence
+      - name: Download per-module iOS E2E evidence (all attempts for partial reruns)
         if: ${{ needs.scope.outputs.ios_module_matrix_json != '' && needs.scope.outputs.ios_module_matrix_json != '[]' }}
         uses: actions/download-artifact@v4
         with:
-          pattern: echo-ios-module-*-${{ github.run_id }}-attempt${{ github.run_attempt }}
-          path: dist/e2e
-          merge-multiple: true
+          pattern: echo-ios-module-*-${{ github.run_id }}-attempt*
+          path: dist/e2e_attempts
+          merge-multiple: false
+      - name: Select latest valid attempt per iOS module (fail-closed)
+        if: ${{ needs.scope.outputs.ios_module_matrix_json != '' && needs.scope.outputs.ios_module_matrix_json != '[]' }}
+        shell: bash
+        env:
+          GROUP_A_SUITES: ${{ needs.scope.outputs.group_a_suites }}
+          GROUP_B_SUITES: ${{ needs.scope.outputs.group_b_suites }}
+          EVIDENCE_RUN_ID: ${{ github.run_id }}
+          EVIDENCE_MAX_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          REQ_SUITES=$(python3 -c '
+          import os
+          xs = [s.strip() for k in ("GROUP_A_SUITES", "GROUP_B_SUITES") for s in os.environ.get(k, "").split(",") if s.strip()]
+          print(",".join(xs))
+          ')
+          python3 tool/ci/e2e_evidence.py select-latest-module-evidence \
+            --staging-dir dist/e2e_attempts \
+            --dest-dir dist/e2e \
+            --required-suites "$REQ_SUITES" \
+            --expected-run-id "$EVIDENCE_RUN_ID" \
+            --max-attempt "$EVIDENCE_MAX_ATTEMPT"
       - name: Aggregate required iOS gates (fail-closed)
         shell: bash
         env:
