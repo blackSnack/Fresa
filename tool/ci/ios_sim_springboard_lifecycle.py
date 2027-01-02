@@ -41,7 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 PROTOCOL_SCHEMA_VERSION = 2
 VALID_BACKGROUND_APP_STATES = (2, 3)  # runningBackgroundSuspended=2, runningBackground=3
 DEFAULT_MAX_REQUEST_TO_HOME_MS = 8000
-DEFAULT_BG_STATE_TIMEOUT_SEC = 8.0
+DEFAULT_BG_STATE_TIMEOUT_SEC = 10.0
 DEFAULT_MAX_UITEST_SEC = 210.0
 
 
@@ -93,24 +93,45 @@ final class Issue353LifecycleUITests: XCTestCase {{
   /// Uses official XCTest `app.wait(for:timeout:)` under one strict unified
   /// deadline (no tight `app.state` polling loop). Accepts ONLY real background
   /// states `.runningBackgroundSuspended` (2) or `.runningBackground` (3).
+  /// If a reused `XCUIApplication` proxy still reports `.runningForeground` (4)
+  /// after the first slice on iPadOS Simulator even though UIKit delivered
+  /// `didEnterBackground`, re-probes with a fresh `XCUIApplication(bundleIdentifier:)`
+  /// and (within the same unified deadline) issues one Home sync press so
+  /// SpringBoard/testmanagerd flushes the real background state.
   private func waitForRealBackgroundState(
     app: XCUIApplication,
+    bundleId: String,
+    cycle: Int,
     totalBudgetSec: TimeInterval
   ) -> Int {{
     let deadline = Date().addingTimeInterval(totalBudgetSec)
-    let firstSlice = min(totalBudgetSec * 0.65, max(0.5, deadline.timeIntervalSinceNow))
+    let firstSlice = min(totalBudgetSec * 0.40, max(0.5, deadline.timeIntervalSinceNow))
     if app.wait(for: .runningBackgroundSuspended, timeout: firstSlice) {{
       return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
     }}
-    let rem1 = deadline.timeIntervalSinceNow
-    if rem1 > 0.2, app.wait(for: .runningBackground, timeout: rem1) {{
+    let bgSlice1 = min(1.5, max(0.2, deadline.timeIntervalSinceNow))
+    if bgSlice1 > 0.2, app.wait(for: .runningBackground, timeout: bgSlice1) {{
       return Int(XCUIApplication.State.runningBackground.rawValue)
     }}
-    let rem2 = deadline.timeIntervalSinceNow
-    if rem2 > 0.2, app.wait(for: .runningBackgroundSuspended, timeout: rem2) {{
-      return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
+    let freshApp = XCUIApplication(bundleIdentifier: bundleId)
+    let freshRaw = Int(freshApp.state.rawValue)
+    if freshRaw == 2 || freshRaw == 3 {{
+      print("[OS_353_UITEST] cycle=\\(cycle) bg_resolved_via_fresh_proxy raw=\\(freshRaw)")
+      return freshRaw
     }}
-    return Int(app.state.rawValue)
+    if deadline.timeIntervalSinceNow > 1.0 {{
+      print("[OS_353_UITEST] cycle=\\(cycle) bg_repress_home_for_state_sync prevRaw=\\(freshRaw)")
+      XCUIDevice.shared.press(.home)
+      let rem1 = max(0.2, deadline.timeIntervalSinceNow * 0.65)
+      if freshApp.wait(for: .runningBackgroundSuspended, timeout: rem1) {{
+        return Int(XCUIApplication.State.runningBackgroundSuspended.rawValue)
+      }}
+      let rem2 = deadline.timeIntervalSinceNow
+      if rem2 > 0.2, freshApp.wait(for: .runningBackground, timeout: rem2) {{
+        return Int(XCUIApplication.State.runningBackground.rawValue)
+      }}
+    }}
+    return Int(freshApp.state.rawValue)
   }}
 
   func testDriveRealSpringBoardBackgroundResumeCycles() throws {{
@@ -125,38 +146,51 @@ final class Issue353LifecycleUITests: XCTestCase {{
     let fm = FileManager.default
     try fm.createDirectory(atPath: syncDir, withIntermediateDirectories: true)
 
-    let app = XCUIApplication(bundleIdentifier: bundleId)
     let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     var records: [[String: Any]] = []
     var completedAllCycles = false
+    var wroteFailMarker = false
     var currentCycle = 0
     var failureReason = "uitest_aborted_before_completion"
     var lastObservedAppStateRaw = -1
     let failedPath = "\\(syncDir)/uitest_failed.json"
 
-    defer {{
-      if !completedAllCycles {{
-        let failPayload: [String: Any] = [
-          "schemaVersion": schemaVersion,
-          "runNonce": expectedNonce,
-          "bundleId": bundleId,
-          "cycle": currentCycle,
-          "reason": failureReason,
-          "appStateRaw": lastObservedAppStateRaw,
-          "failedEpochMs": nowEpochMs(),
-        ]
-        try? writeJsonAtomically(failPayload, to: failedPath)
-        print("[OS_353_UITEST] FAIL_FAST cycle=\\(currentCycle) reason=\\(failureReason) appStateRaw=\\(lastObservedAppStateRaw)")
-        if app.state != .runningForeground {{
-          app.activate()
-          _ = app.wait(for: .runningForeground, timeout: 5)
-        }}
+    func emitFailFastAndRecover() {{
+      if completedAllCycles || wroteFailMarker {{ return }}
+      wroteFailMarker = true
+      let failShotPath = "\\(syncDir)/fail_cycle_\\(currentCycle).png"
+      try? XCUIScreen.main.screenshot().pngRepresentation.write(
+        to: URL(fileURLWithPath: failShotPath),
+        options: .atomic
+      )
+      let failPayload: [String: Any] = [
+        "schemaVersion": schemaVersion,
+        "runNonce": expectedNonce,
+        "bundleId": bundleId,
+        "cycle": currentCycle,
+        "reason": failureReason,
+        "appStateRaw": lastObservedAppStateRaw,
+        "failedEpochMs": nowEpochMs(),
+      ]
+      try? writeJsonAtomically(failPayload, to: failedPath)
+      print("[OS_353_UITEST] FAIL_FAST cycle=\\(currentCycle) reason=\\(failureReason) appStateRaw=\\(lastObservedAppStateRaw)")
+      let wakeApp = XCUIApplication(bundleIdentifier: bundleId)
+      if wakeApp.state != .runningForeground {{
+        wakeApp.activate()
+        _ = wakeApp.wait(for: .runningForeground, timeout: 5)
       }}
+    }}
+
+    defer {{
+      emitFailFastAndRecover()
     }}
 
     func failAndReturn(_ reason: String, appStateRaw: Int = -1) {{
       failureReason = reason
       lastObservedAppStateRaw = appStateRaw
+      // Must write fail marker & wake app BEFORE XCTFail because
+      // continueAfterFailure=false aborts via Obj-C NSException bypassing Swift defer.
+      emitFailFastAndRecover()
       XCTFail("[OS_353_UITEST] \\(reason)")
     }}
 
@@ -228,7 +262,13 @@ final class Issue353LifecycleUITests: XCTestCase {{
       }}
 
       let remForBg = max(0.5, transitionDeadline.timeIntervalSinceNow)
-      let appStateInBg = waitForRealBackgroundState(app: app, totalBudgetSec: remForBg)
+      let cycleApp = XCUIApplication(bundleIdentifier: bundleId)
+      let appStateInBg = waitForRealBackgroundState(
+        app: cycleApp,
+        bundleId: bundleId,
+        cycle: cycle,
+        totalBudgetSec: remForBg
+      )
       let bgEnteredEpochMs = nowEpochMs()
       lastObservedAppStateRaw = appStateInBg
       if appStateInBg != 2 && appStateInBg != 3 {{
@@ -253,11 +293,11 @@ final class Issue353LifecycleUITests: XCTestCase {{
       Thread.sleep(forTimeInterval: holdBgSec)
 
       // Real iOS Simulator foreground activation.
-      app.activate()
-      let appForeground = app.wait(for: .runningForeground, timeout: 12)
+      cycleApp.activate()
+      let appForeground = cycleApp.wait(for: .runningForeground, timeout: 12)
       let fgReturnedEpochMs = nowEpochMs()
       if !appForeground {{
-        failAndReturn("cycle=\\(cycle) App did not return to runningForeground", appStateRaw: Int(app.state.rawValue))
+        failAndReturn("cycle=\\(cycle) App did not return to runningForeground", appStateRaw: Int(cycleApp.state.rawValue))
         return
       }}
 
