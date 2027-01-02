@@ -608,6 +608,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     startMs: Int64,
     endMs: Int64?,
     coarseSeek: Bool = false,
+    probeAudioStartPts: Bool = false,
+    lavcDownmixToMono: Bool = false,
     headers: [String: String],
     audioTrackId: String?
   ) -> LibmpvDecodeOutcome {
@@ -674,7 +676,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     _ = bridge.setOption(handle, "audio-channels", chStr)
     _ = bridge.setOption(handle, "audio-format", "s16")
     _ = bridge.setOption(handle, "audio-normalize-downmix", "yes")
-    _ = bridge.setOption(handle, "ad-lavc-downmix", "yes")
+    if lavcDownmixToMono && channels == 1 {
+      _ = bridge.setOption(handle, "ad-lavc-downmix", "yes")
+    }
 
     let safeAid = Self.sanitizeTrackId(audioTrackId)
     if let aid = safeAid {
@@ -768,8 +772,17 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
     var lastObservedBytes: Int64 = 0
     var postLoadCommandFailed = false
 
-    let readPausedAudioStartPts: () -> Void = {
-      guard let getProp = bridge.getProperty else { return }
+    let isVideoDisabled: () -> Bool = {
+      guard let getProp = bridge.getProperty else { return true }
+      var curVid: Int64 = 0
+      let ok = "vid".withCString { prop in
+        getProp(handle, prop, Int32(ECHO_MPV_FORMAT_INT64.rawValue), &curVid) == 0
+      }
+      return !ok || curVid <= 0
+    }
+
+    let tryReadVerifiedPausedAudioPts: () -> Bool = {
+      guard let getProp = bridge.getProperty else { return false }
       var pts: Double = -1.0
       let aptsOk = "audio-pts".withCString { prop in
         getProp(handle, prop, Int32(ECHO_MPV_FORMAT_DOUBLE.rawValue), &pts) == 0
@@ -777,16 +790,9 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       if aptsOk && pts.isFinite {
         verifiedAudioStartPts = max(0.0, pts)
         hasVerifiedAudioStartPts = true
-        return
+        return true
       }
-      var tp: Double = -1.0
-      let tpOk = "time-pos".withCString { prop in
-        getProp(handle, prop, Int32(ECHO_MPV_FORMAT_DOUBLE.rawValue), &tp) == 0
-      }
-      if tpOk && tp.isFinite {
-        verifiedAudioStartPts = max(0.0, tp)
-        hasVerifiedAudioStartPts = true
-      }
+      return false
     }
 
     while !isExtractionCancelled(extractionId) {
@@ -868,7 +874,7 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           // fall back to full-file linear scans from byte 0 (#131/#263).
           var hasActiveVideo = false
           var hasActiveAudio = true
-          if let getProp = bridge.getProperty {
+          if probeAudioStartPts, let getProp = bridge.getProperty {
             var vidId: Int64 = 0
             let vidOk = "vid".withCString { prop in
               getProp(handle, prop, Int32(ECHO_MPV_FORMAT_INT64.rawValue), &vidId) == 0
@@ -887,21 +893,32 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           let videoStatus = bridge.sendCommand(handle, ["set", "vid", "no"])
           if videoStatus < 0 {
             postLoadCommandFailed = true
-          } else if hasActiveVideo && hasActiveAudio && bridge.getProperty != nil {
-            // Wait briefly while paused for libmpv's audio-only PLAYBACK_RESTART
-            // so we read the exact first decoded audio frame's PTS (preserving
-            // MP4 elst edit lists & MKV audio-to-video stream offsets, #263).
+          } else if probeAudioStartPts && hasActiveVideo && hasActiveAudio && bridge.getProperty != nil {
+            // Wait briefly while paused for libmpv's post-vid=no audio-only
+            // PLAYBACK_RESTART so we read the exact first decoded audio frame's
+            // `audio-pts` (preserving MP4 elst edit lists & MKV audio-to-video
+            // stream offsets, #263). Clip extraction keeps `probeAudioStartPts
+            // = false` so #131/#356 unpause behavior stays untouched.
             waitingForAudioRestart = true
             vidDropTime = fileLoadedTime
           } else {
-            readPausedAudioStartPts()
+            if probeAudioStartPts && isVideoDisabled() {
+              _ = tryReadVerifiedPausedAudioPts()
+            }
             let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
             postLoadCommandFailed = pauseStatus < 0
           }
         } else if eventId == Int32(ECHO_MPV_EVENT_PLAYBACK_RESTART.rawValue),
                   waitingForAudioRestart {
+          // Ignore any stale pre-vid=no PLAYBACK_RESTART queued before `set vid
+          // no` disabled the video track.
+          if !isVideoDisabled() {
+            continue
+          }
           waitingForAudioRestart = false
-          readPausedAudioStartPts()
+          // Only mark verified if libmpv actually reports finite `audio-pts`
+          // while paused; never promote a `time-pos` fallback as verified.
+          _ = tryReadVerifiedPausedAudioPts()
           let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
           postLoadCommandFailed = pauseStatus < 0
         } else if eventId == Int32(ECHO_MPV_EVENT_END_FILE.rawValue) {
@@ -925,7 +942,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
       let now = ProcessInfo.processInfo.systemUptime
       if waitingForAudioRestart && (now - vidDropTime) >= 1.5 {
         waitingForAudioRestart = false
-        readPausedAudioStartPts()
+        // Timeout fallback: deliberately do NOT set hasVerifiedAudioStartPts
+        // so actualStartMs falls back explicitly as unverified to startMs.
         let pauseStatus = bridge.sendCommand(handle, ["set", "pause", "no"])
         if pauseStatus < 0 {
           postLoadCommandFailed = true
@@ -1831,6 +1849,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           startMs: clampedStartMs,
           endMs: maxMs > 0 ? (clampedStartMs + maxMs) : nil,
           coarseSeek: coarseSeek,
+          probeAudioStartPts: true,
+          lavcDownmixToMono: true,
           headers: headers,
           audioTrackId: audioTrackId
         )
@@ -1904,6 +1924,8 @@ public final class MediaExtractorPlugin: NSObject, FlutterPlugin {
           startMs: decodeStartMs,
           endMs: decodeEndMs,
           coarseSeek: coarseSeek,
+          probeAudioStartPts: true,
+          lavcDownmixToMono: true,
           headers: headers,
           audioTrackId: audioTrackId
         )

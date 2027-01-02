@@ -295,6 +295,8 @@ struct MpvDecodeParams {
   int64_t start_ms = 0;
   int64_t end_ms = 0;  // 0 = decode until EOF
   bool coarse_seek = false;
+  bool probe_audio_start_pts = false;
+  bool lavc_downmix_to_mono = false;
   std::string audio_track_id;
   std::vector<std::pair<std::string, std::string>> http_headers;
   std::wstring libmpv_path;
@@ -361,7 +363,9 @@ bool DecodeRangeToRawPcmWithLibmpv(
   api.set_option_string(handle, "audio-channels", ch_str.c_str());
   api.set_option_string(handle, "audio-format", "s16");
   api.set_option_string(handle, "audio-normalize-downmix", "yes");
-  api.set_option_string(handle, "ad-lavc-downmix", "yes");
+  if (params.lavc_downmix_to_mono && params.channels == 1) {
+    api.set_option_string(handle, "ad-lavc-downmix", "yes");
+  }
 
   const std::string safe_aid = SanitizeTrackId(params.audio_track_id);
   if (!safe_aid.empty()) {
@@ -429,21 +433,23 @@ bool DecodeRangeToRawPcmWithLibmpv(
   bool post_load_command_failed = false;
   const std::wstring w_out_progress = Utf8ToWide(params.pcm_output_path);
 
-  auto read_paused_audio_start_pts = [&]() {
-    if (api.get_property == nullptr) return;
+  auto is_video_disabled = [&]() -> bool {
+    if (api.get_property == nullptr) return true;
+    int64_t cur_vid = 0;
+    return api.get_property(handle, "vid", kMpvFormatInt64, &cur_vid) != 0 ||
+           cur_vid <= 0;
+  };
+
+  auto try_read_verified_paused_audio_pts = [&]() -> bool {
+    if (api.get_property == nullptr) return false;
     double pts = -1.0;
     if (api.get_property(handle, "audio-pts", kMpvFormatDouble, &pts) == 0 &&
         std::isfinite(pts)) {
       verified_audio_start_pts = std::max(0.0, pts);
       has_verified_audio_start_pts = true;
-      return;
+      return true;
     }
-    double tp = -1.0;
-    if (api.get_property(handle, "time-pos", kMpvFormatDouble, &tp) == 0 &&
-        std::isfinite(tp)) {
-      verified_audio_start_pts = std::max(0.0, tp);
-      has_verified_audio_start_pts = true;
-    }
+    return false;
   };
 
   while (alive->load()) {
@@ -521,7 +527,7 @@ bool DecodeRangeToRawPcmWithLibmpv(
         // fall back to full-file linear scans from byte 0 (#131/#263).
         bool has_active_video = false;
         bool has_active_audio = true;
-        if (api.get_property != nullptr) {
+        if (params.probe_audio_start_pts && api.get_property != nullptr) {
           int64_t vid_id = 0;
           if (api.get_property(handle, "vid", kMpvFormatInt64, &vid_id) == 0 &&
               vid_id > 0) {
@@ -537,23 +543,34 @@ bool DecodeRangeToRawPcmWithLibmpv(
             api, handle, {"set", "vid", "no"});
         if (video_status < 0) {
           post_load_command_failed = true;
-        } else if (has_active_video && has_active_audio &&
-                   api.get_property != nullptr) {
-          // Wait briefly while paused for libmpv's audio-only PLAYBACK_RESTART
-          // so we read the exact first decoded audio frame's PTS (preserving
-          // MP4 elst edit lists & MKV audio-to-video stream offsets, #263).
+        } else if (params.probe_audio_start_pts && has_active_video &&
+                   has_active_audio && api.get_property != nullptr) {
+          // Wait briefly while paused for libmpv's post-vid=no audio-only
+          // PLAYBACK_RESTART so we read the exact first decoded audio frame's
+          // `audio-pts` (preserving MP4 elst edit lists & MKV audio-to-video
+          // stream offsets, #263). Clip extraction keeps `probe_audio_start_pts
+          // = false` so #131/#356 unpause behavior stays untouched.
           waiting_for_audio_restart = true;
           vid_drop_tick = file_loaded_tick;
         } else {
-          read_paused_audio_start_pts();
+          if (params.probe_audio_start_pts && is_video_disabled()) {
+            try_read_verified_paused_audio_pts();
+          }
           const int pause_status = SendMpvCommand(
               api, handle, {"set", "pause", "no"});
           post_load_command_failed = pause_status < 0;
         }
       } else if (ev->event_id == kMpvEventPlaybackRestart &&
                  waiting_for_audio_restart) {
+        // Ignore any stale pre-vid=no PLAYBACK_RESTART queued before `set vid
+        // no` disabled the video track.
+        if (!is_video_disabled()) {
+          continue;
+        }
         waiting_for_audio_restart = false;
-        read_paused_audio_start_pts();
+        // Only mark verified if libmpv actually reports finite `audio-pts`
+        // while paused; never promote a `time-pos` fallback as verified.
+        try_read_verified_paused_audio_pts();
         const int pause_status = SendMpvCommand(
             api, handle, {"set", "pause", "no"});
         post_load_command_failed = pause_status < 0;
@@ -579,7 +596,8 @@ bool DecodeRangeToRawPcmWithLibmpv(
     if (waiting_for_audio_restart &&
         static_cast<int64_t>(now_tick - vid_drop_tick) >= 1500) {
       waiting_for_audio_restart = false;
-      read_paused_audio_start_pts();
+      // Timeout fallback: deliberately do NOT set has_verified_audio_start_pts
+      // so actual_start_ms falls back explicitly as unverified to start_ms.
       const int pause_status = SendMpvCommand(
           api, handle, {"set", "pause", "no"});
       if (pause_status < 0) {
@@ -1261,6 +1279,8 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.end_ms =
         req.max_duration_ms > 0 ? (clamped_start_ms + req.max_duration_ms) : 0;
     decode_params.coarse_seek = req.coarse_seek;
+    decode_params.probe_audio_start_pts = true;
+    decode_params.lavc_downmix_to_mono = true;
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;
@@ -1314,6 +1334,8 @@ PcmExtractionResult ExtractPcm16ViaLibmpv(
     decode_params.start_ms = decode_start_ms;
     decode_params.end_ms = decode_end_ms;
     decode_params.coarse_seek = req.coarse_seek;
+    decode_params.probe_audio_start_pts = true;
+    decode_params.lavc_downmix_to_mono = true;
     decode_params.audio_track_id = req.audio_track_id;
     decode_params.http_headers = req.http_headers;
     decode_params.libmpv_path = req.libmpv_path;

@@ -1335,10 +1335,11 @@ final class PlatformAudioEnvelopeExtractor
                 maxShards: Platform.isIOS ? 2 : null,
               );
             }
-            // Rebase full-track spans by native `actualStartMs` when the audio
-            // stream starts after video t=0 (e.g. MP4 elst edit lists or MKV
-            // audio track delay offsets) so VAD timestamps stay on the exact
-            // player `time-pos` timeline (#263).
+            // Rebase full-track envelope by native `actualStartMs` when the
+            // audio stream starts after video t=0 (e.g. MP4 elst edit lists or
+            // MKV audio track delay offsets) so timestamps stay on the exact
+            // player `time-pos` timeline while preserving `isNeuralVad` and
+            // levels-only custom VAD envelopes (#263).
             final AudioSpeechEnvelope env;
             if (fullActualStartMs > 0 && rawEnv.speechSpans.isNotEmpty) {
               final rebasedSpans = rawEnv.speechSpans
@@ -1353,8 +1354,23 @@ final class PlatformAudioEnvelopeExtractor
                 rebasedSpans,
                 durationMs: rawEnv.durationMs + fullActualStartMs,
                 frameMs: rawEnv.frameMs,
-                isNeuralVad: true,
+                isNeuralVad: rawEnv.isNeuralVad,
               );
+            } else if (fullActualStartMs > 0 &&
+                rawEnv.levels.isNotEmpty &&
+                rawEnv.frameMs > 0) {
+              final padFrames = (fullActualStartMs / rawEnv.frameMs).round();
+              if (padFrames > 0) {
+                final padded = Uint8List(padFrames + rawEnv.levels.length);
+                padded.setRange(padFrames, padded.length, rawEnv.levels);
+                env = AudioSpeechEnvelope(
+                  frameMs: rawEnv.frameMs,
+                  levels: padded,
+                  isNeuralVad: rawEnv.isNeuralVad,
+                );
+              } else {
+                env = rawEnv;
+              }
             } else {
               env = rawEnv;
             }

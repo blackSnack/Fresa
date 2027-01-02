@@ -1252,4 +1252,81 @@ void main() {
       expect(cachedRes.valueOrNull!.durationMs, 43800);
     },
   );
+
+  test(
+    'full-track actualStartMs rebase preserves isNeuralVad=false for non-neural custom VAD (spans and levels-only) (#263)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'extractPcm16ToFile') {
+          final args = (call.arguments as Map).cast<String, Object?>();
+          final outPath = args['outputPath']! as String;
+          await File(outPath).writeAsBytes(Uint8List(64), flush: true);
+          return <String, Object?>{
+            'byteLength': 64,
+            'actualStartMs': 1800,
+          };
+        }
+        return null;
+      });
+
+      // Case 1: non-neural custom VAD with spans must keep isNeuralVad=false.
+      final cache1 = await tempDir.createTemp('non_neural_spans_');
+      final extSpans = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: cache1,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope.fromSpeechSpans(
+          const <AudioSpeechSpan>[
+            AudioSpeechSpan(startMs: 1000, endMs: 3000),
+          ],
+          durationMs: 10000,
+          frameMs: frameMs,
+          isNeuralVad: false,
+        ),
+      );
+      final resSpans = await extSpans.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(resSpans.isOk, isTrue);
+      expect(resSpans.valueOrNull!.isNeuralVad, isFalse);
+      expect(resSpans.valueOrNull!.speechSpans.single.startMs, 2800);
+      expect(resSpans.valueOrNull!.speechSpans.single.endMs, 4800);
+
+      // Case 2: non-neural custom VAD with levels-only (no spans) must pad
+      // leading zero frames and keep isNeuralVad=false.
+      final cache2 = await tempDir.createTemp('non_neural_levels_');
+      final rawLevels = Uint8List.fromList(<int>[0, 200, 210, 0, 180]);
+      final extLevels = PlatformAudioEnvelopeExtractor(
+        channel: channel,
+        cacheDirectory: cache2,
+        vadRunner: ({
+          required String pcmPath,
+          required int frameMs,
+          CancelToken? cancelToken,
+        }) async =>
+            AudioSpeechEnvelope(
+          frameMs: frameMs,
+          levels: rawLevels,
+          isNeuralVad: false,
+        ),
+      );
+      final resLevels = await extLevels.extractSpeechEnvelope(
+        sourceUri: fakeMedia.path,
+        frameMs: 100,
+      );
+      expect(resLevels.isOk, isTrue);
+      final envLevels = resLevels.valueOrNull!;
+      expect(envLevels.isNeuralVad, isFalse);
+      expect(envLevels.speechSpans, isEmpty);
+      expect(envLevels.levels.length, 18 + rawLevels.length);
+      expect(envLevels.levels.sublist(0, 18), everyElement(0));
+      expect(envLevels.levels.sublist(18), orderedEquals(rawLevels));
+    },
+  );
 }
